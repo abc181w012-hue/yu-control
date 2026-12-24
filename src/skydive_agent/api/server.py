@@ -205,6 +205,7 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
                     "mode": rt.cfg.asr.mode,
                     "endpoint": rt.cfg.asr.endpoint,
                     "model": rt.cfg.asr.model,
+                    "language": rt.cfg.asr.language,
                     "has_api_key": bool(rt.cfg.asr.api_key()),
                 },
                 "capture": {
@@ -298,9 +299,11 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
                 val = asr_in["api_key"].strip()
                 r.cfg.asr.api_key_value = val
                 r.cfg.asr.api_key_cleared = val == ""
+            if isinstance(asr_in.get("language"), str):
+                r.cfg.asr.language = asr_in["language"].strip()
         for sess in list(sessions._app_sessions.values()):
             await sess.notify_config_updated()
-        if rt.cfg.asr.mode.strip().lower() == "local" and hasattr(rt.asr, "prewarm"):
+        if rt.cfg.asr.mode.strip().lower() in ("local", "dual", "hybrid", "aispeech") and hasattr(rt.asr, "prewarm"):
             asyncio.create_task(_safe_prewarm(rt.asr))
         return await get_config(req)
 

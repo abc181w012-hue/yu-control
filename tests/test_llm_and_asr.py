@@ -213,10 +213,13 @@ import pytest
 
 from skydive_agent.audio.asr import (
     ASREvent,
+    AISpeechASR,
     DynamicASR,
     HttpFastASR,
     LocalSenseVoiceASR,
+    _looks_like_english_text,
     make_asr,
+    resolve_aispeech_dir,
     resolve_sensevoice_dir,
 )
 from skydive_agent.config import ASRConfig
@@ -226,10 +229,30 @@ class _StubLocalASR(LocalSenseVoiceASR):
     def __init__(self, cfg: ASRConfig):
         super().__init__(cfg, auto_download=False)
         self.calls = 0
+        self.text = "本地语音识别成功"
 
     async def transcribe(self, pcm: bytes, rate: int) -> ASREvent:
         self.calls += 1
-        return ASREvent(text="本地语音识别成功", is_final=True, elapsed_ms=18.5)
+        return ASREvent(text=self.text, is_final=True, elapsed_ms=18.5)
+
+
+class _StubAISpeechASR:
+    name = "aispeech:stub"
+
+    def __init__(self, text: str = "Open Notepad.", *, fail: bool = False):
+        self.text = text
+        self.fail = fail
+        self.calls = 0
+        self.prewarms = 0
+
+    async def transcribe(self, pcm: bytes, rate: int) -> ASREvent:
+        self.calls += 1
+        if self.fail:
+            raise RuntimeError("aispeech unavailable")
+        return ASREvent(text=self.text, is_final=True, elapsed_ms=120.0)
+
+    async def prewarm(self) -> None:
+        self.prewarms += 1
 
 
 def test_dynamic_asr_hot_switches_between_local_and_remote_http() -> None:
@@ -270,11 +293,79 @@ def test_dynamic_asr_hot_switches_between_local_and_remote_http() -> None:
     asyncio.run(_run())
 
 
+def test_dynamic_asr_dual_engine_routes_chinese_and_english_finals() -> None:
+    assert _looks_like_english_text("open notepad") and not _looks_like_english_text("打开记事本")
+    assert not _looks_like_english_text("12345") and not _looks_like_english_text("open 记事本")
+    cfg = ASRConfig(mode="dual")
+    stub_local = _StubLocalASR(cfg)
+    stub_ai = _StubAISpeechASR("Open Notepad and type hello world.")
+    dyn = DynamicASR(cfg, local_asr=stub_local, aispeech_asr=stub_ai)  # type: ignore[arg-type]
+
+    async def _run() -> None:
+        assert dyn.name == "dual:sensevoice+aispeech-1206"
+
+        # Chinese final stays on SenseVoice; AISpeech is never called.
+        ev_zh = await dyn.transcribe(b"\x00\x00" * 320, 16000)
+        assert ev_zh.text == "本地语音识别成功" and stub_local.calls == 1 and stub_ai.calls == 0
+
+        # English final re-transcribes with AISpeech on the same PCM.
+        stub_local.text = "open notepad and type hello world"
+        ev_en = await dyn.transcribe(b"\x00\x00" * 640, 16000)
+        assert ev_en.text == "Open Notepad and type hello world."
+        assert stub_local.calls == 2 and stub_ai.calls == 1
+        assert ev_en.elapsed_ms == pytest.approx(18.5 + 120.0)
+
+        # Streaming partials always use fast SenseVoice, never AISpeech.
+        await dyn.transcribe_partial(b"\x00\x00" * 320, 16000)
+        assert stub_local.calls == 3 and stub_ai.calls == 1
+
+        # Explicit language="en" routes even a Chinese-script local guess to AISpeech.
+        cfg.language = "en"
+        stub_local.text = "你好"
+        ev_forced = await dyn.transcribe(b"\x00\x00" * 320, 16000)
+        assert ev_forced.text == "Open Notepad and type hello world." and stub_ai.calls == 2
+
+        # Explicit language="zh" disables English routing.
+        cfg.language = "zh"
+        stub_local.text = "open notepad"
+        ev_zh_forced = await dyn.transcribe(b"\x00\x00" * 320, 16000)
+        assert ev_zh_forced.text == "open notepad" and stub_ai.calls == 2
+
+        # prewarm warms SenseVoice first, then AISpeech.
+        await dyn.prewarm()
+        assert stub_ai.prewarms == 1
+
+    asyncio.run(_run())
+
+
+def test_dynamic_asr_dual_engine_falls_back_when_aispeech_unavailable() -> None:
+    cfg = ASRConfig(mode="dual")
+    stub_local = _StubLocalASR(cfg)
+    stub_local.text = "open notepad"
+    stub_ai = _StubAISpeechASR(fail=True)
+    dyn = DynamicASR(cfg, local_asr=stub_local, aispeech_asr=stub_ai)  # type: ignore[arg-type]
+
+    async def _run() -> None:
+        ev1 = await dyn.transcribe(b"\x00\x00" * 320, 16000)
+        ev2 = await dyn.transcribe(b"\x00\x00" * 320, 16000)
+        assert ev1.text == "open notepad" and ev2.text == "open notepad"
+        assert stub_ai.calls == 1, "Failing AISpeech engine must be skipped after the first warning"
+        assert stub_local.calls == 2
+
+    asyncio.run(_run())
+
+
 def test_make_asr_returns_dynamic_dispatcher_for_local_and_http() -> None:
     d_local = make_asr(ASRConfig(mode="local"))
     assert isinstance(d_local, DynamicASR) and d_local.name == "local:sensevoice-int8"
     d_http = make_asr(ASRConfig(mode="http", model="whisper-1"))
     assert isinstance(d_http, DynamicASR) and d_http.name == "http:whisper-1"
+    d_dual = make_asr(ASRConfig(mode="dual"))
+    assert isinstance(d_dual, DynamicASR) and d_dual.name == "dual:sensevoice+aispeech-1206"
+    d_ai = make_asr(ASRConfig(mode="aispeech"))
+    assert isinstance(d_ai, DynamicASR) and d_ai.name == "aispeech:aispeech-asr-1206"
+    assert resolve_aispeech_dir().name == "aispeech-1206"
+    assert AISpeechASR(ASRConfig(mode="aispeech")).name == "aispeech:aispeech-asr-1206"
 
 
 def test_real_local_sensevoice_if_model_cached() -> None:

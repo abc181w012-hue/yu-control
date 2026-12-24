@@ -1057,7 +1057,11 @@ class SkydiveAppSession:
 
         async def _run_partial() -> None:
             try:
-                asr_ev = await self.runtime.asr.transcribe(pcm16k, 16000)
+                partial_fn = getattr(self.runtime.asr, "transcribe_partial", None)
+                if callable(partial_fn):
+                    asr_ev = await partial_fn(pcm16k, 16000)
+                else:
+                    asr_ev = await self.runtime.asr.transcribe(pcm16k, 16000)
                 if gen != self._utterance_gen or not self.runtime.vad.in_speech:
                     return
                 partial = asr_ev.text.strip()

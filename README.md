@@ -1,6 +1,6 @@
 # 鱼control（本地独立二开版）
 
-> 本目录是基于 `MiG-NJU/MiniSkydive` 完整源码（提交 `1d828838ad9a9900a343149898f28bd771608701`，Apache-2.0）的本地独立成品，工具名 **鱼control**，已接入 DeepSeek Anthropic 兼容端点并修复 Windows 启动/闪屏稳定性。Windows 启动方式：`windows\start_windows.bat`（`--dry-run` 可先 dry-run）。详情见 [docs/LOCAL_FORK.md](docs/LOCAL_FORK.md)。
+> 本目录是基于 `MiG-NJU/MiniSkydive` 完整源码（提交 `1d828838ad9a9900a343149898f28bd771608701`，Apache-2.0）的本地独立成品，工具名 **鱼control**，已接入 DeepSeek Anthropic 兼容端点，语音识别为双引擎（SenseVoice 中文流式 + AISpeech ASR-1206 英文 GPU 复核），并修复 Windows 启动/闪屏稳定性。Windows 启动方式：`windows\start_windows.bat`（`--dry-run` 可先 dry-run）。详情见 [docs/LOCAL_FORK.md](docs/LOCAL_FORK.md)。
 
 <div align="center">
   <a href="https://miniskydive.github.io"><img src="assets/banner.png" width="100%" alt="MiniSkydive — An Open-Source Exploration of OpenAI's Skydive" /></a>

@@ -25,6 +25,52 @@ _SENSEVOICE_MIRRORS = (
     "https://hf-mirror.com/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main",
     "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main",
 )
+_AISPEECH_REPO = "AISpeech/aispeech-ASR-1206-hf"
+_AISPEECH_REVISION = "39b01beffffe49f1c86a214d0d05341d6fbb903a"
+_AISPEECH_FILES = (
+    "config.json",
+    "model.safetensors",
+    "processor_config.json",
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "chat_template.jinja",
+)
+
+
+def default_aispeech_dir() -> Path:
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "Skydive-Agent" / "models" / "aispeech-1206"
+    if sys.platform == "win32":
+        local_appdata = os.environ.get("LOCALAPPDATA")
+        base = Path(local_appdata) if local_appdata else (Path.home() / "AppData" / "Local")
+        return base / "MiniSkydive" / "models" / "aispeech-1206"
+    return Path.home() / ".cache" / "skydive-agent" / "models" / "aispeech-1206"
+
+
+def resolve_aispeech_dir(configured: str = "") -> Path:
+    """Locate the AISpeech ASR-1206 Hugging Face snapshot directory."""
+    candidates: list[Path] = []
+    if configured:
+        candidates.append(Path(configured).expanduser())
+    if env_dir := os.environ.get("SKYDIVE_AISPEECH_DIR"):
+        candidates.append(Path(env_dir).expanduser())
+    try:
+        cwd_models = Path.cwd() / "models" / "aispeech-1206"
+        if cwd_models.is_dir():
+            candidates.append(cwd_models)
+    except OSError:
+        pass
+    pkg_dir = Path(__file__).resolve()
+    for parent in pkg_dir.parents:
+        res_models = parent / "models" / "aispeech-1206"
+        if res_models.is_dir():
+            candidates.append(res_models)
+            break
+    candidates.append(default_aispeech_dir())
+    for cand in candidates:
+        if all((cand / f).is_file() for f in _AISPEECH_FILES):
+            return cand
+    return candidates[0] if configured else default_aispeech_dir()
 
 
 def pcm_to_wav(pcm: bytes, rate: int) -> bytes:
@@ -187,6 +233,167 @@ class LocalSenseVoiceASR:
         return None
 
 
+def _looks_like_english_text(text: str) -> bool:
+    """True when a SenseVoice transcript is Latin-script (no CJK/Kana/Hangul) with at least 2 letters."""
+    t = (text or "").strip()
+    if not t:
+        return False
+    for ch in t:
+        code = ord(ch)
+        if (
+            0x3400 <= code <= 0x4DBF
+            or 0x4E00 <= code <= 0x9FFF
+            or 0x3040 <= code <= 0x30FF
+            or 0xAC00 <= code <= 0xD7AF
+            or 0xF900 <= code <= 0xFAFF
+        ):
+            return False
+    return sum(1 for ch in t if ch.isascii() and ch.isalpha()) >= 2
+
+
+def _resample_pcm16_16k(pcm: bytes, rate: int) -> bytes:
+    if rate == 16000 or rate <= 0 or not pcm:
+        return pcm
+    arr = np.frombuffer(pcm, dtype=np.int16).astype(np.float32)
+    new_len = max(1, int(round(len(arr) * 16000.0 / rate)))
+    resampled = np.interp(np.linspace(0, len(arr) - 1, new_len), np.arange(len(arr)), arr)
+    return np.clip(resampled, -32768, 32767).astype(np.int16).tobytes()
+
+
+class AISpeechASR:
+    """English ASR powered by AISpeech ASR-1206 (Qwen3-ASR 2B, bfloat16, local CUDA GPU)."""
+
+    def __init__(self, cfg: ASRConfig):
+        self.cfg = cfg
+        self.name = "aispeech:aispeech-asr-1206"
+        self._processor: Any = None
+        self._model: Any = None
+        self._torch: Any = None
+        self._device: Any = None
+        self._dtype: Any = None
+        self._lock = threading.Lock()
+        self._gen_lock = threading.Lock()
+        self._load_error: Exception | None = None
+
+    def _ensure_loaded_sync(self) -> tuple[Any, Any]:
+        if self._model is not None and self._processor is not None:
+            return self._processor, self._model
+        if self._load_error is not None:
+            raise self._load_error
+        with self._lock:
+            if self._model is not None and self._processor is not None:
+                return self._processor, self._model
+            if self._load_error is not None:
+                raise self._load_error
+            try:
+                import torch
+                from transformers import AutoProcessor, Qwen3ASRForConditionalGeneration
+            except ImportError as exc:
+                self._load_error = RuntimeError(
+                    "AISpeech ASR needs CUDA PyTorch and transformers>=5.26.0 "
+                    "(pip install torch==2.8.0+cu128 --index-url https://download.pytorch.org/whl/cu128; "
+                    "pip install transformers==5.26.0): " + str(exc)
+                )
+                raise self._load_error from exc
+            model_dir = resolve_aispeech_dir(self.cfg.aispeech_model_dir)
+            missing = [f for f in _AISPEECH_FILES if not (model_dir / f).is_file()]
+            if missing:
+                self._load_error = FileNotFoundError(
+                    f"AISpeech ASR-1206 model files missing in {model_dir} ({', '.join(missing)}). "
+                    "Run windows\\setup_aispeech.py or download from "
+                    f"https://hf-mirror.com/{_AISPEECH_REPO} (revision {_AISPEECH_REVISION})."
+                )
+                raise self._load_error
+            device_pref = (os.environ.get("SKYDIVE_AISPEECH_DEVICE") or "cuda").strip().lower()
+            if device_pref.startswith("cuda"):
+                if not torch.cuda.is_available():
+                    self._load_error = RuntimeError(
+                        "AISpeech ASR requires a CUDA GPU, but torch.cuda.is_available() is false."
+                    )
+                    raise self._load_error
+                device = torch.device("cuda")
+                dtype = torch.bfloat16
+            else:
+                device = torch.device("cpu")
+                dtype = torch.float32
+            try:
+                t0 = time.perf_counter()
+                processor = AutoProcessor.from_pretrained(str(model_dir), local_files_only=True)
+                try:
+                    model = Qwen3ASRForConditionalGeneration.from_pretrained(
+                        str(model_dir),
+                        dtype=dtype,
+                        attn_implementation="sdpa",
+                        local_files_only=True,
+                    )
+                except TypeError:
+                    model = Qwen3ASRForConditionalGeneration.from_pretrained(
+                        str(model_dir),
+                        torch_dtype=dtype,
+                        attn_implementation="sdpa",
+                        local_files_only=True,
+                    )
+                model = model.to(device).eval()
+            except Exception as exc:
+                self._load_error = RuntimeError(f"Failed to load AISpeech ASR-1206 from {model_dir}: {exc}")
+                raise self._load_error from exc
+            self._torch = torch
+            self._device = device
+            self._dtype = dtype
+            self._processor = processor
+            self._model = model
+            print(
+                f"[ASR] Loaded AISpeech ASR-1206 ({str(dtype).replace('torch.', '')}) on {device} "
+                f"in {(time.perf_counter() - t0) * 1000:.0f}ms ({model_dir})",
+                flush=True,
+            )
+            return processor, model
+
+    def _decode_segment_sync(self, pcm16: bytes) -> str:
+        processor, model = self._ensure_loaded_sync()
+        torch = self._torch
+        samples = np.frombuffer(pcm16, dtype=np.int16).astype(np.float32) / 32768.0
+        inputs = processor.apply_transcription_request(audio=[samples], language="en")
+        inputs = inputs.to(self._device, dtype=self._dtype)
+        max_new_tokens = max(16, int(getattr(self.cfg, "aispeech_max_new_tokens", 512) or 512))
+        num_beams = max(1, int(getattr(self.cfg, "aispeech_num_beams", 1) or 1))
+        with torch.inference_mode():
+            ids = model.generate(**inputs, max_new_tokens=max_new_tokens, num_beams=num_beams)
+        prompt_len = int(inputs["input_ids"].shape[1])
+        texts = processor.decode(ids[:, prompt_len:], return_format="transcription_only")
+        text = texts[0] if isinstance(texts, (list, tuple)) and texts else texts
+        return str(text or "").strip()
+
+    def _transcribe_sync(self, pcm: bytes, rate: int) -> str:
+        if len(pcm) < 320:
+            return ""
+        pcm16k = _resample_pcm16_16k(pcm, rate)
+        self._ensure_loaded_sync()
+        # Qwen3-ASR handles ~30s windows; split longer speech into 25s chunks.
+        chunk_bytes = 25 * 16000 * 2
+        chunks = [pcm16k[i : i + chunk_bytes] for i in range(0, len(pcm16k), chunk_bytes)]
+        with self._gen_lock:
+            parts = [self._decode_segment_sync(chunk) for chunk in chunks if len(chunk) >= 320]
+        return " ".join(p for p in parts if p).strip()
+
+    async def prewarm(self) -> None:
+        await asyncio.to_thread(self._ensure_loaded_sync)
+
+    async def transcribe(self, pcm: bytes, rate: int) -> ASREvent:
+        t0 = time.perf_counter()
+        text = await asyncio.to_thread(self._transcribe_sync, pcm, rate)
+        return ASREvent(text=text, is_final=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0)
+
+    def close(self) -> None:
+        self._model = None
+        self._processor = None
+        if self._torch is not None and self._device is not None and str(self._device).startswith("cuda"):
+            try:
+                self._torch.cuda.empty_cache()
+            except Exception:
+                pass
+
+
 class HttpFastASR:
     def __init__(self, cfg: ASRConfig, *, http_client: httpx.AsyncClient | None = None):
         self.cfg = cfg
@@ -308,16 +515,22 @@ class DynamicASR:
         local_asr: LocalSenseVoiceASR | None = None,
         http_asr: HttpFastASR | None = None,
         ws_asr: WebSocketStreamingASR | None = None,
+        aispeech_asr: AISpeechASR | None = None,
     ):
         self.cfg = cfg
         self._local = local_asr
         self._http = http_asr
         self._ws = ws_asr
+        self._aispeech = aispeech_asr
+        self._aispeech_warned = False
+        self._aispeech_retry_at = 0.0
 
     def _effective_mode(self) -> str:
         mode = (self.cfg.mode or "local").strip().lower()
         if mode == "auto":
             return "http" if self.cfg.api_key() else "local"
+        if mode in ("hybrid", "bilingual", "zh_en"):
+            return "dual"
         return mode
 
     @property
@@ -325,18 +538,30 @@ class DynamicASR:
         m = self._effective_mode()
         if m == "local":
             return "local:sensevoice-int8"
+        if m == "dual":
+            return "dual:sensevoice+aispeech-1206"
+        if m == "aispeech":
+            return "aispeech:aispeech-asr-1206"
         if m == "ws":
             return f"ws:{self.cfg.model}"
         if m == "mock":
             return "mock"
         return f"http:{self.cfg.model}"
 
+    def _local_backend(self) -> LocalSenseVoiceASR:
+        if self._local is None:
+            self._local = LocalSenseVoiceASR(self.cfg)
+        return self._local
+
+    def _aispeech_backend(self) -> AISpeechASR:
+        if self._aispeech is None:
+            self._aispeech = AISpeechASR(self.cfg)
+        return self._aispeech
+
     def _active_backend(self) -> FastASR:
         m = self._effective_mode()
-        if m == "local":
-            if self._local is None:
-                self._local = LocalSenseVoiceASR(self.cfg)
-            return self._local
+        if m in ("local", "dual", "aispeech"):
+            return self._local_backend()
         if m == "ws":
             if self._ws is None:
                 self._ws = WebSocketStreamingASR(self.cfg)
@@ -347,13 +572,72 @@ class DynamicASR:
             self._http = HttpFastASR(self.cfg)
         return self._http
 
+    def _warn_aispeech(self, exc: Exception) -> None:
+        self._aispeech_retry_at = time.monotonic() + 60.0
+        if not self._aispeech_warned:
+            self._aispeech_warned = True
+            print(
+                f"[ASR] AISpeech English engine unavailable, falling back to SenseVoice: {exc}",
+                flush=True,
+            )
+
+    def _should_use_aispeech(self, text: str) -> bool:
+        lang = (self.cfg.language or "").strip().lower()
+        if lang in ("en", "english", "en-us", "en-gb"):
+            return True
+        if lang and lang not in ("auto", ""):
+            return False
+        return _looks_like_english_text(text)
+
+    async def _try_aispeech(self, pcm: bytes, rate: int) -> ASREvent | None:
+        if time.monotonic() < self._aispeech_retry_at:
+            return None
+        try:
+            return await self._aispeech_backend().transcribe(pcm, rate)
+        except Exception as exc:
+            self._warn_aispeech(exc)
+            return None
+
     async def prewarm(self) -> None:
-        if self._effective_mode() == "local":
-            backend = self._active_backend()
-            if hasattr(backend, "prewarm"):
-                await backend.prewarm()  # type: ignore[attr-defined]
+        m = self._effective_mode()
+        if m in ("local", "dual", "aispeech"):
+            await self._local_backend().prewarm()
+            if m in ("dual", "aispeech"):
+                try:
+                    await self._aispeech_backend().prewarm()
+                except Exception as exc:
+                    self._warn_aispeech(exc)
+            return
+        if m in ("http", "ws") and hasattr(self._active_backend(), "prewarm"):
+            await self._active_backend().prewarm()  # type: ignore[attr-defined]
 
     async def transcribe(self, pcm: bytes, rate: int) -> ASREvent:
+        m = self._effective_mode()
+        if m == "dual":
+            local_ev = await self._local_backend().transcribe(pcm, rate)
+            if self._should_use_aispeech(local_ev.text):
+                ai_ev = await self._try_aispeech(pcm, rate)
+                if ai_ev is not None and ai_ev.text.strip():
+                    return ASREvent(
+                        text=ai_ev.text.strip(),
+                        is_final=True,
+                        elapsed_ms=local_ev.elapsed_ms + ai_ev.elapsed_ms,
+                    )
+            return local_ev
+        if m == "aispeech":
+            if time.monotonic() >= self._aispeech_retry_at:
+                try:
+                    return await self._aispeech_backend().transcribe(pcm, rate)
+                except Exception as exc:
+                    self._warn_aispeech(exc)
+            return await self._local_backend().transcribe(pcm, rate)
+        return await self._active_backend().transcribe(pcm, rate)
+
+    async def transcribe_partial(self, pcm: bytes, rate: int) -> ASREvent:
+        # Streaming partials always stay on fast SenseVoice; AISpeech is for final English transcripts only.
+        m = self._effective_mode()
+        if m in ("local", "dual", "aispeech"):
+            return await self._local_backend().transcribe(pcm, rate)
         return await self._active_backend().transcribe(pcm, rate)
 
     async def aclose(self) -> None:
@@ -361,6 +645,8 @@ class DynamicASR:
             await self._http.aclose()
         if self._local is not None:
             await self._local.aclose()
+        if self._aispeech is not None and hasattr(self._aispeech, "close"):
+            self._aispeech.close()
 
 
 class MockASR:
@@ -378,6 +664,6 @@ def make_asr(cfg: ASRConfig) -> FastASR:
     mode = cfg.mode.strip().lower()
     if mode == "mock":
         return MockASR()
-    if mode in ("local", "http", "ws", "auto"):
+    if mode in ("local", "http", "ws", "auto", "dual", "aispeech", "hybrid", "bilingual", "zh_en"):
         return DynamicASR(cfg)
     raise ValueError(f"unknown ASR mode: {cfg.mode!r}")

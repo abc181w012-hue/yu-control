@@ -77,13 +77,15 @@ def test_http_and_websocket_endpoints(tmp_path):
             "/v1/config",
             json={
                 "llm": {"base_url": "https://api.example.com/v1", "model": "vision-model-v2", "api_key": "sk-test"},
-                "asr": {"endpoint": "https://asr2.example.com/v1/audio/transcriptions", "model": "asr-model-v2"},
+                "asr": {"endpoint": "https://asr2.example.com/v1/audio/transcriptions", "model": "asr-model-v2", "mode": "dual", "language": "en"},
             },
         )
         assert cfg_set.status_code == 200
         assert cfg_set.json()["llm"]["base_url"] == "https://api.example.com/v1"
         assert cfg_set.json()["llm"]["has_api_key"] is True
         assert cfg_set.json()["asr"]["endpoint"] == "https://asr2.example.com/v1/audio/transcriptions"
+        assert cfg_set.json()["asr"]["mode"] == "dual"
+        assert cfg_set.json()["asr"]["language"] == "en"
 
         img = base64.b64encode(b"\xff\xd8jpeg").decode("ascii")
         assert client.post("/v1/input/frame", json={"image_base64": img, "width": 896, "height": 560}).status_code == 200

@@ -123,10 +123,13 @@ class VADConfig:
 
 @dataclass
 class ASRConfig:
-    mode: str = "local"  # local (built-in SenseVoice-Small int8) | http (remote OpenAI-compatible) | ws | auto | mock
+    mode: str = "local"  # local (SenseVoice) | dual (SenseVoice zh + AISpeech en) | aispeech | http | ws | auto | mock
     endpoint: str = "http://127.0.0.1:8001/v1/audio/transcriptions"
     model: str = "FunAudioLLM/SenseVoiceSmall"
     local_model_dir: str = ""
+    aispeech_model_dir: str = ""
+    aispeech_max_new_tokens: int = 512
+    aispeech_num_beams: int = 1
     api_key_env: str = "SKYDIVE_ASR_TOKEN"
     api_key_value: str = ""
     api_key_cleared: bool = False
@@ -273,6 +276,8 @@ def load_config(path: str | Path | None = None) -> AppConfig:
         cfg.asr.mode = v
     if v := os.environ.get("SKYDIVE_LOCAL_ASR_DIR"):
         cfg.asr.local_model_dir = v
+    if v := os.environ.get("SKYDIVE_AISPEECH_DIR"):
+        cfg.asr.aispeech_model_dir = v
     if v := (os.environ.get("SKYDIVE_ASR_URL") or os.environ.get("SKYDIVE_DS_ASR_ENDPOINT")):
         cfg.asr.endpoint = v
     if v := (os.environ.get("SKYDIVE_ASR_MODEL") or os.environ.get("SKYDIVE_DS_ASR_MODEL")):

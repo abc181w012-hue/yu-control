@@ -46,13 +46,17 @@ partial_min_ms = 300
 partial_interval_ms = 250
 
 [asr]
-# Built-in on-device SenseVoice-Small int8 (`local`, ~20ms streaming, zero API key needed)
+# Dual engine: SenseVoice-Small int8 streams partials and handles Chinese; AISpeech ASR-1206
+# transcribes English finals on the local CUDA GPU (falls back to SenseVoice if unavailable).
 # Switch to `http` (or toggle in App UI) anytime to use a remote OpenAI-compatible ASR API with its own key.
-mode = "local"  # local | http | ws | auto | mock
+mode = "dual"  # local | dual | aispeech | http | ws | auto | mock
 endpoint = "https://api.siliconflow.cn/v1/audio/transcriptions"
 model = "FunAudioLLM/SenseVoiceSmall"
 api_key_env = "SKYDIVE_ASR_TOKEN"
-language = ""
+language = ""  # "" / auto = route by script; "en" = force AISpeech final; "zh" = SenseVoice only
+aispeech_model_dir = ""  # default: %LOCALAPPDATA%/MiniSkydive/models/aispeech-1206
+aispeech_max_new_tokens = 512
+aispeech_num_beams = 1
 
 [agent]
 max_steps_per_task = 36

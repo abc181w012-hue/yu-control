@@ -45,7 +45,7 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--llm-base-url")
     s.add_argument("--model")
     s.add_argument("--vad-backend", choices=["auto", "silero", "energy"])
-    s.add_argument("--asr-mode", choices=["local", "auto", "ws", "http", "mock"])
+    s.add_argument("--asr-mode", choices=["local", "dual", "aispeech", "auto", "ws", "http", "mock"])
     s.add_argument("--asr-endpoint")
     s.add_argument("--dry-run", action="store_true", help="Force dry-run executor")
     s.add_argument("--live", action="store_true", help="Force real device executor (macOS / Windows / Android)")
