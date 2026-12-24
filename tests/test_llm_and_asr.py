@@ -229,7 +229,11 @@ class _StubLocalASR(LocalSenseVoiceASR):
     def __init__(self, cfg: ASRConfig):
         super().__init__(cfg, auto_download=False)
         self.calls = 0
+        self.prewarms = 0
         self.text = "本地语音识别成功"
+
+    async def prewarm(self) -> None:
+        self.prewarms += 1
 
     async def transcribe(self, pcm: bytes, rate: int) -> ASREvent:
         self.calls += 1
@@ -333,7 +337,7 @@ def test_dynamic_asr_dual_engine_routes_chinese_and_english_finals() -> None:
 
         # prewarm warms SenseVoice first, then AISpeech.
         await dyn.prewarm()
-        assert stub_ai.prewarms == 1
+        assert stub_local.prewarms == 1 and stub_ai.prewarms == 1
 
     asyncio.run(_run())
 
