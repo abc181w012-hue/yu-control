@@ -304,6 +304,58 @@ def _resolve_hex_color(name: str | None, default: str = "#FF685C") -> str:
     return INK_PALETTE.get(s.lower(), default)
 
 
+def _make_win32_tool_window(hwnd: int) -> None:
+    """Remove a top-level window from the taskbar and Alt+Tab."""
+    if sys.platform != "win32" or not hwnd:
+        return
+    GWL_EXSTYLE = -20
+    WS_EX_TOOLWINDOW = 0x00000080
+    WS_EX_APPWINDOW = 0x00040000
+    SWP_NOSIZE = 0x0001
+    SWP_NOMOVE = 0x0002
+    SWP_NOZORDER = 0x0004
+    SWP_NOACTIVATE = 0x0010
+    SWP_FRAMECHANGED = 0x0020
+    user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+    try:
+        style = int(user32.GetWindowLongW(hwnd, GWL_EXSTYLE)) & 0xFFFFFFFF
+        new_style = (style | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW
+        if new_style != style:
+            user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ctypes.c_long(new_style).value)
+            user32.SetWindowPos(
+                hwnd,
+                0,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            )
+    except Exception:
+        pass
+
+
+def _hide_tk_window_from_taskbar(win: Any) -> None:
+    """Apply tool-window exstyle to a Tk top-level, including after Tk maps it."""
+    if sys.platform != "win32":
+        return
+
+    def apply() -> None:
+        try:
+            win.update_idletasks()
+            user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+            hwnd = int(user32.GetParent(int(win.winfo_id())) or int(win.winfo_id()))
+            _make_win32_tool_window(hwnd)
+        except Exception:
+            pass
+
+    apply()
+    try:
+        win.after(150, apply)
+    except Exception:
+        pass
+
+
 def _make_win32_click_through(hwnd: int) -> None:
     """Apply `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` + colorkey + capture exclusion."""
     if sys.platform != "win32" or not hwnd:
@@ -312,16 +364,14 @@ def _make_win32_click_through(hwnd: int) -> None:
     WS_EX_LAYERED = 0x00080000
     WS_EX_TRANSPARENT = 0x00000020
     WS_EX_TOOLWINDOW = 0x00000080
+    WS_EX_APPWINDOW = 0x00040000
     WS_EX_NOACTIVATE = 0x08000000
     LWA_COLORKEY = 0x00000001
     WDA_EXCLUDEFROMCAPTURE = 0x00000011
     user32 = ctypes.windll.user32  # type: ignore[attr-defined]
-    style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
-    user32.SetWindowLongW(
-        hwnd,
-        GWL_EXSTYLE,
-        style | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-    )
+    style = int(user32.GetWindowLongW(hwnd, GWL_EXSTYLE)) & 0xFFFFFFFF
+    new_style = (style | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) & ~WS_EX_APPWINDOW
+    user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ctypes.c_long(new_style).value)
     # Reinforce BGR colorkey for TRANSPARENT_KEY="#010203" -> 0x00030201
     if hasattr(user32, "SetLayeredWindowAttributes"):
         try:
@@ -603,8 +653,11 @@ class MiniSkydiveWindowsClient:
         if sys.platform == "win32":
             try:
                 bar_hwnd = ctypes.windll.user32.GetParent(self.root.winfo_id()) or self.root.winfo_id()  # type: ignore[attr-defined]
+                _make_win32_tool_window(int(bar_hwnd))
                 _make_win32_double_buffered(int(bar_hwnd))
                 _make_win32_rounded(int(bar_hwnd))
+                if callable(getattr(self.root, "after", None)):
+                    self.root.after(150, lambda h=int(bar_hwnd): _make_win32_tool_window(h))
             except Exception:
                 pass
         self._build_overlay_window()
@@ -655,6 +708,7 @@ class MiniSkydiveWindowsClient:
             if sys.platform == "win32":
                 try:
                     hwnd = ctypes.windll.user32.GetParent(self.root.winfo_id()) or self.root.winfo_id()
+                    _make_win32_tool_window(int(hwnd))
                     dwm = ctypes.windll.dwmapi
                     val = ctypes.c_int(1 if name == "light" else 0)
                     for attr in (20, 19):
@@ -697,6 +751,7 @@ class MiniSkydiveWindowsClient:
         win.title(self._tr("Task History"))
         win.configure(bg="#111622")
         win.attributes("-topmost", True)
+        _hide_tk_window_from_taskbar(win)
         tk.Label(win, text=self._tr("Task History"), fg="#F8FAFC", bg="#111622", font=("Microsoft YaHei UI", 11, "bold")).pack(anchor="w", padx=16, pady=(12, 6))
         body = tk.Frame(win, bg="#111622")
         body.pack(fill="both", expand=True, padx=16)
@@ -1137,6 +1192,7 @@ class MiniSkydiveWindowsClient:
         win.title(self._tr("鱼control 设置"))
         win.configure(bg="#111622")
         win.attributes("-topmost", True)
+        _hide_tk_window_from_taskbar(win)
         if callable(getattr(win, "resizable", None)):
             win.resizable(True, True)
 
