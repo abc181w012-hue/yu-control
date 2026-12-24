@@ -269,11 +269,18 @@ class HistoryStore:
         session_id: str | None = None,
         *,
         include_legacy_sessions: bool = False,
+        frames_max_files: int = 1500,
+        frames_max_mb: int = 512,
+        frames_retention_days: float = 7.0,
     ):
         self.session_id = session_id or (
             datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
         )
         self.include_legacy_sessions = include_legacy_sessions
+        self.frames_max_files = max(1, int(frames_max_files))
+        self.frames_max_mb = max(1, int(frames_max_mb))
+        self.frames_retention_days = max(0.0, float(frames_retention_days))
+        self._frames_since_prune = 0
         base_runs = Path(runs_dir).expanduser()
         try:
             candidate_frames = base_runs / self.session_id / "frames"
@@ -288,6 +295,7 @@ class HistoryStore:
         self.frames_dir = self.session_dir / "frames"
         self.history_path = self.session_dir / "history.txt"
         self.events_path = self.session_dir / "events.jsonl"
+        self.metrics_path = self.session_dir / "metrics.jsonl"
         self._event_seq = 0
         self._event_writer_id = uuid.uuid4().hex
         self._entry_cache: dict[str, tuple[int, int, list[tuple[datetime, list[str], Path]]]] = {}
@@ -301,6 +309,7 @@ class HistoryStore:
             self._append_line(
                 f"=== SKYDIVE-AGENT SESSION {self.session_id} RESUMED AT {format_ts()} ==="
             )
+        self.prune_frames()
 
     @staticmethod
     def _scan_max_frame_seq(path: Path) -> int:
@@ -335,12 +344,63 @@ class HistoryStore:
         with self.events_path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
+    def log_metric(self, kind: str, **fields: Any) -> None:
+        """Append one structured latency/outcome record to `metrics.jsonl`."""
+        rec = {"ts": round(time.time(), 3), "ts_str": format_ts(), "kind": kind, **fields}
+        try:
+            with self.metrics_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
+
+    def prune_frames(self) -> int:
+        """Remove old/oversized frame files so 7x24 sessions cannot fill the disk."""
+        removed = 0
+        try:
+            files = [p for p in self.frames_dir.iterdir() if p.is_file() and p.name.startswith("seq_")]
+        except OSError:
+            return 0
+        now = time.time()
+        cutoff = now - self.frames_retention_days * 86400.0 if self.frames_retention_days > 0 else None
+        entries: list[tuple[float, int, Path]] = []
+        for p in files:
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            if cutoff is not None and st.st_mtime < cutoff:
+                try:
+                    p.unlink()
+                    removed += 1
+                    continue
+                except OSError:
+                    pass
+            entries.append((st.st_mtime, st.st_size, p))
+        entries.sort(key=lambda item: (item[0], item[2].name))
+        total_bytes = sum(e[1] for e in entries)
+        max_bytes = self.frames_max_mb * 1024 * 1024
+        while entries and (len(entries) > self.frames_max_files or total_bytes > max_bytes):
+            _mtime, size, p = entries.pop(0)
+            try:
+                p.unlink()
+                removed += 1
+                total_bytes -= size
+            except OSError:
+                pass
+        return removed
+
     def save_frame(self, frame: ScreenFrame, *, label: str = "frame") -> ScreenFrame:
         stamp = datetime.fromtimestamp(frame.ts).strftime("%Y%m%d_%H%M%S_%f")[:-3]
         ext = "png" if "png" in frame.mime_type.lower() else "jpg"
         fname = f"seq_{frame.seq:04d}_{label}_{stamp}.{ext}"
         fpath = self.frames_dir / fname
         fpath.write_bytes(frame.jpeg_bytes)
+        self._frames_since_prune += 1
+        if self._frames_since_prune >= 25:
+            self._frames_since_prune = 0
+            pruned = self.prune_frames()
+            if pruned:
+                print(f"[HISTORY] Pruned {pruned} old frame(s) from {self.frames_dir}", flush=True)
         rel = f"frames/{fname}"
         self._append_line(
             f"[{frame.ts_str}] [SCREENSHOT:{label}] seq={frame.seq} size={frame.width}x{frame.height} file={rel}"

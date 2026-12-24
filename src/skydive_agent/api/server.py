@@ -21,6 +21,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 from starlette.routing import Route, WebSocketRoute
@@ -29,10 +30,12 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 from ..actions.android_executor import list_android_devices
 from ..actions.executor import check_platform_permissions, normalize_device_target
 from ..agent.runtime import SkyDiveRuntime
+from ..audio.asr import aispeech_model_installed
 from ..config import AppConfig, sanitize_ascii_field
 from ..context.history_store import HistoryStore
 from ..llm.realtime_bridge import resolve_realtime_provider
 from .console_ui import CONSOLE_HTML
+from .security import LocalOriginGuard
 from .skydive_session import SkydiveAppSession
 
 _SAFE_SID_RE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -206,11 +209,14 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
                     "endpoint": rt.cfg.asr.endpoint,
                     "model": rt.cfg.asr.model,
                     "language": rt.cfg.asr.language,
+                    "aispeech_model_installed": aispeech_model_installed(rt.cfg.asr),
                     "has_api_key": bool(rt.cfg.asr.api_key()),
                 },
                 "capture": {
                     "max_edge": int(rt.cfg.agent.watch_max_edge),
                     "jpeg_quality": int(rt.cfg.agent.jpeg_quality),
+                    "mode": str(getattr(rt.cfg.agent, "capture_mode", "primary")),
+                    "display": int(getattr(rt.cfg.agent, "capture_display", 0) or 0),
                 },
             }
         )
@@ -260,6 +266,10 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
             cap_in["max_edge"] = body.get("watch_max_edge")
         if "jpeg_quality" not in cap_in and body.get("jpeg_quality") is not None:
             cap_in["jpeg_quality"] = body.get("jpeg_quality")
+        if isinstance(body.get("capture_mode"), str) and "mode" not in cap_in:
+            cap_in["mode"] = body.get("capture_mode")
+        if body.get("capture_display") is not None and "display" not in cap_in:
+            cap_in["display"] = body.get("capture_display")
 
         all_rts = [rt, *sessions._sessions.values(), *(s.runtime for s in sessions._app_sessions.values())]
         for r in all_rts:
@@ -273,6 +283,13 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
             if cap_in.get("jpeg_quality") is not None:
                 try:
                     r.cfg.agent.jpeg_quality = max(30, min(95, int(cap_in["jpeg_quality"])))
+                except (TypeError, ValueError):
+                    pass
+            if isinstance(cap_in.get("mode"), str) and cap_in["mode"].strip().lower() in ("primary", "active_window", "display"):
+                r.cfg.agent.capture_mode = cap_in["mode"].strip().lower()
+            if cap_in.get("display") is not None:
+                try:
+                    r.cfg.agent.capture_display = max(0, min(8, int(cap_in["display"])))
                 except (TypeError, ValueError):
                     pass
             if isinstance(llm_in.get("dialect"), str) and llm_in["dialect"].strip():
@@ -616,6 +633,14 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
             WebSocketRoute("/v1/session", skydive_session_ws),
         ],
         lifespan=lifespan,
+        # Rejects cross-site browser requests and DNS-rebinding Host headers before routes run.
+        middleware=[
+            Middleware(
+                LocalOriginGuard,
+                allowed_hosts=rt.cfg.server.allowed_hosts,
+                allowed_origins=rt.cfg.server.allowed_origins,
+            )
+        ],
     )
     app.state.runtime = rt
     app.state.sessions = sessions

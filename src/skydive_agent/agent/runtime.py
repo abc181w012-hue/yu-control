@@ -42,7 +42,7 @@ from .reflector import PostActionReflector
 EventCallback = Callable[[EngineEvent], Awaitable[None] | None]
 _OVERLAY_VERBS = frozenset({"pen", "marker", "label", "caption", "clear"})
 _EARLY_PARTIAL_SAFE_VERBS = _OVERLAY_VERBS | frozenset({
-    "say", "open_app", "open_url", "move", "click", "double_click", "scroll", "wait", "noop",
+    "say", "open_app", "open_url", "wait", "noop",
 })
 _FAST_OUTPUT = (
     "Emit exactly one GUI command, or stream the full sequence of screen overlay lines followed by done, "
@@ -70,9 +70,17 @@ class SkyDiveRuntime:
                 self.cfg.context.runs_dir,
                 session_id=self.cfg.context.desktop_memory_id,
                 include_legacy_sessions=True,
+                frames_max_files=self.cfg.context.frames_max_files,
+                frames_max_mb=self.cfg.context.frames_max_mb,
+                frames_retention_days=self.cfg.context.frames_retention_days,
             )
         else:
-            self.history = HistoryStore(self.cfg.context.runs_dir)
+            self.history = HistoryStore(
+                self.cfg.context.runs_dir,
+                frames_max_files=self.cfg.context.frames_max_files,
+                frames_max_mb=self.cfg.context.frames_max_mb,
+                frames_retention_days=self.cfg.context.frames_retention_days,
+            )
         self._owns_llm = llm is None
         self._owns_asr = asr is None
         self.llm: DualModeLLM = llm or UnifiedDualModeLLM(self.cfg.llm, session_id=self.history.session_id)
@@ -114,6 +122,7 @@ class SkyDiveRuntime:
         self._active_watch_items: list[str] = []
         self.last_action_finished_at: float = 0.0
         self._pending_partial_text: str | None = None
+        self._partial_requeue_task: asyncio.Task[Any] | None = None
         self._early_instant_history: set[str] = set()
         self._last_visual_seq_seen: int = -1
         self._live_stream_notes: list[str] = []
@@ -342,6 +351,8 @@ class SkyDiveRuntime:
             seq=seq,
             adb_serial=self.cfg.agent.adb_serial,
             adb_path=self.cfg.agent.adb_path,
+            capture_mode=getattr(self.cfg.agent, "capture_mode", "primary"),
+            capture_display=int(getattr(self.cfg.agent, "capture_display", 0) or 0),
         )
 
     @property
@@ -560,9 +571,17 @@ class SkyDiveRuntime:
         else:
             self._resume_event.set()
 
+    def _drop_queued_partial(self) -> None:
+        """Forget a queued partial and cancel its re-submission if that has not started a run yet."""
+        self._pending_partial_text = None
+        task = self._partial_requeue_task
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+
     async def stop_current(self, reason: str = "user_stop") -> None:
         self._cancel_event.set()
         self._resume_event.set()  # unblock any paused worker so cancellation finishes immediately
+        self._drop_queued_partial()
         task = self._active_task
         if task is not None and not task.done():
             self._state = "stopping"
@@ -604,7 +623,7 @@ class SkyDiveRuntime:
 
         self._cancel_event.clear()
         self._resume_event.set()
-        self._pending_partial_text = None
+        self._drop_queued_partial()
         self._early_instant_history.clear()
         self._live_stream_notes.clear()
         self._live_stream_frames.clear()
@@ -1006,8 +1025,23 @@ class SkyDiveRuntime:
                     if fr is None:
                         return ""
                     if self.cfg.agent.coord_space == "pixel":
-                        return f"Screenshot resolution: {fr.width}x{fr.height} pixels (X in 0..{fr.width}, Y in 0..{fr.height}).\n"
-                    return "Coordinates: normalized 0..1000.\n"
+                        note = f"Screenshot resolution: {fr.width}x{fr.height} pixels (X in 0..{fr.width}, Y in 0..{fr.height}).\n"
+                    else:
+                        note = "Coordinates: normalized 0..1000.\n"
+                    if getattr(self.cfg.agent, "uia_first", False) and self._resolved_target() == "windows":
+                        try:
+                            from ..actions.windows_uia import uia_context_text
+
+                            hint = uia_context_text(fr.width, fr.height, max_elements=int(getattr(self.cfg.agent, "uia_max_elements", 24)))
+                        except Exception:
+                            hint = ""
+                        if hint:
+                            note += (
+                                "Windows UI Automation elements (centers mapped to this screenshot; "
+                                "when a control matches the goal, click its center directly instead of guessing):\n"
+                                + hint + "\n"
+                            )
+                    return note
 
                 if step == 1 and instant_clear:
                     fast_user_text = f"[MODE: FAST_ACTION]\nUser request ({source}): {goal}"
@@ -1681,6 +1715,11 @@ class SkyDiveRuntime:
                                 bash_cmd,
                                 cwd=self.history.session_dir,
                                 timeout_s=self.cfg.agent.slow_bash_timeout_s,
+                                allowlist=(
+                                    self.cfg.agent.slow_bash_allowlist
+                                    if self.cfg.agent.slow_bash_allowlist_enabled
+                                    else None
+                                ),
                             )
                             self.history.log_bash(
                                 bash_res.command,
@@ -1841,7 +1880,7 @@ class SkyDiveRuntime:
             queued = self._pending_partial_text
             if early_partial and queued and not self._cancel_event.is_set():
                 self._pending_partial_text = None
-                asyncio.create_task(self.submit_partial_speech(queued, wait=False))
+                self._partial_requeue_task = asyncio.create_task(self.submit_partial_speech(queued, wait=False))
 
     async def aclose(self) -> None:
         if self._prefill_task is not None and not self._prefill_task.done():

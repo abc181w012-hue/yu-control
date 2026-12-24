@@ -204,17 +204,32 @@ def check_bash_safety(command: str, *, platform: str | None = None) -> str | Non
     return None
 
 
+def check_bash_allowlist(command: str, allowlist: list[str] | None) -> str | None:
+    """Optional strict mode: only commands matching one of the configured regexes are allowed."""
+    if not allowlist:
+        return None
+    cmd = command.strip()
+    for pattern in allowlist:
+        try:
+            if re.match(pattern, cmd, re.IGNORECASE | re.DOTALL):
+                return None
+        except re.error:
+            continue
+    return "command not permitted by slow_bash_allowlist (add a regex to [agent] slow_bash_allowlist to allow it)"
+
+
 async def run_safe_bash(
     command: str,
     *,
     cwd: str | Path,
     timeout_s: float = 30.0,
     max_output_chars: int = 6000,
+    allowlist: list[str] | None = None,
 ) -> BashExecResult:
     """Execute a shell command asynchronously with safety checks, timeout, and bounded output."""
     t0 = time.perf_counter()
     command = normalize_bash_command(command)
-    reason = check_bash_safety(command)
+    reason = check_bash_allowlist(command, allowlist) or check_bash_safety(command)
     if reason is not None:
         return BashExecResult(
             command=command,

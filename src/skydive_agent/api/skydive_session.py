@@ -38,6 +38,7 @@ from ..actions.executor import (
 )
 from ..actions.parser import match_instant_clear, match_instant_partial_prep
 from ..agent.runtime import SkyDiveRuntime, _OVERLAY_VERBS
+from ..audio.asr import _looks_like_english_text
 from ..context.history_store import HistoryStore
 from ..llm.realtime_bridge import RealtimeSessionBridge, resolve_realtime_provider
 from ..types import ActionCommand, ActionResult, EngineEvent, ScreenFrame
@@ -65,6 +66,39 @@ def _is_voice_filler(text: str) -> bool:
     if len(cleaned) <= 18 and not _CJK_OR_LATIN_RE.search(cleaned):
         return True
     return False
+
+
+def _redact_action_for_log(raw: str) -> str:
+    """Mask typed text in logs so passwords / private messages are not persisted in brain.log."""
+    m = re.match(r"^(\s*type\s+)(.*)$", str(raw or ""), flags=re.IGNORECASE | re.DOTALL)
+    if m:
+        return f'{m.group(1)}"<redacted {len(m.group(2))} chars>"'
+    return str(raw or "")
+
+
+def _is_privacy_sensitive_title(title: str, keywords: list[str]) -> bool:
+    low = (title or "").strip().lower()
+    if not low:
+        return False
+    return any(str(k).strip() and str(k).strip().lower() in low for k in keywords or [])
+
+
+def _foreground_window_title() -> str:
+    if sys.platform != "win32":
+        return ""
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return ""
+        length = int(user32.GetWindowTextLengthW(hwnd))
+        buf = ctypes.create_unicode_buffer(max(1, length + 1))
+        user32.GetWindowTextW(hwnd, buf, max(1, length + 1))
+        return buf.value
+    except Exception:
+        return ""
 
 
 def _is_incomplete_partial_prefix(text: str) -> bool:
@@ -154,6 +188,7 @@ def translate_command_to_skydive(
     display_id: int = 0,
     coord_space: str = "normalized",
     model_frame: ScreenFrame | None = None,
+    normalized_pointer_offset: tuple[float, float] = (0.0, 0.0),
 ) -> tuple[str | None, dict[str, Any] | None]:
     """Translate an ActionCommand into MiniSkydive Swift CommandParser grammar.
 
@@ -171,7 +206,8 @@ def translate_command_to_skydive(
             sx = float(nx) * (w / float(src_w)) if src_w != w else float(nx)
             sy = float(ny) * (h / float(src_h)) if src_h != h else float(ny)
             return max(0, min(w - 1, int(round(sx)))), max(0, min(h - 1, int(round(sy))))
-        return _pixel(float(nx), w, coord_space), _pixel(float(ny), h, coord_space)
+        dx, dy = normalized_pointer_offset if verb not in _OVERLAY_VERBS else (0.0, 0.0)
+        return _pixel(float(nx) + dx, w, coord_space), _pixel(float(ny) + dy, h, coord_space)
 
     if verb in _OVERLAY_VERBS:
         parts = [verb]
@@ -435,12 +471,14 @@ class _SkydiveWireExecutor:
             return await self._local_executor().execute(cmd, frame)
 
         use_frame = self._session.latest_app_frame or frame
+        agent = self._session.runtime.cfg.agent
         wire_line, target = translate_command_to_skydive(
             cmd,
             use_frame,
             display_id=self._session.display_id,
-            coord_space=self._session.runtime.cfg.agent.coord_space,
+            coord_space=agent.coord_space,
             model_frame=frame,
+            normalized_pointer_offset=(agent.normalized_pointer_offset_x, agent.normalized_pointer_offset_y),
         )
         if wire_line is None:
             return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0)
@@ -566,6 +604,8 @@ class SkydiveAppSession:
         self._asr_in_flight: int = 0
         self._utterance_gen: int = 0
         self._partial_asr_task: asyncio.Task[Any] | None = None
+        self._spec_asr_task: asyncio.Task[Any] | None = None
+        self._spec_asr_gen: int = -1
         self._last_partial_text: str = ""
         self._early_acted_count: int = 0
         self._early_attempt_count: int = 0
@@ -903,7 +943,7 @@ class SkydiveAppSession:
                 await self.set_label("Working", detail="Action")
             elif ev.type == "action.emit":
                 verb = str(ev.data.get("verb") or "").lower()
-                print(f"[FAST step={ev.data.get('step')}] {ev.data.get('raw')}", flush=True)
+                print(f"[FAST step={ev.data.get('step')}] {_redact_action_for_log(str(ev.data.get('raw') or ''))}", flush=True)
                 if self.runtime._state == "watching":
                     if verb == "noop":
                         self._consecutive_watch_noops += 1
@@ -911,6 +951,14 @@ class SkydiveAppSession:
                         self._consecutive_watch_noops = 0
                 if verb != "noop":
                     await self.set_label("Working", detail="Action")
+            elif ev.type == "action.result":
+                self._log_metric(
+                    "action",
+                    step=ev.data.get("step"),
+                    verb=str(ev.data.get("verb") or ""),
+                    ok=bool(ev.data.get("ok", False)),
+                    elapsed_ms=round(float(ev.data.get("elapsed_ms") or 0.0), 2),
+                )
             elif ev.type == "reflection.started":
                 await self.set_label("Working", detail="Planning")
             elif ev.type == "history.recalling":
@@ -932,6 +980,12 @@ class SkydiveAppSession:
                     f"{ev.data.get('elapsed_ms')}ms cmd={cmd_head!r}",
                     flush=True,
                 )
+                self._log_metric(
+                    "bash",
+                    step=ev.data.get("step"),
+                    exit_code=ev.data.get("exit_code"),
+                    elapsed_ms=ev.data.get("elapsed_ms"),
+                )
                 self.append_task_note(f"Bash (rc={ev.data.get('exit_code')}): {cmd_head}")
                 await self.set_label("Working", detail="Planning")
             elif ev.type == "reflection.json":
@@ -943,6 +997,13 @@ class SkydiveAppSession:
                     f"plan={plan[:100]!r}",
                     flush=True,
                 )
+                self._log_metric(
+                    "reflect",
+                    step=ev.data.get("step"),
+                    elapsed_ms=ev.data.get("elapsed_ms"),
+                    done=bool(dec.get("task_completed")),
+                    cont=bool(dec.get("should_continue")),
+                )
                 if plan:
                     self.append_task_note(plan)
                 self._step_fast_said = False
@@ -950,6 +1011,7 @@ class SkydiveAppSession:
                     await self.set_label("Working", detail="Action")
             elif ev.type == "task.completed":
                 status = str(ev.data.get("status", "completed"))
+                self._log_metric("task", status=status)
                 if status in ("early_acted", "early_noop"):
                     if self.runtime._state != "running" and self._asr_in_flight == 0:
                         await self.set_label("Listening" if self.live_on else "Idle")
@@ -1057,11 +1119,17 @@ class SkydiveAppSession:
 
         async def _run_partial() -> None:
             try:
+                partial_pcm = pcm16k
+                max_s = float(getattr(self.runtime.cfg.asr, "partial_max_audio_s", 0.0) or 0.0)
+                if max_s > 0:
+                    max_bytes = int(max_s * 16000 * 2)
+                    if len(partial_pcm) > max_bytes:
+                        partial_pcm = partial_pcm[-max_bytes:]
                 partial_fn = getattr(self.runtime.asr, "transcribe_partial", None)
                 if callable(partial_fn):
-                    asr_ev = await partial_fn(pcm16k, 16000)
+                    asr_ev = await partial_fn(partial_pcm, 16000)
                 else:
-                    asr_ev = await self.runtime.asr.transcribe(pcm16k, 16000)
+                    asr_ev = await self.runtime.asr.transcribe(partial_pcm, 16000)
                 if gen != self._utterance_gen or not self.runtime.vad.in_speech:
                     return
                 partial = asr_ev.text.strip()
@@ -1113,14 +1181,32 @@ class SkydiveAppSession:
         t = asyncio.create_task(_run_partial())
         self._partial_asr_task = t
 
-    def _spawn_asr_job(self, pcm16k: bytes) -> None:
+    def _spawn_asr_job(self, pcm16k: bytes, *, spec_task: asyncio.Task[Any] | None = None) -> None:
         self._asr_in_flight += 1
 
         async def _run() -> None:
             try:
-                asr_ev = await self.runtime.asr.transcribe(pcm16k, 16000)
+                asr_ev = None
+                if spec_task is not None:
+                    try:
+                        if spec_task.done():
+                            asr_ev = spec_task.result()
+                        else:
+                            asr_ev = await asyncio.wait_for(asyncio.shield(spec_task), timeout=4.0)
+                    except asyncio.CancelledError:
+                        current = asyncio.current_task()
+                        if current is not None and current.cancelling():
+                            raise
+                        asr_ev = None
+                    except Exception:
+                        asr_ev = None
+                spec_used = asr_ev is not None
+                if asr_ev is None:
+                    asr_ev = await self.runtime.asr.transcribe(pcm16k, 16000)
                 transcript = asr_ev.text.strip()
-                print(f"[ASR] {asr_ev.elapsed_ms:.0f}ms -> {transcript!r}", flush=True)
+                prefix = "[ASR SPEC]" if spec_used else "[ASR]"
+                print(f"{prefix} {asr_ev.elapsed_ms:.0f}ms -> {transcript!r}", flush=True)
+                self._log_metric("asr", elapsed_ms=round(float(asr_ev.elapsed_ms), 1), chars=len(transcript), speculative=spec_used)
                 if transcript and not _is_voice_filler(transcript):
                     self._pending_asr_elapsed_ms = float(asr_ev.elapsed_ms)
                     await self.emit("live.transcript", role="user", text=transcript, final=True)
@@ -1146,6 +1232,50 @@ class SkydiveAppSession:
         self._asr_tasks.add(t)
         t.add_done_callback(self._asr_tasks.discard)
 
+    def _cancel_spec_asr(self) -> None:
+        t = self._spec_asr_task
+        self._spec_asr_task = None
+        self._spec_asr_gen = -1
+        if t is not None and not t.done():
+            t.cancel()
+
+    def _should_speculate_final(self) -> bool:
+        mode = str(getattr(self.runtime.cfg.asr, "mode", "") or "").strip().lower()
+        if mode not in ("dual", "aispeech", "hybrid", "bilingual", "zh_en"):
+            return False
+        if self._asr_in_flight > 0:
+            return False
+        return _looks_like_english_text(self._last_partial_text)
+
+    def _spawn_speculative_asr(self, pcm: bytes, gen: int) -> None:
+        if not self._should_speculate_final():
+            return
+        self._cancel_spec_asr()
+        self._spec_asr_gen = gen
+
+        async def _run() -> Any:
+            try:
+                return await self.runtime.asr.transcribe(pcm, 16000)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                print(f"[ASR SPEC WARN] {exc}", flush=True)
+                return None
+
+        self._spec_asr_task = asyncio.create_task(_run())
+
+    def _privacy_sensitive_foreground(self) -> bool:
+        keywords = getattr(self.runtime.cfg.agent, "privacy_blocked_titles", None) or []
+        if not keywords:
+            return False
+        return _is_privacy_sensitive_title(_foreground_window_title(), list(keywords))
+
+    def _log_metric(self, kind: str, **fields: Any) -> None:
+        try:
+            self.runtime.history.log_metric(kind, **fields)
+        except Exception:
+            pass
+
     async def handle_binary(self, raw: bytes) -> None:
         if len(raw) < MEDIA_HEADER.size:
             return
@@ -1157,6 +1287,8 @@ class SkydiveAppSession:
         if kind == 1:
             # Ignore host desktop App ScreenCaptureKit stream while controlling an Android phone via ADB
             if self._resolved_target() == "android":
+                return
+            if self._privacy_sensitive_foreground():
                 return
             # ScreenCaptureKit JPEG frame
             try:
@@ -1200,6 +1332,7 @@ class SkydiveAppSession:
                         self._last_early_partial_len = 0
                         self._utterance_emitted_ink = False
                         self._cancel_partial_asr()
+                        self._cancel_spec_asr()
                         print(f"[VAD] speech_start prob={ev.speech_prob}", flush=True)
                         # Instantly soft-pause pending GUI clicks (both user tasks and proactive screen watch!)
                         if self.runtime._state in ("running", "watching"):
@@ -1208,12 +1341,24 @@ class SkydiveAppSession:
                         await self.set_label("Listening")
                     elif ev.kind == "speech_partial":
                         self._spawn_partial_asr_job(ev.pcm, self._utterance_gen)
+                    elif ev.kind == "speech_pause":
+                        self._spawn_speculative_asr(ev.pcm, self._utterance_gen)
+                    elif ev.kind == "speech_resume":
+                        self._cancel_spec_asr()
                     elif ev.kind == "speech_end":
+                        end_gen = self._utterance_gen
+                        spec_task = (
+                            self._spec_asr_task
+                            if self._spec_asr_task is not None and self._spec_asr_gen == end_gen
+                            else None
+                        )
+                        self._spec_asr_task = None
+                        self._spec_asr_gen = -1
                         self._utterance_gen += 1
                         self._cancel_partial_asr()
                         print(f"[VAD] speech_end duration={ev.duration_ms:.0f}ms bytes={len(ev.pcm)}", flush=True)
                         await self.emit("live.activity", who="user", active=False)
-                        self._spawn_asr_job(ev.pcm)
+                        self._spawn_asr_job(ev.pcm, spec_task=spec_task)
             else:
                 if len(self._ptt_audio) + len(payload) <= 24000 * 2 * 120:
                     self._ptt_audio.extend(payload)
@@ -1335,6 +1480,7 @@ class SkydiveAppSession:
             self.live_on = False
             self._utterance_gen += 1
             self._cancel_partial_asr()
+            self._cancel_spec_asr()
             self.runtime.vad.reset()
             for t in list(self._asr_tasks):
                 t.cancel()
@@ -1400,6 +1546,8 @@ class SkydiveAppSession:
     ) -> None:
         """Unified visual trigger: streams fast live updates into active loops OR starts reactive inference when idle."""
         ag = self.runtime.cfg.agent
+        if self._privacy_sensitive_foreground():
+            return
         watch_frame = frame_override or self.latest_app_frame
         if watch_frame is None:
             return

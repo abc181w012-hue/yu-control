@@ -26,6 +26,7 @@ class ScreenFrame:
     ts: float = field(default_factory=time.time)
     mime_type: str = "image/jpeg"
     saved_path: str | None = None
+    bounds: tuple[int, int, int, int] | None = None  # captured screen rect (x, y, w, h)
 
     @property
     def ts_str(self) -> str:

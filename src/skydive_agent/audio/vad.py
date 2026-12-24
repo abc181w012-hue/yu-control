@@ -4,6 +4,7 @@ from __future__ import annotations
 import array
 import importlib.util
 import math
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Literal, Protocol, runtime_checkable
@@ -26,7 +27,7 @@ def rms_dbfs(pcm16: bytes) -> float:
 
 @dataclass(frozen=True)
 class VADEvent:
-    kind: Literal["speech_start", "speech_chunk", "speech_partial", "speech_end"]
+    kind: Literal["speech_start", "speech_chunk", "speech_partial", "speech_pause", "speech_resume", "speech_end"]
     pcm: bytes
     duration_ms: float
     speech_prob: float | None = None
@@ -55,6 +56,7 @@ class EnergyVAD:
         self._pre_roll = bytearray()
         self._utterance = bytearray()
         self._last_partial_ms = 0.0
+        self._pause_emitted = False
 
     @property
     def in_speech(self) -> bool:
@@ -67,6 +69,7 @@ class EnergyVAD:
         self._pre_roll.clear()
         self._utterance.clear()
         self._last_partial_ms = 0.0
+        self._pause_emitted = False
 
     def feed(self, pcm16: bytes) -> list[VADEvent]:
         if len(pcm16) < 2:
@@ -97,6 +100,9 @@ class EnergyVAD:
         total_ms = len(self._utterance) / self._bytes_per_ms
         if voiced:
             self._silence_ms = 0.0
+            if self._pause_emitted:
+                self._pause_emitted = False
+                events.append(VADEvent("speech_resume", chunk, dur_ms))
             events.append(VADEvent("speech_chunk", chunk, dur_ms))
             if (
                 self.cfg.streaming_partial
@@ -107,6 +113,13 @@ class EnergyVAD:
                 events.append(VADEvent("speech_partial", bytes(self._utterance), total_ms))
         else:
             self._silence_ms += dur_ms
+            if (
+                self.cfg.speculative_pause_ms > 0
+                and not self._pause_emitted
+                and self._silence_ms >= self.cfg.speculative_pause_ms
+            ):
+                self._pause_emitted = True
+                events.append(VADEvent("speech_pause", bytes(self._utterance), total_ms))
             if self._silence_ms >= self.cfg.hangover_ms:
                 full = bytes(self._utterance)
                 self.reset()
@@ -219,6 +232,7 @@ class SileroVAD:
         self._pre_roll = bytearray()
         self._utterance = bytearray()
         self._last_partial_ms = 0.0
+        self._pause_emitted = False
 
     @property
     def in_speech(self) -> bool:
@@ -232,6 +246,7 @@ class SileroVAD:
         self._pre_roll.clear()
         self._utterance.clear()
         self._last_partial_ms = 0.0
+        self._pause_emitted = False
         if self._scorer is not None:
             self._scorer.reset_states()
 
@@ -268,6 +283,9 @@ class SileroVAD:
             total_ms = len(self._utterance) / self._bytes_per_ms
             if voiced:
                 self._silence_ms = 0.0
+                if self._pause_emitted:
+                    self._pause_emitted = False
+                    events.append(VADEvent("speech_resume", win, self._window_ms, prob))
                 events.append(VADEvent("speech_chunk", win, self._window_ms, prob))
                 if (
                     self.cfg.streaming_partial
@@ -278,12 +296,20 @@ class SileroVAD:
                     events.append(VADEvent("speech_partial", bytes(self._utterance), total_ms, prob))
             else:
                 self._silence_ms += self._window_ms
+                if (
+                    self.cfg.speculative_pause_ms > 0
+                    and not self._pause_emitted
+                    and self._silence_ms >= self.cfg.speculative_pause_ms
+                ):
+                    self._pause_emitted = True
+                    events.append(VADEvent("speech_pause", bytes(self._utterance), total_ms, prob))
                 if self._silence_ms >= self.cfg.hangover_ms:
                     full = bytes(self._utterance)
                     self._in_speech = False
                     self._voiced_ms = 0.0
                     self._silence_ms = 0.0
                     self._last_partial_ms = 0.0
+                    self._pause_emitted = False
                     self._pre_roll.clear()
                     self._utterance.clear()
                     if self._scorer is not None:
@@ -311,7 +337,19 @@ def make_vad(cfg: VADConfig | None = None) -> StreamingVAD:
     if b == "energy":
         return EnergyVAD(c)
     if b == "silero":
-        return SileroVAD(c)
+        try:
+            return SileroVAD(c)
+        except Exception as exc:
+            # A missing `silero-vad` package / model file must not stop the brain from starting
+            # (it used to crash every fresh Windows/Linux source install, whose config says "silero").
+            print(
+                f"[MiniSkydive] WARNING: Silero VAD unavailable ({exc}); using the built-in energy VAD instead. "
+                "Voice detection is less robust to background noise. To restore Silero run: "
+                "pip install --no-deps silero-vad",
+                file=sys.stderr,
+                flush=True,
+            )
+            return EnergyVAD(c)
     if b == "auto":
         try:
             return SileroVAD(c)

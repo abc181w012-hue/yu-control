@@ -714,18 +714,86 @@ def recent_synthetic_esc(window_s: float = 0.20) -> bool:
     return (time.monotonic() - _LAST_SYNTHETIC_ESC_AT) <= window_s
 
 
-def capture_windows_screen(*, max_edge: int = 1280, jpeg_quality: int = 65, seq: int = 0) -> ScreenFrame:
-    """Capture the primary Windows display via `mss` (if installed) or native Win32 GDI `BitBlt`."""
+def list_windows_monitors() -> list[tuple[int, int, int, int]]:
+    """Return 0-based monitor rects `(left, top, width, height)` in physical pixels (primary first)."""
+    if sys.platform != "win32":
+        return [get_windows_primary_bounds()]
+    try:
+        import mss
+
+        with mss.mss() as sct:
+            mons = list(sct.monitors[1:]) if len(sct.monitors) > 1 else [sct.monitors[0]]
+        return [(int(m["left"]), int(m["top"]), int(m["width"]), int(m["height"])) for m in mons]
+    except Exception:
+        return [get_windows_primary_bounds()]
+
+
+def get_foreground_window_rect() -> tuple[int, int, int, int] | None:
+    """Physical-pixel `(left, top, width, height)` of the foreground window (DWM frame when available)."""
+    if sys.platform != "win32":
+        return None
+    try:
+        enable_windows_dpi_awareness()
+        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd or user32.IsIconic(hwnd):
+            return None
+        rect = wintypes.RECT()
+        ok = False
+        try:
+            dwmapi = ctypes.windll.dwmapi  # type: ignore[attr-defined]
+            # DWMWA_EXTENDED_FRAME_BOUNDS = 9
+            ok = dwmapi.DwmGetWindowAttribute(hwnd, 9, ctypes.byref(rect), ctypes.sizeof(rect)) == 0
+        except Exception:
+            ok = False
+        if not ok or (rect.right - rect.left) < 80 or (rect.bottom - rect.top) < 80:
+            rect = wintypes.RECT()
+            ok = bool(user32.GetWindowRect(hwnd, ctypes.byref(rect)))
+        if not ok:
+            return None
+        w = int(rect.right - rect.left)
+        h = int(rect.bottom - rect.top)
+        if w < 80 or h < 80:
+            return None
+        if int(rect.left) <= 0 and int(rect.top) <= 0 and w >= int(user32.GetSystemMetrics(78)) and h >= int(user32.GetSystemMetrics(79)):
+            return None  # desktop shell / maximized full-screen fallback to primary monitor
+        return (int(rect.left), int(rect.top), w, h)
+    except Exception:
+        return None
+
+
+def capture_windows_screen(
+    *,
+    max_edge: int = 1280,
+    jpeg_quality: int = 65,
+    seq: int = 0,
+    capture_mode: str = "primary",
+    capture_display: int = 0,
+) -> ScreenFrame:
+    """Capture a Windows screen region (primary/display/active window) via `mss` or GDI fallback."""
     if sys.platform != "win32" and os.environ.get("MINISKYDIVE_ALLOW_MSS_SIM") != "1":
         raise RuntimeError("capture_windows_screen is only available on Windows")
     enable_windows_dpi_awareness()
+    mode = (capture_mode or "primary").strip().lower()
+    bounds: tuple[int, int, int, int] | None = None
+    if mode == "active_window":
+        bounds = get_foreground_window_rect()
+    elif mode == "display":
+        mons = list_windows_monitors()
+        if mons:
+            bounds = mons[max(0, min(len(mons) - 1, int(capture_display)))]
 
     rgb: Image.Image | None = None
     try:
         import mss  # type: ignore[import-not-found]
 
         with mss.mss() as sct:
-            mon = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
+            if bounds is not None:
+                bx, by, bw, bh = bounds
+                mon = {"left": bx, "top": by, "width": bw, "height": bh}
+            else:
+                mon = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
+                bounds = (int(mon["left"]), int(mon["top"]), int(mon["width"]), int(mon["height"]))
             raw = sct.grab(mon)
             rgb = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
     except Exception:
@@ -785,7 +853,7 @@ def capture_windows_screen(*, max_edge: int = 1280, jpeg_quality: int = 65, seq:
 
     out_buf = io.BytesIO()
     rgb.save(out_buf, format="JPEG", quality=max(20, min(95, int(jpeg_quality))), optimize=True)
-    return ScreenFrame(jpeg_bytes=out_buf.getvalue(), width=out_w, height=out_h, seq=seq)
+    return ScreenFrame(jpeg_bytes=out_buf.getvalue(), width=out_w, height=out_h, seq=seq, bounds=bounds)
 
 
 def map_windows_coords(
@@ -800,8 +868,10 @@ def map_windows_coords(
     ox, oy, pw, ph = primary_bounds
     pw, ph = max(1, pw), max(1, ph)
     if coord_space == "pixel" and frame is not None and frame.width > 0 and frame.height > 0:
-        nx = max(0.0, min(1.0, float(x) / float(frame.width)))
-        ny = max(0.0, min(1.0, float(y) / float(frame.height)))
+        # The wire protocol maps 1000 to the last pixel, not the frame extent.
+        # Use the same inclusive interval on both sides so 1:1 maps are exact.
+        nx = max(0.0, min(1.0, float(x) / max(1, frame.width - 1)))
+        ny = max(0.0, min(1.0, float(y) / max(1, frame.height - 1)))
     elif coord_space == "pixel":
         return (
             ox + max(0, min(pw - 1, int(round(float(x))))),
@@ -971,7 +1041,7 @@ class WindowsExecutor:
     def _exec_win32_sync(self, cmd: ActionCommand, frame: ScreenFrame | None) -> None:
         enable_windows_dpi_awareness()
         verb = cmd.verb.lower()
-        pbounds = get_windows_primary_bounds()
+        pbounds = getattr(frame, "bounds", None) or get_windows_primary_bounds()
         vbounds = get_windows_virtual_bounds()
 
         def _pt(rx: Any, ry: Any) -> tuple[int, int]:

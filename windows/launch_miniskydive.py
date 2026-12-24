@@ -36,6 +36,18 @@ def _message(text: str) -> None:
             pass
 
 
+def _rotate_log(path: Path, max_bytes: int = 5 * 1024 * 1024) -> None:
+    """Keep the active log bounded so long-running sessions do not grow forever."""
+    try:
+        if path.is_file() and path.stat().st_size > max_bytes:
+            backup = path.with_suffix(path.suffix + ".1")
+            if backup.exists():
+                backup.unlink()
+            path.replace(backup)
+    except OSError:
+        pass
+
+
 def _tail(path: Path, limit: int = 1600) -> str:
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
@@ -69,6 +81,7 @@ def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     port = int(os.environ.get("PORT_BRAIN", "8790"))
     dry_run = "--dry-run" in args or os.environ.get("SKYDIVE_DRY_RUN", "").lower() in {"1", "true", "yes", "on"}
+    adopt_requested = "--adopt-backend" in args
     logs = _data_dir() / "logs"
     try:
         logs.mkdir(parents=True, exist_ok=True)
@@ -77,7 +90,24 @@ def main(argv: list[str] | None = None) -> int:
     brain_log_path = logs / "brain.log"
     ui_log_path = logs / "ui.log"
 
-    owned = False
+    _rotate_log(brain_log_path)
+    _rotate_log(ui_log_path)
+    handoff_marker = logs / ".admin_handoff"
+    adopt_brain = False
+    if adopt_requested or handoff_marker.exists():
+        if _healthy(port):
+            adopt_brain = True
+            try:
+                handoff_marker.unlink(missing_ok=True)
+            except OSError:
+                pass
+        else:
+            try:
+                handoff_marker.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    owned = adopt_brain
     brain: subprocess.Popen | None = None
     ui: subprocess.Popen | None = None
     brain_log = None
@@ -89,7 +119,7 @@ def main(argv: list[str] | None = None) -> int:
         if sibling.is_file():
             brain_python = str(sibling)
     try:
-        if not _healthy(port):
+        if not _healthy(port) and not adopt_brain:
             cmd = [
                 brain_python,
                 "-m",
@@ -159,20 +189,28 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         if ui is not None and ui.poll() is None:
             ui.terminate()
-        if owned and brain is not None:
+        skip_shutdown = False
+        if owned and not adopt_brain and handoff_marker.exists():
+            # UI requested an elevated relaunch; wait for the new launcher to adopt the brain.
+            deadline = time.monotonic() + 20.0
+            while time.monotonic() < deadline and handoff_marker.exists():
+                time.sleep(0.2)
+            skip_shutdown = True
+        if owned and not skip_shutdown:
             _request_shutdown(port)
-            deadline = time.monotonic() + 4.0
-            while time.monotonic() < deadline and brain.poll() is None:
-                time.sleep(0.1)
-            if brain.poll() is None:
-                try:
-                    brain.terminate()
-                    brain.wait(timeout=3.0)
-                except Exception:
+            if brain is not None:
+                deadline = time.monotonic() + 4.0
+                while time.monotonic() < deadline and brain.poll() is None:
+                    time.sleep(0.1)
+                if brain.poll() is None:
                     try:
-                        brain.kill()
+                        brain.terminate()
+                        brain.wait(timeout=3.0)
                     except Exception:
-                        pass
+                        try:
+                            brain.kill()
+                        except Exception:
+                            pass
         for handle in (brain_log, ui_log):
             try:
                 if handle is not None:

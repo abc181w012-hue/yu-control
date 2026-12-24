@@ -4,8 +4,12 @@
 # via `POST /v1/config`, or directly inside the macOS App UI.
 
 [server]
-host = "127.0.0.1"
+host = "127.0.0.1"  # keep on loopback: the API has no login
 port = 8790
+# Other browser origins and Host names are refused by default (native clients need nothing here).
+# Only add trusted web pages / hostnames explicitly, e.g. allowed_origins = ["http://localhost:5173"].
+allowed_origins = []
+allowed_hosts = []
 
 [llm]
 base_url = "https://api.deepseek.com/anthropic"
@@ -17,7 +21,7 @@ reflect_max_tokens = 6144
 reflect_reasoning_effort = "low"
 
 [context]
-max_tokens = 131072  # 128K window (auto-clamps to server max_model_len if smaller)
+max_tokens = 32768  # 32K sliding window keeps image/token cost and TTFT lower
 reserve_output_tokens = 4096
 # Pure append-only until crossing threshold -> 100% KV-cache prefix hit!
 # Once full (or right after model finishes outputting above 85%), compact older history into a summary,
@@ -31,6 +35,10 @@ compact_evicted_summary = true
 prefill_on_rollover = true
 image_token_estimate = 900
 runs_dir = "runs"
+# Frame archive retention: keeps disk usage bounded for 7x24 sessions (0 days disables age pruning).
+frames_max_files = 1500
+frames_max_mb = 512
+frames_retention_days = 7.0
 
 [vad]
 # Runs locally on CPU via Silero ONNX (no GPU needed); only detected speech WAV is sent to ASR
@@ -41,6 +49,7 @@ speech_dbfs = -50.0
 silero_threshold = 0.50
 start_ms = 90
 hangover_ms = 300
+speculative_pause_ms = 128  # emit early pause after 128ms silence so English final ASR can start early
 streaming_partial = true
 partial_min_ms = 300
 partial_interval_ms = 250
@@ -57,12 +66,24 @@ language = ""  # "" / auto = route by script; "en" = force AISpeech final; "zh" 
 aispeech_model_dir = ""  # default: %LOCALAPPDATA%/MiniSkydive/models/aispeech-1206
 aispeech_max_new_tokens = 512
 aispeech_num_beams = 1
+# App-name hotwords bias English decoding (leave empty to disable).
+aispeech_prompt = "Common Windows app names: Notepad, Calculator, File Explorer, Visual Studio Code, Chrome, Microsoft Edge, Excel, Word, PowerPoint, Outlook, Settings, Terminal, Command Prompt, Task Manager, WeChat, QQ."
+aispeech_prewarm = true  # load the English model on startup (false = lazy-load on first English final)
+partial_max_audio_s = 10.0  # stream partials over the latest N seconds to cap O(n^2) decode cost
 
 [agent]
 max_steps_per_task = 36
 fast_burst_max_steps = 12
-reflect_mode = "always"  # "always" (verify EVERY real user task with slow model) | "smart"
+reflect_mode = "smart"  # "smart" (skip slow only for pure non-GUI Q&A; ALWAYS verify GUI tasks) | "always"
 coord_space = "pixel"
+# Append Windows UI Automation interactive elements (with screenshot-mapped centers) to fast prompts.
+uia_first = true
+uia_max_elements = 24
+# Screen capture source: primary (primary monitor) | active_window (foreground window rect) | display (monitor index)
+capture_mode = "primary"
+capture_display = 0  # 0 = first/primary monitor, 1 = second monitor, ... when capture_mode = "display"
+# When the foreground window title contains one of these keywords, skip screen capture/watch uploads.
+privacy_blocked_titles = ["1Password", "Bitwarden", "KeePass", "LastPass", "Dashlane", "Manage passwords", "密码"]
 dry_run = false
 post_action_settle_ms = 180
 post_action_fresh_timeout_ms = 400
@@ -85,3 +106,10 @@ early_action_max_per_utterance = 5
 allow_slow_bash = true
 slow_bash_timeout_s = 30.0
 slow_max_tool_rounds = 12
+# Optional strict allowlist mode (regex matched against the whole command). Off by default so slow-model
+# file/CLI tasks keep working; enable and extend the read-only patterns below for maximum lockdown.
+slow_bash_allowlist_enabled = false
+slow_bash_allowlist = [
+  "^(?:dir|ls|type|cat|where|which|tasklist|findstr|select-string|get-process|get-childitem|get-content)\\b[^|;&<>]*$",
+  "^git\\s+(?:status|log|diff|show|branch)\\b[^|;&<>]*$",
+]

@@ -17,13 +17,53 @@ trap 'rm -rf "$STAGE"' EXIT
 PKG="$STAGE/MiniSkydive-Windows"
 mkdir -p "$PKG/assets" "$PKG/models" "$PKG/runtime" "$PKG/windows"
 
+PYBIN="$ROOT/.venv/bin/python"
+[ -x "$PYBIN" ] || PYBIN="$ROOT/.venv/Scripts/python.exe"
+copy_tree() {
+  "$PYBIN" - "$1" "$2" <<'PYCOPY'
+import fnmatch, os, shutil, sys
+src, dst = sys.argv[1], sys.argv[2]
+IGNORE_DIRS = {"__pycache__", ".pytest_cache", ".mypy_cache", "runs", ".scratch", ".venv"}
+IGNORE_FILES = ("*.pyc", "*.pyo", "*.egg-info", ".DS_Store", ".env.local")
+def ignore(dirname, names):
+    out = set()
+    for n in names:
+        if n in IGNORE_DIRS or any(fnmatch.fnmatch(n, pat) for pat in IGNORE_FILES):
+            out.add(n)
+    return out
+shutil.copytree(src, dst, dirs_exist_ok=True, ignore=ignore)
+PYCOPY
+}
+unzip_quiet() {
+  "$PYBIN" - "$1" "$2" <<'PYZIP'
+import sys, zipfile
+zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])
+PYZIP
+}
+zip_dir() {
+  "$PYBIN" - "$1" "$2" "$3" <<'PYZIP'
+import os, sys, zipfile
+out_path, base_dir, arc_root = sys.argv[1], sys.argv[2], sys.argv[3]
+with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+    for root, _dirs, files in os.walk(base_dir):
+        for fn in files:
+            full = os.path.join(root, fn)
+            rel = os.path.relpath(full, base_dir)
+            zf.write(full, os.path.join(arc_root, rel))
+PYZIP
+}
+
 # Copy clean source & config (strictly excluding .env.local, runs, caches)
 cp "$ROOT/pyproject.toml" "$PKG/pyproject.toml"
 cp "$ROOT/config.toml" "$PKG/config.toml"
-rsync -a --exclude '__pycache__' --exclude '*.pyc' --exclude '*.pyo' --exclude '*.egg-info' --exclude '.DS_Store' \
-  "$ROOT/src" "$PKG/"
-rsync -a --exclude '.DS_Store' "$ROOT/plugin" "$PKG/"
+copy_tree "$ROOT/src" "$PKG/src"
+copy_tree "$ROOT/plugin" "$PKG/plugin"
 cp "$ROOT/windows/miniskydive_win.py" "$PKG/windows/miniskydive_win.py"
+cp "$ROOT/windows/launch_miniskydive.py" "$PKG/windows/launch_miniskydive.py"
+cp "$ROOT/windows/setup_aispeech.py" "$PKG/windows/setup_aispeech.py"
+if [ -d "$ROOT/windows/launcher" ]; then
+  copy_tree "$ROOT/windows/launcher" "$PKG/windows/launcher"
+fi
 cp "$ROOT/windows/install_windows.bat" "$PKG/windows/install_windows.bat"
 cp "$ROOT/windows/start_windows.bat" "$PKG/windows/start_windows.bat"
 cp "$ROOT/windows/build_exe.bat" "$PKG/build_exe.bat"
@@ -39,6 +79,8 @@ if [ "${SKYDIVE_BUNDLE_SENSEVOICE:-1}" = "1" ]; then
   for fname in tokens.txt model.int8.onnx; do
     if [ -s "$SENSEVOICE_CACHE/$fname" ]; then
       cp "$SENSEVOICE_CACHE/$fname" "$PKG/models/sensevoice/$fname"
+    elif [ -n "${LOCALAPPDATA:-}" ] && [ -s "$LOCALAPPDATA/MiniSkydive/models/sensevoice/$fname" ]; then
+      cp "$LOCALAPPDATA/MiniSkydive/models/sensevoice/$fname" "$PKG/models/sensevoice/$fname"
     elif [ -s "$BUILD_SV_CACHE/$fname" ]; then
       cp "$BUILD_SV_CACHE/$fname" "$PKG/models/sensevoice/$fname"
     else
@@ -55,20 +97,22 @@ fi
 CACHED_UV_ZIP="$CACHE_DIR/uv-x86_64-pc-windows-msvc.zip"
 if [ ! -s "$CACHED_UV_ZIP" ]; then
   echo "==> Caching standalone Windows uv.exe into $CACHED_UV_ZIP ..."
-  /usr/bin/curl -fL --retry 3 -x "${https_proxy:-http://127.0.0.1:7890}" \
-    -o "$CACHED_UV_ZIP.part" "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip" \
-    || /usr/bin/curl -fL --retry 3 -o "$CACHED_UV_ZIP.part" \
-    "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip"
-  mv "$CACHED_UV_ZIP.part" "$CACHED_UV_ZIP"
+  if command -v gh >/dev/null 2>&1; then
+    gh release download --repo astral-sh/uv --pattern "uv-x86_64-pc-windows-msvc.zip" --dir "$CACHE_DIR" --clobber 2>/dev/null || true
+  fi
+  if [ ! -s "$CACHED_UV_ZIP" ]; then
+    curl -fL --retry 3 -o "$CACHED_UV_ZIP.part" "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip" || true
+    [ -s "$CACHED_UV_ZIP.part" ] && mv "$CACHED_UV_ZIP.part" "$CACHED_UV_ZIP"
+  fi
 fi
-unzip -qo "$CACHED_UV_ZIP" -d "$PKG/runtime"
+unzip_quiet "$CACHED_UV_ZIP" "$PKG/runtime"
 
-if [ -x "$ROOT/.venv/bin/python" ]; then
-  SILERO_ONNX="$("$ROOT/.venv/bin/python" -c 'from skydive_agent.audio.vad import _locate_silero_onnx; print(_locate_silero_onnx())' 2>/dev/null || true)"
+if [ -x "$PYBIN" ]; then
+  SILERO_ONNX="$("$PYBIN" -c 'from skydive_agent.audio.vad import _locate_silero_onnx; print(_locate_silero_onnx())' 2>/dev/null || true)"
   if [ -n "$SILERO_ONNX" ] && [ -f "$SILERO_ONNX" ]; then
     cp "$SILERO_ONNX" "$PKG/models/silero_vad.onnx"
   fi
-  "$ROOT/.venv/bin/python" - "$ROOT" "$PKG/assets/MiniSkydive.ico" <<'PY'
+  "$PYBIN" - "$ROOT" "$PKG/assets/MiniSkydive.ico" <<'PY'
 import sys
 from pathlib import Path
 from PIL import Image, ImageDraw
@@ -267,7 +311,7 @@ MiniSkydive for Windows 10/11 & Android Phone
 TXT
 
 # Convert .bat/.vbs/.ps1/.txt to Windows CRLF line endings
-"$ROOT/.venv/bin/python" - "$PKG" <<'PY'
+"$PYBIN" - "$PKG" <<'PY'
 import sys
 from pathlib import Path
 pkg = Path(sys.argv[1])
@@ -287,10 +331,7 @@ if command -v go >/dev/null 2>&1; then
 fi
 
 rm -f "$ZIP_PATH"
-(
-  cd "$STAGE"
-  zip -qry "$ZIP_PATH" "MiniSkydive-Windows"
-)
+zip_dir "$ZIP_PATH" "$PKG" "MiniSkydive-Windows"
 
 SIZE="$(du -h "$ZIP_PATH" | awk '{print $1}')"
 SHA="$(shasum -a 256 "$ZIP_PATH" | awk '{print $1}')"
@@ -306,10 +347,10 @@ if command -v go >/dev/null 2>&1; then
     cd "$SCRIPT_DIR/launcher"
     CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags embed_payload -trimpath -ldflags="-s -w" -o "$EXE_PATH" ./cmd/installer
     # Build host-native twin of the exact same installer binary and execute real extraction smoke test!
-    CGO_ENABLED=0 go build -tags embed_payload -o "$STAGE/verify_installer_host" ./cmd/installer
+    CGO_ENABLED=0 go build -tags embed_payload -o "$STAGE/verify_installer_host.exe" ./cmd/installer
   )
   VERIFY_DIR="$STAGE/extracted_verify"
-  "$STAGE/verify_installer_host" --extract-to "$VERIFY_DIR"
+  "$STAGE/verify_installer_host.exe" --extract-to "$VERIFY_DIR"
   test -f "$VERIFY_DIR/MiniSkydive.exe"
   test -f "$VERIFY_DIR/windows/miniskydive_win.py"
   test -f "$VERIFY_DIR/assets/MiniSkydive.ico"

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import ctypes
 import io
 import json
@@ -18,6 +19,7 @@ import os
 import queue
 import re
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -39,12 +41,79 @@ from skydive_agent.actions.windows_executor import (
     relaunch_windows_as_admin,
 )
 from skydive_agent.api.skydive_session import resample_pcm16
+from skydive_agent.audio.echo_filter import SelfAudioGate
 from skydive_agent.types import ScreenFrame
 
 MEDIA_HEADER = struct.Struct(">BdI")
 _NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 _UNICODE_DASH_RE = re.compile(r"[\u2010-\u2015\u2212\ufe58\ufe63\uff0d]")
 _NON_VISIBLE_ASCII_RE = re.compile(r"[^\x21-\x7e]+")
+
+
+class _WindowsTtsSpeaker:
+    """Speak short assistant replies via Windows SAPI (System.Speech) without blocking Tk."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen | None = None
+        self.busy = threading.Event()
+
+    def speak(self, text: str) -> None:
+        clean = str(text or "").strip()
+        if not clean:
+            return
+        self.stop()
+        if sys.platform != "win32":
+            return
+        script = (
+            "Add-Type -AssemblyName System.Speech\n"
+            "$b64=$env:YUCONTROL_TTS_B64\n"
+            "$text=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64))\n"
+            "$s=New-Object System.Speech.Synthesis.SpeechSynthesizer\n"
+            "$s.Rate=1\n"
+            "$s.Speak($text)\n"
+            "$s.Dispose()\n"
+        )
+        encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+        env = dict(os.environ)
+        env["YUCONTROL_TTS_B64"] = base64.b64encode(clean.encode("utf-8")).decode("ascii")
+        self.busy.set()
+        try:
+            proc = subprocess.Popen(
+                ["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except Exception:
+            self.busy.clear()
+            return
+        with self._lock:
+            self._proc = proc
+        threading.Thread(target=self._wait, args=(proc,), daemon=True).start()
+
+    def _wait(self, proc: subprocess.Popen) -> None:
+        try:
+            proc.wait()
+        except Exception:
+            pass
+        with self._lock:
+            if self._proc is proc:
+                self._proc = None
+                self.busy.clear()
+
+    def stop(self) -> None:
+        with self._lock:
+            proc = self._proc
+            self._proc = None
+            self.busy.clear()
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
 
 
 def _clean_ascii_field(raw: str) -> str:
@@ -95,12 +164,68 @@ def _win_settings_path() -> Path:
     return base / "settings.json"
 
 
+_SENSITIVE_SETTING_KEYS = ("token", "asr_api_key")
+
+
+def _dpapi_transform(data: bytes, *, protect: bool) -> bytes | None:
+    """Protect/unprotect bytes with Windows DPAPI (current user); None off-Windows or on failure."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+
+        class _DataBlob(ctypes.Structure):
+            _fields_ = [("cbData", ctypes.c_uint32), ("pbData", ctypes.c_void_p)]
+
+        crypt32 = ctypes.windll.crypt32
+        kernel32 = ctypes.windll.kernel32
+        buf = ctypes.create_string_buffer(data, len(data))
+        in_blob = _DataBlob(len(data), ctypes.cast(buf, ctypes.c_void_p))
+        out_blob = _DataBlob()
+        fn = crypt32.CryptProtectData if protect else crypt32.CryptUnprotectData
+        ok = fn(ctypes.byref(in_blob), None, None, None, None, 0, ctypes.byref(out_blob))
+        if not ok:
+            return None
+        try:
+            return ctypes.string_at(out_blob.pbData, out_blob.cbData) if out_blob.pbData else b""
+        finally:
+            kernel32.LocalFree(ctypes.c_void_p(out_blob.pbData))
+    except Exception:
+        return None
+
+
+def _protect_setting_value(value: Any) -> Any:
+    if not isinstance(value, str) or not value or value.startswith("dpapi:"):
+        return value
+    enc = _dpapi_transform(value.encode("utf-8"), protect=True)
+    if enc is None:
+        return value
+    import base64
+
+    return "dpapi:" + base64.b64encode(enc).decode("ascii")
+
+
+def _unprotect_setting_value(value: Any) -> Any:
+    if not isinstance(value, str) or not value.startswith("dpapi:"):
+        return value
+    import base64
+
+    try:
+        raw = _dpapi_transform(base64.b64decode(value[6:]), protect=False)
+    except Exception:
+        return value
+    return raw.decode("utf-8") if raw is not None else value
+
+
 def _load_saved_win_settings() -> dict[str, Any]:
     p = _win_settings_path()
     try:
         if p.is_file():
             data = json.loads(p.read_text(encoding="utf-8"))
             if isinstance(data, dict):
+                for key in _SENSITIVE_SETTING_KEYS:
+                    if key in data:
+                        data[key] = _unprotect_setting_value(data[key])
                 return data
     except Exception:
         pass
@@ -113,6 +238,9 @@ def _save_win_settings(data: dict[str, Any]) -> None:
         p.parent.mkdir(parents=True, exist_ok=True)
         existing = _load_saved_win_settings()
         existing.update({k: v for k, v in data.items() if v is not None})
+        for key in _SENSITIVE_SETTING_KEYS:
+            if key in existing:
+                existing[key] = _protect_setting_value(existing[key])
         p.write_text(json.dumps(existing, ensure_ascii=False, indent=2), encoding="utf-8")
     except Exception as exc:
         print(f"[WIN-SETTINGS] Persist warning: {exc}", flush=True)
@@ -346,6 +474,74 @@ def _sync_x11_overlay_shape(win_id: int, bboxes: list[tuple[int, int, int, int]]
         pass
 
 
+_UI_ZH: dict[str, str] = {
+    "Listening": "聆听中", "Working": "执行中", "Paused": "已暂停", "Hearing": "收音中",
+    "Action": "执行中", "Planning": "规划中", "Search": "检索中", "Tool": "工具中",
+    "Idle": "空闲", "Offline": "离线", "Reconnecting": "重连中", "Interrupted": "已中断",
+    "Connecting": "连接中", "Sync": "同步中", "Thinking": "思考中", "Retry": "重试",
+    "Mic ON": "麦克风 开", "Mic OFF": "麦克风 关", "Stop": "停止", "Save & Apply": "保存并应用",
+    "Close": "关闭", "Task History": "任务历史", "Clear Finished": "清除已完成",
+    "Voice replies (TTS)": "语音播报 (TTS)", "Recognition language:": "识别语言：",
+    "Speech Recognition (ASR)": "语音识别 (ASR)", "Control Target": "控制目标",
+    "Screen Capture Source": "屏幕捕获来源", "Protocol / API Mode": "协议 / API 模式",
+    "Primary": "主屏", "Active Window": "当前窗口", "Auto": "自动", "中文": "中文", "English": "英文",
+    "Dark": "深色", "Light": "浅色", "Clear Glass": "透明玻璃", "Appearance": "外观",
+    "Interface language": "界面语言",
+    "鱼control 设置": "鱼control 设置", "Open Web Mirror": "打开网页镜像",
+    "Restart as Admin": "以管理员身份重启", "Vision LLM API Key (leave blank to keep existing)": "视觉模型 API Key（留空保持原值）",
+    "Vision LLM Base URL / Realtime WS URL": "视觉模型 Base URL / 实时 WS 地址",
+    "Vision / Realtime Model ID": "视觉 / 实时模型 ID",
+    "Remote ASR API Key (optional)": "远程 ASR API Key（可选）",
+    "Remote ASR API Key (if any)": "远程 ASR API Key（如有）",
+    "Capture max edge (640-3840)": "捕获最长边 (640-3840)",
+    "Capture JPEG quality (30-95)": "捕获 JPEG 质量 (30-95)",
+    "Control Target": "控制目标", "Windows Desktop": "Windows 桌面", "Android Phone (ADB)": "Android 手机 (ADB)",
+    "Virtual AI Cursor ON": "虚拟 AI 光标 开", "Virtual Cursor OFF": "虚拟光标 关",
+    "Local (中文 SenseVoice)": "本地 (中文 SenseVoice)", "Dual (中/英 双引擎)": "双引擎 (中/英)",
+    "Remote ASR API": "远程 ASR API", "Voice replies (TTS)": "语音播报 (TTS)", "OFF": "关", "ON (Windows SAPI)": "开 (Windows SAPI)",
+    "Monitor": "显示器",
+}
+
+THEME_PALETTES: dict[str, dict[str, str]] = {
+    "dark": {
+        "bg": "#0B1018", "panel": "#101A2B", "panel_alt": "#131E30", "border": "#314666",
+        "text": "#E6EDF7", "muted": "#8FA3BD", "accent": "#38BDF8", "entry": "#0A111E",
+        "success": "#34D399", "danger": "#DC2626", "button": "#1B2638", "button_fg": "#CBD5E1",
+    },
+    "light": {
+        "bg": "#EDF3FB", "panel": "#FCFEFF", "panel_alt": "#EAF2FC", "border": "#C9D8EA",
+        "text": "#20334C", "muted": "#536886", "accent": "#0284C7", "entry": "#F4F8FE",
+        "success": "#16A34A", "danger": "#DC2626", "button": "#E5EEF9", "button_fg": "#29405C",
+    },
+    "glass": {
+        "bg": "#0A0D12", "panel": "#0E1218", "panel_alt": "#161C24", "border": "#56606D",
+        "text": "#FFFFFF", "muted": "#AEB9C8", "accent": "#4C9AFF", "entry": "#080B0F",
+        "success": "#2DD47A", "danger": "#DC2626", "button": "#1A222C", "button_fg": "#D7E0EC",
+    },
+}
+
+
+def _detect_system_light() -> bool:
+    if sys.platform == "win32":
+        try:
+            import winreg
+
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as k:
+                return int(winreg.QueryValueEx(k, "AppsUseLightTheme")[0]) == 1
+        except Exception:
+            pass
+    return False
+
+
+def _resolve_theme_pref(pref: str) -> str:
+    pr = str(pref or "dark").strip().lower()
+    if pr == "auto":
+        return "light" if _detect_system_light() else "dark"
+    if pr in THEME_PALETTES:
+        return pr
+    return "dark"
+
+
 class MiniSkydiveWindowsClient:
     def __init__(
         self,
@@ -369,6 +565,18 @@ class MiniSkydiveWindowsClient:
         self.owns_backend = bool(owns_backend)
         saved_init = _load_saved_win_settings()
         self.virtual_cursor_enabled = bool(saved_init.get("virtual_cursor", virtual_cursor))
+        self.tts_enabled = bool(saved_init.get("tts_enabled", False))
+        self._tts = _WindowsTtsSpeaker()
+        self._echo_gate = SelfAudioGate()
+        self.capture_mode = str(saved_init.get("capture_mode", "primary") or "primary")
+        try:
+            self.capture_display = int(saved_init.get("capture_display", 0) or 0)
+        except (TypeError, ValueError):
+            self.capture_display = 0
+        self.ui_lang = str(saved_init.get("ui_lang") or "en")
+        self.theme_pref = str(saved_init.get("theme") or "dark")
+        self.task_history: list[dict[str, Any]] = []
+        self._task_index: dict[str, int] = {}
         self.session_id: str = ""
         self.ui_queue: queue.Queue[tuple[str, Any]] = queue.Queue()
         self.out_queue: asyncio.Queue[tuple[str, Any]] | None = None
@@ -400,6 +608,7 @@ class MiniSkydiveWindowsClient:
             except Exception:
                 pass
         self._build_overlay_window()
+        self._apply_theme()
         self._badge_text = ""
         self._badge_dot = ""
         self._stop_enabled = False
@@ -412,6 +621,106 @@ class MiniSkydiveWindowsClient:
         self._cursor_target: tuple[float, float] = self._cursor_pos
         self._cursor_verb: str = "move"
         self._cursor_expiry: float = 0.0
+
+    def _tr(self, text: str) -> str:
+        if self.ui_lang.lower().startswith("zh"):
+            return _UI_ZH.get(text, text)
+        return text
+
+    def _apply_theme(self) -> None:
+        name = _resolve_theme_pref(self.theme_pref)
+        pal = THEME_PALETTES[name]
+        try:
+            self.root.configure(bg=pal["bg"])
+            self.bar_frame.configure(bg=pal["panel"], highlightbackground=pal["border"], highlightcolor=pal["border"])
+            if getattr(self, "accent_hairline", None) is not None:
+                self.accent_hairline.configure(bg=pal["accent"])
+            self.brand_lbl.configure(bg=pal["panel"], fg=pal["accent"])
+            self.status_chip.configure(bg=pal["panel_alt"], highlightbackground=pal["border"])
+            self.dot_lbl.configure(bg=pal["panel_alt"])
+            self.state_lbl.configure(bg=pal["panel_alt"], fg=pal["text"])
+            self.entry_wrap.configure(bg=pal["entry"], highlightbackground=pal["border"])
+            self.entry_icon.configure(bg=pal["entry"], fg=pal["muted"])
+            self.entry.configure(bg=pal["entry"], fg=pal["text"], insertbackground=pal["accent"])
+            for btn, fg in ((self.clear_btn, pal["muted"]), (self.settings_btn, pal["button_fg"]),
+                            (self.stop_btn, pal["muted"]), (getattr(self, "history_btn", None), pal["button_fg"])):
+                if btn is not None:
+                    btn.configure(bg=pal["button"], fg=fg)
+            self.mic_btn.configure(bg=pal["accent"])
+            self._apply_live_state(self.live_on)
+            try:
+                self.root.attributes("-alpha", 0.92 if name == "glass" else 1.0)
+            except Exception:
+                pass
+            if sys.platform == "win32":
+                try:
+                    hwnd = ctypes.windll.user32.GetParent(self.root.winfo_id()) or self.root.winfo_id()
+                    dwm = ctypes.windll.dwmapi
+                    val = ctypes.c_int(1 if name == "light" else 0)
+                    for attr in (20, 19):
+                        dwm.DwmSetWindowAttribute(ctypes.c_void_p(int(hwnd)), attr, ctypes.byref(val), ctypes.sizeof(val))
+                    corner = ctypes.c_int(2)
+                    dwm.DwmSetWindowAttribute(ctypes.c_void_p(int(hwnd)), 33, ctypes.byref(corner), ctypes.sizeof(corner))
+                    backdrop = ctypes.c_int(3 if name == "glass" else 2)
+                    dwm.DwmSetWindowAttribute(ctypes.c_void_p(int(hwnd)), 38, ctypes.byref(backdrop), ctypes.sizeof(backdrop))
+                except Exception:
+                    pass
+            self._pal = pal
+        except Exception:
+            pass
+
+    def _refresh_ui_language(self) -> None:
+        try:
+            self._apply_status_badge(self.status_label)
+            self._apply_live_state(self.live_on)
+            if self.task_active:
+                self._set_stop_enabled(True)
+        except Exception:
+            pass
+
+    def _record_task(self, d: dict[str, Any]) -> None:
+        tid = str(d.get("task_id") or "")
+        if not tid:
+            return
+        key = f"{self.session_id}:{tid}"
+        rec = {"task_id": tid, "title": str(d.get("title") or ""), "state": str(d.get("state") or "active"), "notes": []}
+        idx = self._task_index.get(key)
+        if idx is None:
+            self._task_index[key] = len(self.task_history)
+            self.task_history.append(rec)
+        else:
+            self.task_history[idx].update({k: v for k, v in rec.items() if v or k == "state"})
+
+    def _open_history_dialog(self) -> None:
+        tk = self.tk
+        win = tk.Toplevel(self.root)
+        win.title(self._tr("Task History"))
+        win.configure(bg="#111622")
+        win.attributes("-topmost", True)
+        tk.Label(win, text=self._tr("Task History"), fg="#F8FAFC", bg="#111622", font=("Microsoft YaHei UI", 11, "bold")).pack(anchor="w", padx=16, pady=(12, 6))
+        body = tk.Frame(win, bg="#111622")
+        body.pack(fill="both", expand=True, padx=16)
+        rows = self.task_history[-20:]
+        if not rows:
+            tk.Label(body, text=("暂无任务记录" if self.ui_lang.lower().startswith("zh") else "No tasks yet."), fg="#94A3B8", bg="#111622").pack(anchor="w", pady=6)
+        for rec in reversed(rows):
+            title = rec.get("title") or "(untitled)"
+            state = rec.get("state") or "active"
+            tk.Label(body, text=f"• [{state}] {title}", fg="#E2E8F0", bg="#111622", anchor="w", justify="left", wraplength=420).pack(anchor="w", pady=3)
+        btns = tk.Frame(win, bg="#111622")
+        btns.pack(fill="x", padx=16, pady=12)
+
+        def _clear_done() -> None:
+            keep = [r for r in self.task_history if r.get("state") == "active"]
+            self.task_history[:] = keep
+            self._task_index.clear()
+            for i, r in enumerate(keep):
+                self._task_index[f"{self.session_id}:{r['task_id']}"] = i
+            win.destroy()
+            self._open_history_dialog()
+
+        tk.Button(btns, text=self._tr("Clear Finished"), command=_clear_done, bg="#1E293B", fg="#E2E8F0", relief="flat", padx=10, pady=4).pack(side="left")
+        tk.Button(btns, text=self._tr("Close"), command=win.destroy, bg="#1E293B", fg="#CBD5E1", relief="flat", padx=10, pady=4).pack(side="right")
 
     def _sp(self, px: int) -> int:
         return max(1, int(round(px * self.dpi_scale)))
@@ -439,6 +748,7 @@ class MiniSkydiveWindowsClient:
         # Top accent hairline gives the bar a crisp edge without extra chrome.
         accent = tk.Frame(bar, bg=UI_ACCENT, height=sp(2))
         accent.pack(side="top", fill="x")
+        self.accent_hairline = accent
         content_pad = sp(8)
 
         self.brand_lbl = tk.Label(
@@ -533,7 +843,7 @@ class MiniSkydiveWindowsClient:
 
         self.stop_btn = tk.Button(
             bar,
-            text="■ Stop",
+            text="■ " + self._tr("Stop"),
             command=self._on_stop_clicked,
             bg="#162235",
             fg="#64748B",
@@ -550,6 +860,24 @@ class MiniSkydiveWindowsClient:
             pady=sp(6),
         )
         self.stop_btn.pack(side="right", padx=(sp(4), sp(2)), pady=content_pad)
+
+        self.history_btn = tk.Button(
+            bar,
+            text="🕘",
+            command=self._open_history_dialog,
+            bg=UI_PANEL_ALT,
+            fg="#CBD5E1",
+            activebackground="#23344F",
+            activeforeground="#FFFFFF",
+            relief="flat",
+            bd=0,
+            highlightthickness=0,
+            cursor="hand2",
+            font=("Segoe UI Symbol", 10),
+            padx=sp(8),
+            pady=sp(5),
+        )
+        self.history_btn.pack(side="right", padx=(sp(4), sp(2)), pady=content_pad)
 
         self.entry_wrap = tk.Frame(bar, bg="#0A111E", highlightthickness=1, highlightbackground="#22324A", highlightcolor=UI_ACCENT)
         self.entry_wrap.pack(side="left", fill="x", expand=True, padx=sp(4), pady=content_pad)
@@ -677,7 +1005,10 @@ class MiniSkydiveWindowsClient:
 
     def _apply_status_badge(self, lbl: str) -> None:
         self.status_label = lbl
-        text = lbl.upper()[:12]
+        if self.ui_lang.lower().startswith("zh"):
+            text = _UI_ZH.get(lbl, lbl)[:8]
+        else:
+            text = lbl.upper()[:12]
         if getattr(self, "_badge_text", "") != text:
             self._badge_text = text
             self.state_lbl.configure(text=text)
@@ -706,8 +1037,10 @@ class MiniSkydiveWindowsClient:
 
     def _apply_live_state(self, on: bool, *, status_hint: str | None = None) -> None:
         self.live_on = bool(on)
+        on_txt = "🎙 " + self._tr("Mic ON")
+        off_txt = "🔇 " + self._tr("Mic OFF")
         self.mic_btn.configure(
-            text="🎙 Mic ON" if self.live_on else "🔇 Mic OFF",
+            text=on_txt if self.live_on else off_txt,
             bg="#2563EB" if self.live_on else "#1A2538",
             fg="#FFFFFF" if self.live_on else "#94A3B8",
         )
@@ -717,6 +1050,8 @@ class MiniSkydiveWindowsClient:
 
     def _toggle_mic(self) -> None:
         new_on = not self.live_on
+        if not new_on:
+            self._tts.stop()
         self._apply_live_state(new_on, status_hint="Listening" if new_on else "Paused")
         self._post_net("json", {"type": "live.start" if new_on else "live.stop", "data": {}})
 
@@ -738,10 +1073,12 @@ class MiniSkydiveWindowsClient:
             print(f"[WIN-QUIT] Backend shutdown notice: {exc}", flush=True)
             return False
 
-    def _quit_app(self) -> None:
+    def _quit_app(self, *, shutdown_backend: bool = True) -> None:
         self.stop_flag.set()
+        self._tts.stop()
         self._wake_live_event()
-        self._request_owned_backend_shutdown()
+        if shutdown_backend:
+            self._request_owned_backend_shutdown()
         self.root.destroy()
 
     def _http_base(self) -> str:
@@ -791,20 +1128,20 @@ class MiniSkydiveWindowsClient:
                 "url": saved_fallback.get("url", ""),
                 "model": saved_fallback.get("model", ""),
                 "llm": {"dialect": saved_fallback.get("dialect", "deepseek")},
-                "asr": {"mode": saved_fallback.get("asr_mode", "local")},
+                "asr": {"mode": saved_fallback.get("asr_mode", "local"), "language": saved_fallback.get("asr_language", "")},
             }
             dev_data = {"configured_target": saved_fallback.get("device_target", "windows")}
 
         sp = self._sp
         win = tk.Toplevel(self.root)
-        win.title("鱼control 设置")
+        win.title(self._tr("鱼control 设置"))
         win.configure(bg="#111622")
         win.attributes("-topmost", True)
         if callable(getattr(win, "resizable", None)):
             win.resizable(True, True)
 
         def add_field(label_txt: str, initial: str, *, secret: bool = False) -> Any:
-            tk.Label(win, text=label_txt, fg="#94A3B8", bg="#111622", font=("Segoe UI", 9, "bold"), anchor="w").pack(fill="x", padx=sp(18), pady=(sp(10), sp(2)))
+            tk.Label(win, text=self._tr(label_txt), fg="#94A3B8", bg="#111622", font=("Segoe UI", 9, "bold"), anchor="w").pack(fill="x", padx=sp(18), pady=(sp(10), sp(2)))
             ent = tk.Entry(win, bg="#1B2335", fg="#F8FAFC", insertbackground="#38BDF8", relief="flat", font=("Segoe UI", 10), show="•" if secret else "")
             ent.pack(fill="x", padx=sp(18), ipady=sp(4))
             if initial:
@@ -862,26 +1199,54 @@ class MiniSkydiveWindowsClient:
         mod_e = add_field("Vision / Realtime Model ID", str(llm_sec.get("model") or cfg_data.get("model") or ""))
         key_e = add_field("Vision LLM API Key (leave blank to keep existing)", "", secret=True)
         asr_mode_var = tk.StringVar(value=str(asr_sec.get("mode") or "local"))
-        tk.Label(win, text="Speech Recognition (ASR)", fg="#94A3B8", bg="#111622", font=("Segoe UI", 9, "bold"), anchor="w").pack(fill="x", padx=18, pady=(10, 2))
+        tk.Label(win, text=self._tr("Speech Recognition (ASR)"), fg="#94A3B8", bg="#111622", font=("Segoe UI", 9, "bold"), anchor="w").pack(fill="x", padx=18, pady=(10, 2))
         asr_row = tk.Frame(win, bg="#111622")
         asr_row.pack(fill="x", padx=18)
-        tk.Radiobutton(asr_row, text="Local (中文 SenseVoice)", variable=asr_mode_var, value="local", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
-        tk.Radiobutton(asr_row, text="Dual (中/英 双引擎)", variable=asr_mode_var, value="dual", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left", padx=12)
-        tk.Radiobutton(asr_row, text="Remote ASR API", variable=asr_mode_var, value="http", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
+        tk.Radiobutton(asr_row, text=self._tr("Local (中文 SenseVoice)"), variable=asr_mode_var, value="local", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
+        tk.Radiobutton(asr_row, text=self._tr("Dual (中/英 双引擎)"), variable=asr_mode_var, value="dual", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left", padx=12)
+        tk.Radiobutton(asr_row, text=self._tr("Remote ASR API"), variable=asr_mode_var, value="http", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
+        asr_lang_var = tk.StringVar(value=str(asr_sec.get("language") or ""))
+        asr_lang_row = tk.Frame(win, bg="#111622")
+        asr_lang_row.pack(fill="x", padx=18, pady=(sp(4), 0))
+        tk.Label(asr_lang_row, text=self._tr("Recognition language:"), fg="#94A3B8", bg="#111622", font=("Segoe UI", 9)).pack(side="left")
+        tk.Radiobutton(asr_lang_row, text=self._tr("Auto"), variable=asr_lang_var, value="", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left", padx=(sp(8), 0))
+        tk.Radiobutton(asr_lang_row, text=self._tr("中文"), variable=asr_lang_var, value="zh", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left", padx=sp(8))
+        tk.Radiobutton(asr_lang_row, text=self._tr("English"), variable=asr_lang_var, value="en", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
         asr_key_e = add_field("Remote ASR API Key (optional)", "", secret=True)
 
         tgt_var = tk.StringVar(value="android" if dev_data.get("configured_target") == "android" else "windows")
-        tk.Label(win, text="Control Target", fg="#94A3B8", bg="#111622", font=("Segoe UI", 9, "bold"), anchor="w").pack(fill="x", padx=18, pady=(10, 2))
+        tk.Label(win, text=self._tr("Control Target"), fg="#94A3B8", bg="#111622", font=("Segoe UI", 9, "bold"), anchor="w").pack(fill="x", padx=18, pady=(10, 2))
         tgt_row = tk.Frame(win, bg="#111622")
         tgt_row.pack(fill="x", padx=18)
-        tk.Radiobutton(tgt_row, text="🪟 Windows Desktop", variable=tgt_var, value="windows", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
-        tk.Radiobutton(tgt_row, text="📱 Android Phone (ADB)", variable=tgt_var, value="android", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left", padx=12)
+        tk.Radiobutton(tgt_row, text="🪟 " + self._tr("Windows Desktop"), variable=tgt_var, value="windows", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
+        tk.Radiobutton(tgt_row, text="📱 " + self._tr("Android Phone (ADB)"), variable=tgt_var, value="android", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left", padx=12)
 
         vcur_var = tk.StringVar(value="1" if self.virtual_cursor_enabled else "0")
         vcur_row = tk.Frame(win, bg="#111622")
         vcur_row.pack(fill="x", padx=sp(18), pady=(sp(6), 0))
-        tk.Radiobutton(vcur_row, text="↖ Virtual AI Cursor ON", variable=vcur_var, value="1", bg="#111622", fg="#38BDF8", selectcolor="#1E293B").pack(side="left")
-        tk.Radiobutton(vcur_row, text="Virtual Cursor OFF", variable=vcur_var, value="0", bg="#111622", fg="#94A3B8", selectcolor="#1E293B").pack(side="left", padx=12)
+        tk.Radiobutton(vcur_row, text="↖ " + self._tr("Virtual AI Cursor ON"), variable=vcur_var, value="1", bg="#111622", fg="#38BDF8", selectcolor="#1E293B").pack(side="left")
+        tk.Radiobutton(vcur_row, text=self._tr("Virtual Cursor OFF"), variable=vcur_var, value="0", bg="#111622", fg="#94A3B8", selectcolor="#1E293B").pack(side="left", padx=12)
+
+        tts_var = tk.StringVar(value="1" if self.tts_enabled else "0")
+        tts_row = tk.Frame(win, bg="#111622")
+        tts_row.pack(fill="x", padx=sp(18), pady=(sp(6), 0))
+        tk.Label(tts_row, text=self._tr("Voice replies (TTS)") + ":", fg="#94A3B8", bg="#111622", font=("Segoe UI", 9)).pack(side="left")
+        tk.Radiobutton(tts_row, text=self._tr("OFF"), variable=tts_var, value="0", bg="#111622", fg="#94A3B8", selectcolor="#1E293B").pack(side="left", padx=(sp(6), 0))
+        tk.Radiobutton(tts_row, text=self._tr("ON (Windows SAPI)"), variable=tts_var, value="1", bg="#111622", fg="#38BDF8", selectcolor="#1E293B").pack(side="left", padx=sp(6))
+
+        ui_lang_var = tk.StringVar(value=self.ui_lang)
+        lang_row = tk.Frame(win, bg="#111622")
+        lang_row.pack(fill="x", padx=sp(18), pady=(sp(6), 0))
+        tk.Label(lang_row, text=self._tr("Interface language") + ":", fg="#94A3B8", bg="#111622", font=("Segoe UI", 9)).pack(side="left")
+        tk.Radiobutton(lang_row, text="English", variable=ui_lang_var, value="en", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left", padx=(sp(8), 0))
+        tk.Radiobutton(lang_row, text="中文", variable=ui_lang_var, value="zh-CN", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left", padx=sp(8))
+
+        theme_var = tk.StringVar(value=self.theme_pref)
+        theme_row = tk.Frame(win, bg="#111622")
+        theme_row.pack(fill="x", padx=sp(18), pady=(sp(6), 0))
+        tk.Label(theme_row, text=self._tr("Appearance") + ":", fg="#94A3B8", bg="#111622", font=("Segoe UI", 9)).pack(side="left")
+        for _val, _lbl in (("auto", "Auto"), ("dark", "Dark"), ("light", "Light"), ("glass", "Clear Glass")):
+            tk.Radiobutton(theme_row, text=self._tr(_lbl), variable=theme_var, value=_val, bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left", padx=(sp(6), 0))
 
         cap_sec = cfg_data.get("capture") if isinstance(cfg_data.get("capture"), dict) else {}
         cap_edge_e = add_field(
@@ -892,6 +1257,26 @@ class MiniSkydiveWindowsClient:
             "Capture JPEG quality (30-95)",
             str(cap_sec.get("jpeg_quality") if cap_sec.get("jpeg_quality") is not None else self.jpeg_quality),
         )
+        cur_mode = str(cap_sec.get("mode") or self.capture_mode or "primary").lower()
+        try:
+            cur_disp = int(cap_sec.get("display") if cap_sec.get("display") is not None else self.capture_display)
+        except (TypeError, ValueError):
+            cur_disp = 0
+        cap_sel = f"display:{cur_disp}" if cur_mode == "display" else cur_mode
+        cap_mode_var = tk.StringVar(value=cap_sel)
+        tk.Label(win, text=self._tr("Screen Capture Source"), fg="#94A3B8", bg="#111622", font=("Segoe UI", 9, "bold"), anchor="w").pack(fill="x", padx=sp(18), pady=(sp(10), 2))
+        cap_row = tk.Frame(win, bg="#111622")
+        cap_row.pack(fill="x", padx=sp(18))
+        tk.Radiobutton(cap_row, text=self._tr("Primary"), variable=cap_mode_var, value="primary", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
+        tk.Radiobutton(cap_row, text=self._tr("Active Window"), variable=cap_mode_var, value="active_window", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left", padx=sp(10))
+        try:
+            from skydive_agent.actions.windows_executor import list_windows_monitors
+
+            mon_count = max(1, len(list_windows_monitors()))
+        except Exception:
+            mon_count = 1
+        for mi in range(min(mon_count, 4)):
+            tk.Radiobutton(cap_row, text=f"Monitor {mi + 1}", variable=cap_mode_var, value=f"display:{mi}", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left", padx=sp(6))
 
         status_notice_lbl = tk.Label(
             win,
@@ -916,6 +1301,11 @@ class MiniSkydiveWindowsClient:
             self.virtual_cursor_enabled = vcur_var.get() == "1"
             if not self.virtual_cursor_enabled:
                 self._clear_virtual_cursor()
+            self.tts_enabled = tts_var.get() == "1"
+            if not self.tts_enabled:
+                self._tts.stop()
+            self.ui_lang = ui_lang_var.get()
+            self.theme_pref = theme_var.get()
             cap_payload: dict[str, Any] = {}
             edge_txt = str(cap_edge_e.get()).strip()
             quality_txt = str(cap_quality_e.get()).strip()
@@ -932,12 +1322,24 @@ class MiniSkydiveWindowsClient:
                 "url": clean_url,
                 "model": clean_model,
                 "virtual_cursor": self.virtual_cursor_enabled,
-                "asr": {"mode": asr_mode_var.get()},
+                "asr": {"mode": asr_mode_var.get(), "language": asr_lang_var.get()},
             }
             if clean_key:
                 payload["token"] = clean_key
             if clean_asr_key:
                 payload["asr"]["api_key"] = clean_asr_key
+            sel_cap = cap_mode_var.get()
+            if sel_cap.startswith("display:"):
+                cap_payload["mode"] = "display"
+                try:
+                    cap_payload["display"] = int(sel_cap.split(":", 1)[1])
+                except ValueError:
+                    cap_payload["display"] = 0
+                self.capture_mode = "display"
+                self.capture_display = int(cap_payload["display"])
+            else:
+                cap_payload["mode"] = sel_cap if sel_cap in ("primary", "active_window") else "primary"
+                self.capture_mode = cap_payload["mode"]
             if cap_payload:
                 payload["capture"] = cap_payload
             persist_rec: dict[str, Any] = {
@@ -945,8 +1347,14 @@ class MiniSkydiveWindowsClient:
                 "url": clean_url,
                 "model": clean_model,
                 "asr_mode": asr_mode_var.get(),
+                "asr_language": asr_lang_var.get(),
                 "device_target": tgt_var.get(),
                 "virtual_cursor": self.virtual_cursor_enabled,
+                "tts_enabled": self.tts_enabled,
+                "capture_mode": self.capture_mode,
+                "capture_display": self.capture_display,
+                "ui_lang": self.ui_lang,
+                "theme": self.theme_pref,
             }
             if clean_key:
                 persist_rec["token"] = clean_key
@@ -957,6 +1365,8 @@ class MiniSkydiveWindowsClient:
             if "jpeg_quality" in cap_payload:
                 persist_rec["capture_jpeg_quality"] = cap_payload["jpeg_quality"]
             _save_win_settings(persist_rec)
+            self._apply_theme()
+            self._refresh_ui_language()
             ok, err_msg = self._push_settings_to_backend(payload, tgt_var.get())
             if ok:
                 self._sync_runtime_config_from_backend()
@@ -965,17 +1375,41 @@ class MiniSkydiveWindowsClient:
                 status_notice_lbl.configure(text=f"⚠ {err_msg}")
 
         def _restart_as_admin() -> None:
-            if relaunch_windows_as_admin():
-                win.destroy()
-                self._quit_app()
+            # Hand off the already-running brain to an elevated launcher instead of shutting it down
+            # (old behaviour caused the new UI to reconnect forever against a dead backend).
+            marker_path: Path | None = None
+            launcher = Path(__file__).resolve().with_name("launch_miniskydive.py")
+            if sys.platform == "win32" and launcher.is_file():
+                base = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")) / "MiniSkydive" / "logs"
+                marker_path = base / ".admin_handoff"
+                try:
+                    marker_path.parent.mkdir(parents=True, exist_ok=True)
+                    marker_path.write_text(str(os.getpid()), encoding="utf-8")
+                except OSError:
+                    marker_path = None
+                pyw = Path(sys.executable)
+                sibling_pyw = pyw.with_name("pythonw.exe")
+                if sibling_pyw.is_file():
+                    pyw = sibling_pyw
+                ok = relaunch_windows_as_admin(executable=str(pyw), args=[str(launcher), "--adopt-backend"])
             else:
+                ok = relaunch_windows_as_admin()
+            if ok:
+                win.destroy()
+                self._quit_app(shutdown_backend=False)
+            else:
+                if marker_path is not None:
+                    try:
+                        marker_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
                 status_notice_lbl.configure(text="⚠ UAC elevation was cancelled or unavailable.")
 
-        tk.Button(btn_row, text="Open Web Mirror", command=lambda: webbrowser.open(f"{http_base}/console"), bg="#1E293B", fg="#E2E8F0", relief="flat", padx=sp(10), pady=sp(5)).pack(side="left")
+        tk.Button(btn_row, text=self._tr("Open Web Mirror"), command=lambda: webbrowser.open(f"{http_base}/console"), bg="#1E293B", fg="#E2E8F0", relief="flat", padx=sp(10), pady=sp(5)).pack(side="left")
         if sys.platform == "win32" and not is_windows_admin_or_high_integrity():
-            tk.Button(btn_row, text="🛡 Restart as Admin", command=_restart_as_admin, bg="#334155", fg="#FDE047", relief="flat", padx=sp(10), pady=sp(5)).pack(side="left", padx=(sp(8), 0))
-        tk.Button(btn_row, text="Save & Apply", command=save_all, bg="#0284C7", fg="#FFFFFF", relief="flat", font=("Segoe UI", 9, "bold"), padx=sp(14), pady=sp(5)).pack(side="right")
-        tk.Button(btn_row, text="Close", command=win.destroy, bg="#1E293B", fg="#CBD5E1", relief="flat", padx=sp(10), pady=sp(5)).pack(side="right", padx=(0, sp(8)))
+            tk.Button(btn_row, text="🛡 " + self._tr("Restart as Admin"), command=_restart_as_admin, bg="#334155", fg="#FDE047", relief="flat", padx=sp(10), pady=sp(5)).pack(side="left", padx=(sp(8), 0))
+        tk.Button(btn_row, text=self._tr("Save & Apply"), command=save_all, bg="#0284C7", fg="#FFFFFF", relief="flat", font=("Segoe UI", 9, "bold"), padx=sp(14), pady=sp(5)).pack(side="right")
+        tk.Button(btn_row, text=self._tr("Close"), command=win.destroy, bg="#1E293B", fg="#CBD5E1", relief="flat", padx=sp(10), pady=sp(5)).pack(side="right", padx=(0, sp(8)))
 
         # Auto-fit dialog height/width after packing so High-DPI (125%–200%) never clips bottom buttons
         win.update_idletasks()
@@ -1197,10 +1631,21 @@ class MiniSkydiveWindowsClient:
                     self._apply_live_state(bool(payload.get("on", False)), status_hint=payload.get("status_hint"))
                 else:
                     self._apply_live_state(bool(payload), status_hint="Listening" if payload else "Paused")
+            elif kind == "task_update":
+                if isinstance(payload, dict):
+                    self._record_task(payload)
+            elif kind == "session_created":
+                was_active = bool(payload)
+                self.task_active = False
+                self._set_stop_enabled(False)
+                self._apply_status_badge("Interrupted" if was_active else ("Listening" if self.live_on else "Paused"))
             elif kind == "ink":
                 self._apply_ink(payload)
             elif kind == "say":
-                self._show_caption(str(payload), 7000)
+                text = str(payload)
+                self._show_caption(text, 7000)
+                if self.tts_enabled:
+                    self._tts.speak(text)
             elif kind == "ripple":
                 self._show_ripple(int(payload[0]), int(payload[1]))
             elif kind == "cursor":
@@ -1259,6 +1704,8 @@ class MiniSkydiveWindowsClient:
         asr_sec: dict[str, Any] = {}
         if saved.get("asr_mode"):
             asr_sec["mode"] = str(saved["asr_mode"])
+        if "asr_language" in saved:
+            asr_sec["language"] = str(saved["asr_language"] or "")
         if saved.get("asr_api_key"):
             asr_sec["api_key"] = _clean_ascii_field(str(saved["asr_api_key"]))
         if asr_sec:
@@ -1268,6 +1715,10 @@ class MiniSkydiveWindowsClient:
             cap_sec["max_edge"] = saved["capture_max_edge"]
         if saved.get("capture_jpeg_quality") is not None:
             cap_sec["jpeg_quality"] = saved["capture_jpeg_quality"]
+        if saved.get("capture_mode"):
+            cap_sec["mode"] = str(saved["capture_mode"])
+        if saved.get("capture_display") is not None:
+            cap_sec["display"] = saved["capture_display"]
         if cap_sec:
             cfg_payload["capture"] = cap_sec
         try:
@@ -1314,6 +1765,13 @@ class MiniSkydiveWindowsClient:
         try:
             if cap.get("jpeg_quality") is not None:
                 self.jpeg_quality = max(30, min(95, int(cap["jpeg_quality"])))
+        except (TypeError, ValueError):
+            pass
+        if isinstance(cap.get("mode"), str) and cap["mode"].strip().lower() in ("primary", "active_window", "display"):
+            self.capture_mode = cap["mode"].strip().lower()
+        try:
+            if cap.get("display") is not None:
+                self.capture_display = max(0, min(8, int(cap["display"])))
         except (TypeError, ValueError):
             pass
 
@@ -1396,6 +1854,8 @@ class MiniSkydiveWindowsClient:
                                     max_edge=self.max_edge,
                                     jpeg_quality=self.jpeg_quality,
                                     seq=seq + 1,
+                                    capture_mode=self.capture_mode,
+                                    capture_display=self.capture_display,
                                 )
                             except Exception:
                                 continue
@@ -1432,6 +1892,25 @@ class MiniSkydiveWindowsClient:
                             return
                         loop = asyncio.get_running_loop()
                         aud_seq = 0
+                        # Safe Windows speaker peak-meter polling (pycaw/CoreAudio) for media echo gating.
+                        # Avoid soundcard/WASAPI loopback here: its cffi backend can crash Python 3.13.
+                        loopback_stop = threading.Event()
+
+                        def _loopback_worker() -> None:
+                            try:
+                                from comtypes import CLSCTX_ALL, POINTER, cast
+                                from pycaw.pycaw import AudioUtilities, IAudioMeterInformation
+
+                                device = AudioUtilities.GetSpeakers()
+                                iface = device._dev.Activate(IAudioMeterInformation._iid_, CLSCTX_ALL, None)
+                                meter = cast(iface, POINTER(IAudioMeterInformation))
+                                while not loopback_stop.is_set() and not self.stop_flag.is_set():
+                                    self._echo_gate.feed_playback_peak(float(meter.GetPeakValue()))
+                                    time.sleep(0.06)
+                            except Exception as exc:
+                                print(f"[WIN-AUDIO] Speaker peak meter unavailable: {type(exc).__name__}: {exc}", flush=True)
+
+                        threading.Thread(target=_loopback_worker, daemon=True).start()
                         # Probe compatible Windows WASAPI / DirectSound sample rates cleanly (24kHz -> device default -> 48k -> 44.1k -> 16k)
                         candidate_rates: list[int] = [24000]
                         try:
@@ -1486,8 +1965,19 @@ class MiniSkydiveWindowsClient:
                                                 continue
                                             if not self.live_on:
                                                 break
+                                            if self._tts.busy.is_set():
+                                                # Drop microphone audio while speaking so the assistant's own voice is never transcribed.
+                                                while not audio_q.empty():
+                                                    try:
+                                                        audio_q.get_nowait()
+                                                    except asyncio.QueueEmpty:
+                                                        break
+                                                await asyncio.sleep(0.02)
+                                                continue
                                             if opened_rate != 24000:
                                                 pcm = resample_pcm16(pcm, opened_rate, 24000)
+                                            if not self._echo_gate.should_pass_mic(pcm):
+                                                continue
                                             aud_seq += 1
                                             pkt = MEDIA_HEADER.pack(2, time.monotonic() - t0, aud_seq) + pcm
                                             await ws.send(pkt)
@@ -1517,6 +2007,7 @@ class MiniSkydiveWindowsClient:
                             d = msg.get("data") or {}
                             if etype == "session.created":
                                 self.session_id = str(d.get("session") or "")
+                                self.ui_queue.put(("session_created", bool(self.task_active)))
                             elif etype == "live.state":
                                 on_val = bool(d.get("on", False))
                                 self.live_on = on_val
@@ -1539,6 +2030,8 @@ class MiniSkydiveWindowsClient:
                                 self.ui_queue.put(("ink", d))
                             elif etype == "say":
                                 self.ui_queue.put(("say", d.get("text", "")))
+                            elif etype in ("task.updated", "task.outcome"):
+                                self.ui_queue.put(("task_update", d))
                             elif etype == "cursor.move":
                                 nx_val = d.get("nx")
                                 ny_val = d.get("ny")
@@ -1559,6 +2052,8 @@ class MiniSkydiveWindowsClient:
                                         max_edge=self.max_edge,
                                         jpeg_quality=self.jpeg_quality,
                                         seq=seq,
+                                        capture_mode=self.capture_mode,
+                                        capture_display=self.capture_display,
                                     )
                                     latest_sent_frame["frame"] = fresh
                                     await ws.send(MEDIA_HEADER.pack(1, time.monotonic() - t0, seq) + fresh.jpeg_bytes)
@@ -1589,8 +2084,9 @@ class MiniSkydiveWindowsClient:
                                         tgt = item.get("target")
                                         f_ref = latest_sent_frame["frame"]
                                         if tgt and f_ref and f_ref.width > 0:
-                                            rx = int(float(tgt.get("x", 0)) / f_ref.width * self.screen_w)
-                                            ry = int(float(tgt.get("y", 0)) / f_ref.height * self.screen_h)
+                                            bx, by, bw, bh = getattr(f_ref, "bounds", None) or (0, 0, self.screen_w, self.screen_h)
+                                            rx = int(bx + float(tgt.get("x", 0)) / f_ref.width * bw)
+                                            ry = int(by + float(tgt.get("y", 0)) / f_ref.height * bh)
                                             self.ui_queue.put(("cursor", (rx, ry, parsed.verb)))
                                             if parsed.verb in ("click", "double_click", "right_click", "drag"):
                                                 self.ui_queue.put(("ripple", (rx, ry)))

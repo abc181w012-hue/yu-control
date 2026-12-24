@@ -197,13 +197,16 @@ def test_config_capture_quality_sync_and_clamping(tmp_path):
         assert c0["capture"]["jpeg_quality"] == cfg.agent.jpeg_quality
 
         c1 = client.post("/v1/config", json={"capture": {"max_edge": 1920, "jpeg_quality": 82}}).json()
-        assert c1["capture"] == {"max_edge": 1920, "jpeg_quality": 82}
+        assert c1["capture"] == {"max_edge": 1920, "jpeg_quality": 82, "mode": "primary", "display": 0}
         assert rt.cfg.agent.watch_max_edge == 1920
         assert rt.cfg.agent.jpeg_quality == 82
 
         # Out-of-bounds values must clamp safely to [640..3840] and [30..95]
         c2 = client.post("/v1/config", json={"watch_max_edge": 99999, "jpeg_quality": 10}).json()
-        assert c2["capture"] == {"max_edge": 3840, "jpeg_quality": 30}
+        assert c2["capture"] == {"max_edge": 3840, "jpeg_quality": 30, "mode": "primary", "display": 0}
+        c3 = client.post("/v1/config", json={"capture": {"mode": "active_window", "display": 1}}).json()
+        assert c3["capture"]["mode"] == "active_window" and c3["capture"]["display"] == 1
+        assert rt.cfg.agent.capture_mode == "active_window" and rt.cfg.agent.capture_display == 1
 
 
 # === test_session_isolation.py ===

@@ -27,6 +27,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
+uia = ["uiautomation>=2.0.29"]
+echo = ["pycaw>=20260927"]
 
 [project.scripts]
 skydive-agent = "skydive_agent.cli:main"

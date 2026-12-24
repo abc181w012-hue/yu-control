@@ -231,13 +231,14 @@ class _StubLocalASR(LocalSenseVoiceASR):
         self.calls = 0
         self.prewarms = 0
         self.text = "本地语音识别成功"
+        self.lang = ""
 
     async def prewarm(self) -> None:
         self.prewarms += 1
 
     async def transcribe(self, pcm: bytes, rate: int) -> ASREvent:
         self.calls += 1
-        return ASREvent(text=self.text, is_final=True, elapsed_ms=18.5)
+        return ASREvent(text=self.text, is_final=True, elapsed_ms=18.5, lang=self.lang)
 
 
 class _StubAISpeechASR:
@@ -340,6 +341,48 @@ def test_dynamic_asr_dual_engine_routes_chinese_and_english_finals() -> None:
         assert stub_local.prewarms == 1 and stub_ai.prewarms == 1
 
     asyncio.run(_run())
+
+
+def test_dynamic_asr_dual_engine_uses_detected_language_metadata() -> None:
+    cfg = ASRConfig(mode="dual")
+    stub_local = _StubLocalASR(cfg)
+    stub_ai = _StubAISpeechASR("Open Notepad.")
+    dyn = DynamicASR(cfg, local_asr=stub_local, aispeech_asr=stub_ai)  # type: ignore[arg-type]
+
+    async def _run() -> None:
+        # Detected English routes to AISpeech even when text is empty or non-Latin.
+        stub_local.text, stub_local.lang = "", "en"
+        ev = await dyn.transcribe(b"\x00\x00" * 320, 16000)
+        assert ev.text == "Open Notepad." and stub_ai.calls == 1
+        stub_local.text, stub_local.lang = "hello", "zh"
+        ev2 = await dyn.transcribe(b"\x00\x00" * 320, 16000)
+        assert ev2.text == "hello" and stub_ai.calls == 1
+
+    asyncio.run(_run())
+
+
+def test_dual_engine_prewarm_respects_aispeech_prewarm_flag() -> None:
+    cfg = ASRConfig(mode="dual", aispeech_prewarm=False)
+    stub_local = _StubLocalASR(cfg)
+    stub_ai = _StubAISpeechASR()
+    dyn = DynamicASR(cfg, local_asr=stub_local, aispeech_asr=stub_ai)  # type: ignore[arg-type]
+    asyncio.run(dyn.prewarm())
+    assert stub_local.prewarms == 1 and stub_ai.prewarms == 0
+
+
+def test_asr_preprocess_and_mandarin_corrections() -> None:
+    import numpy as np
+    from skydive_agent.audio.asr import _preprocess_pcm16_float
+    from skydive_agent.audio.asr_correction import correct_asr_text
+
+    quiet = (np.sin(np.linspace(0, 2 * np.pi * 440, 3200)) * 300).astype(np.int16).tobytes()
+    out = _preprocess_pcm16_float(quiet, 16000)
+    assert len(out) == len(quiet) // 2 + int(16000 * 0.08) + int(16000 * 0.24)
+    assert float(np.max(np.abs(out))) <= 0.981
+    assert float(np.sqrt(np.mean(out * out))) > float(np.sqrt(np.mean((np.frombuffer(quiet, dtype=np.int16) / 32768.0) ** 2)))
+    assert correct_asr_text("单机 确定") == "点击确定"
+    assert correct_asr_text("单机游戏很好玩") == "单机游戏很好玩"
+    assert correct_asr_text("打开excel") == "打开Excel"
 
 
 def test_dynamic_asr_dual_engine_falls_back_when_aispeech_unavailable() -> None:

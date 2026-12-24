@@ -48,6 +48,10 @@ def _default_user_data_dir() -> Path:
 class ServerConfig:
     host: str = "127.0.0.1"
     port: int = 8790
+    # Extra Host names (besides localhost and IP addresses) and extra browser origins allowed to
+    # call the local API. Empty by default: native clients and the built-in /console work as-is.
+    allowed_hosts: list[str] = field(default_factory=list)
+    allowed_origins: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -101,6 +105,9 @@ class ContextConfig:
     max_summary_chars: int = 3200
     image_token_estimate: int = 900
     runs_dir: str = "runs"
+    frames_max_files: int = 1500
+    frames_max_mb: int = 512
+    frames_retention_days: float = 7.0
     persistent_desktop_memory: bool = True
     desktop_memory_id: str = "desktop"
     restore_recent_memory: bool = True
@@ -116,6 +123,7 @@ class VADConfig:
     silero_model_path: str = ""
     start_ms: int = 90
     hangover_ms: int = 450
+    speculative_pause_ms: int = 0  # >0 emits speech_pause early (e.g. 128ms silence) for speculative final ASR
     streaming_partial: bool = True
     partial_min_ms: int = 300
     partial_interval_ms: int = 250
@@ -130,6 +138,13 @@ class ASRConfig:
     aispeech_model_dir: str = ""
     aispeech_max_new_tokens: int = 512
     aispeech_num_beams: int = 1
+    aispeech_prompt: str = (
+        "Common Windows app names: Notepad, Calculator, File Explorer, Visual Studio Code, "
+        "Chrome, Microsoft Edge, Excel, Word, PowerPoint, Outlook, Settings, Terminal, "
+        "Command Prompt, Task Manager, WeChat, QQ."
+    )
+    aispeech_prewarm: bool = True
+    partial_max_audio_s: float = 10.0
     api_key_env: str = "SKYDIVE_ASR_TOKEN"
     api_key_value: str = ""
     api_key_cleared: bool = False
@@ -156,6 +171,15 @@ class AgentConfig:
     fast_burst_max_steps: int = 12  # Fast closed-loop steps before escalating to slow planner/verifier
     reflect_mode: str = "smart"  # "smart" (skip slow only for pure non-GUI Q&A; ALWAYS verify GUI tasks) | "always"
     coord_space: str = "pixel"  # "pixel" (native WxH screenshot pixels) | "normalized" (0..1000)
+    normalized_pointer_offset_x: float = 0.0  # optional pointer bias correction in 0..1000 units
+    normalized_pointer_offset_y: float = 0.0
+    uia_first: bool = False  # add Windows UI Automation element hints to fast-action prompts (needs uiautomation)
+    uia_max_elements: int = 24
+    capture_mode: str = "primary"  # primary | active_window | display
+    capture_display: int = 0  # 0-based monitor index when capture_mode == "display"
+    privacy_blocked_titles: list[str] = field(default_factory=lambda: [
+        "1Password", "Bitwarden", "KeePass", "LastPass", "Dashlane", "Manage passwords", "密码",
+    ])
     device_target: str = "auto"  # "auto" (macos/windows/linux host) | "macos" | "windows" | "linux" | "android" ("phone")
     adb_serial: str = ""  # Optional Android ADB device serial (e.g. "emulator-5554" or "192.168.1.20:5555")
     adb_path: str = "adb"
@@ -182,6 +206,8 @@ class AgentConfig:
     allow_slow_bash: bool = True
     slow_bash_timeout_s: float = 30.0
     slow_max_tool_rounds: int = 12
+    slow_bash_allowlist_enabled: bool = False
+    slow_bash_allowlist: list[str] = field(default_factory=list)
 
 
 @dataclass

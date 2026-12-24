@@ -19,6 +19,7 @@ import httpx
 import numpy as np
 
 from ..config import ASRConfig
+from .asr_correction import correct_asr_text
 
 _SENSEVOICE_FILES = ("tokens.txt", "model.int8.onnx")
 _SENSEVOICE_MIRRORS = (
@@ -154,6 +155,25 @@ class ASREvent:
     text: str
     is_final: bool = True
     elapsed_ms: float = 0.0
+    lang: str = ""
+
+
+def _preprocess_pcm16_float(pcm: bytes, rate: int) -> np.ndarray:
+    """DC removal, quiet-mic gain up to +18 dB, and short silence padding around speech."""
+    samples = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
+    if samples.size == 0:
+        return samples
+    if float(np.sqrt(np.mean(samples * samples))) < 1e-3:
+        return samples
+    x = samples - float(samples.mean())
+    rms = float(np.sqrt(np.mean(x * x))) + 1e-9
+    peak = float(np.max(np.abs(x))) + 1e-9
+    gain = min((10.0 ** (-20.0 / 20.0)) / rms, 8.0, 0.98 / peak)
+    if gain > 1.02:
+        x = x * gain
+    head = np.zeros(int(rate * 0.08), dtype=np.float32)
+    tail = np.zeros(int(rate * 0.24), dtype=np.float32)
+    return np.concatenate([head, x, tail])
 
 
 @runtime_checkable
@@ -189,48 +209,65 @@ class LocalSenseVoiceASR:
             model_dir = resolve_sensevoice_dir(self.cfg.local_model_dir)
             if self.auto_download:
                 ensure_sensevoice_model(model_dir)
-            model_path = model_dir / "model.int8.onnx"
+            fp32_path = model_dir / "model.onnx"
+            model_path = fp32_path if fp32_path.is_file() else (model_dir / "model.int8.onnx")
+            model_kind = "fp32" if model_path == fp32_path else "int8"
             tokens_path = model_dir / "tokens.txt"
             if not model_path.is_file() or not tokens_path.is_file():
                 raise FileNotFoundError(f"SenseVoice model files not found in {model_dir}")
             t0 = time.perf_counter()
             threads = max(2, min(4, os.cpu_count() or 4))
+            language = (self.cfg.language or "").strip()
+            if language.lower() in ("auto", "detect"):
+                language = ""
             self._recognizer = sherpa_onnx.OfflineRecognizer.from_sense_voice(
                 model=str(model_path),
                 tokens=str(tokens_path),
                 num_threads=threads,
-                language=self.cfg.language or "",
+                language=language,
                 use_itn=True,
                 debug=False,
             )
             self._model_dir = model_dir
             print(
-                f"[ASR] Loaded built-in SenseVoice-Small int8 in {(time.perf_counter() - t0) * 1000:.0f}ms ({model_dir})",
+                f"[ASR] Loaded built-in SenseVoice-Small {model_kind} in {(time.perf_counter() - t0) * 1000:.0f}ms ({model_dir})",
                 flush=True,
             )
             return self._recognizer
 
-    def _transcribe_sync(self, pcm: bytes, rate: int) -> str:
+    def _transcribe_sync(self, pcm: bytes, rate: int) -> tuple[str, str]:
         if len(pcm) < 320:
-            return ""
+            return "", ""
         rec = self._ensure_loaded_sync()
-        samples = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
+        samples = _preprocess_pcm16_float(pcm, rate)
         with self._lock:
             stream = rec.create_stream()
             stream.accept_waveform(rate, samples)
             rec.decode_stream(stream)
-            return str(stream.result.text or "").strip()
+            result = stream.result
+            raw = str(result.text or "").strip()
+            raw_lang = str(getattr(result, "lang", "") or "")
+            raw_event = str(getattr(result, "event", "") or "")
+        lang = raw_lang.strip("<|> ").lower()
+        if "<|BGM|>" in raw_event and "<|Speech|>" not in raw_event:
+            return "", lang
+        return correct_asr_text(raw), lang
 
     async def prewarm(self) -> None:
         await asyncio.to_thread(self._ensure_loaded_sync)
 
     async def transcribe(self, pcm: bytes, rate: int) -> ASREvent:
         t0 = time.perf_counter()
-        text = await asyncio.to_thread(self._transcribe_sync, pcm, rate)
-        return ASREvent(text=text, is_final=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0)
+        text, lang = await asyncio.to_thread(self._transcribe_sync, pcm, rate)
+        return ASREvent(text=text, is_final=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0, lang=lang)
 
     async def aclose(self) -> None:
         return None
+
+
+def aispeech_model_installed(cfg: ASRConfig) -> bool:
+    model_dir = resolve_aispeech_dir(cfg.aispeech_model_dir)
+    return all((model_dir / f).is_file() for f in _AISPEECH_FILES)
 
 
 def _looks_like_english_text(text: str) -> bool:
@@ -349,11 +386,14 @@ class AISpeechASR:
             )
             return processor, model
 
-    def _decode_segment_sync(self, pcm16: bytes) -> str:
+    def _decode_segment_sync(self, samples: np.ndarray) -> str:
         processor, model = self._ensure_loaded_sync()
         torch = self._torch
-        samples = np.frombuffer(pcm16, dtype=np.int16).astype(np.float32) / 32768.0
-        inputs = processor.apply_transcription_request(audio=[samples], language="en")
+        kwargs: dict[str, Any] = {"language": "en"}
+        hotwords = str(getattr(self.cfg, "aispeech_prompt", "") or "").strip()
+        if hotwords:
+            kwargs["prompt"] = hotwords
+        inputs = processor.apply_transcription_request(audio=[samples], **kwargs)
         inputs = inputs.to(self._device, dtype=self._dtype)
         max_new_tokens = max(16, int(getattr(self.cfg, "aispeech_max_new_tokens", 512) or 512))
         num_beams = max(1, int(getattr(self.cfg, "aispeech_num_beams", 1) or 1))
@@ -373,7 +413,11 @@ class AISpeechASR:
         chunk_bytes = 25 * 16000 * 2
         chunks = [pcm16k[i : i + chunk_bytes] for i in range(0, len(pcm16k), chunk_bytes)]
         with self._gen_lock:
-            parts = [self._decode_segment_sync(chunk) for chunk in chunks if len(chunk) >= 320]
+            parts = [
+                self._decode_segment_sync(_preprocess_pcm16_float(chunk, 16000))
+                for chunk in chunks
+                if len(chunk) >= 320
+            ]
         return " ".join(p for p in parts if p).strip()
 
     async def prewarm(self) -> None:
@@ -382,7 +426,7 @@ class AISpeechASR:
     async def transcribe(self, pcm: bytes, rate: int) -> ASREvent:
         t0 = time.perf_counter()
         text = await asyncio.to_thread(self._transcribe_sync, pcm, rate)
-        return ASREvent(text=text, is_final=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0)
+        return ASREvent(text=text, is_final=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0, lang="en")
 
     def close(self) -> None:
         self._model = None
@@ -581,11 +625,16 @@ class DynamicASR:
                 flush=True,
             )
 
-    def _should_use_aispeech(self, text: str) -> bool:
-        lang = (self.cfg.language or "").strip().lower()
-        if lang in ("en", "english", "en-us", "en-gb"):
+    def _should_use_aispeech(self, text: str, lang: str = "") -> bool:
+        cfg_lang = (self.cfg.language or "").strip().lower()
+        if cfg_lang in ("en", "english", "en-us", "en-gb"):
             return True
-        if lang and lang not in ("auto", ""):
+        if cfg_lang and cfg_lang not in ("auto", ""):
+            return False
+        detected = (lang or "").strip().lower()
+        if detected in ("en", "english"):
+            return True
+        if detected in ("zh", "chinese", "ja", "japanese", "ko", "korean", "yue", "cantonese"):
             return False
         return _looks_like_english_text(text)
 
@@ -602,7 +651,7 @@ class DynamicASR:
         m = self._effective_mode()
         if m in ("local", "dual", "aispeech"):
             await self._local_backend().prewarm()
-            if m in ("dual", "aispeech"):
+            if m in ("dual", "aispeech") and bool(getattr(self.cfg, "aispeech_prewarm", True)):
                 try:
                     await self._aispeech_backend().prewarm()
                 except Exception as exc:
@@ -615,7 +664,7 @@ class DynamicASR:
         m = self._effective_mode()
         if m == "dual":
             local_ev = await self._local_backend().transcribe(pcm, rate)
-            if self._should_use_aispeech(local_ev.text):
+            if self._should_use_aispeech(local_ev.text, getattr(local_ev, "lang", "")):
                 ai_ev = await self._try_aispeech(pcm, rate)
                 if ai_ev is not None and ai_ev.text.strip():
                     return ASREvent(

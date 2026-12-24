@@ -27,10 +27,20 @@
 `config.toml` 的 `[asr]` 默认：
 
 - `mode = "dual"`：SenseVoice-Small int8 负责流式 partial（约 20–100 ms，继续驱动 early action）与中文最终转写；英文最终转写交给本机 GPU 上的 AISpeech ASR-1206。
-- 英文判定：`language = ""`（自动）时，SenseVoice 最终文本不含 CJK/假名/韩文且至少有 2 个拉丁字母，就用同一段 PCM 调 AISpeech 复核；`language = "en"` 强制最终句走 AISpeech；`language = "zh"` 等则只用 SenseVoice。
-- AISpeech 异常（缺模型、无 CUDA、显存不足等）时自动回退到 SenseVoice，并只打印一次警告，不中断语音功能。
+- 英文判定：优先使用 SenseVoice 返回的语言标记（`en` → AISpeech，`zh`/`ja`/`ko`/`yue` → 本地；`stream.result.lang`），标记缺失时再用“不含 CJK/假名/韩文且至少 2 个拉丁字母”的文本启发式；`language = "en"` 强制最终句走 AISpeech；`language = "zh"` 等则只用 SenseVoice。
+- AISpeech 异常（缺模型、无 CUDA、显存不足等）时自动回退到 SenseVoice，并只打印一次警告（60 秒冷却后重试），不中断语音功能。
 - 可选 `mode = "local"`（纯 SenseVoice）、`mode = "aispeech"`（最终句纯 AISpeech，失败仍回退 SenseVoice）、`http` / `ws` / `auto` / `mock`。
-- 设置界面 ASR 单选项新增 `Dual (中/英 双引擎)`。
+- 设置界面 ASR 单选项新增 `Dual (中/英 双引擎)` 与识别语言 `Auto / 中文 / English`。
+- 本轮语音链路增强：
+  - SenseVoice 预处理：去直流偏移、安静麦克风自动增益（最高 +18dB，峰值保护）、前后静音补帧；优先使用 `model.onnx` 全精度模型（存在时）。
+  - SenseVoice 中文命令词纠错 `audio/asr_correction.py`（如 单机→点击、新件→新建、excel→Excel，带“单机游戏”等保护词）。
+  - AISpeech 支持 `aispeech_prompt` 热词提示（默认包含 Notepad、File Explorer、VS Code、Chrome、Excel、WeChat 等常用应用名）。
+  - `aispeech_prewarm = false` 可改为首次英文最终句懒加载；`partial_max_audio_s = 10.0` 限制流式 partial 只解码最近 10 秒，避免长句重复解码开销增长。
+  - `/v1/config` 的 `asr` 返回 `language` 与 `aispeech_model_installed` 状态。
+  - RealtimeVAD 风格投机端点：`[vad] speculative_pause_ms = 128` 在静音 128ms 时发出 `speech_pause`（早于 300ms hangover）；英文 partial 时提前用 AISpeech 解码最终句，若用户继续说话（`speech_resume`）立即取消；句末 `speech_end` 复用仍在进行的投机结果（最多等 2.5s），失败回退普通最终识别。
+  - 结构化延迟记录：每次会话写入 `runs/<session>/metrics.jsonl`（`asr` / `action` / `reflect` / `bash` / `task`，含 elapsed_ms、是否 speculative 等）。
+  - 自适应性能默认：`reflect_mode = "smart"`（纯非 GUI 问答跳过慢反思，GUI 任务仍必检）；`[context] max_tokens = 32768` 降低图像/历史 token 与 TTFT。
+  - 可选 Windows 本地 TTS 已在设置中提供开关（见下）。
 
 AISpeech 模型：
 
@@ -55,6 +65,30 @@ AISpeech 模型：
   - 虚拟指针动画复用同一组 Canvas 元素（只更新坐标/颜色），不再 25fps 反复删除重建导致闪烁
   - Stop 按钮常驻但空闲时禁用，任务开始/结束时只切换状态，避免布局重排抖动
   - 状态徽章相同内容不重复重绘；网络断开错误去重记录到日志
+- 安全与隐私加固（同步上游 v0.2.1 并补充本地）：
+  - `api/security.py` 的 `LocalOriginGuard` 拦截跨站浏览器 HTTP/WebSocket 和 DNS rebinding；`[server] allowed_hosts / allowed_origins` 可显式放行；非回环监听启动告警。
+  - `settings.json` 中的 `token` / `asr_api_key` 使用 Windows DPAPI 加密保存（兼容读取旧明文）。
+  - `brain.log` 中 `type "..."` 的输入内容脱敏为 `<redacted N chars>`。
+  - 日志轮转：`brain.log` / `ui.log` 超过 5MB 时自动转存 `.1`，避免无限增长。
+  - 帧归档清理：`frames_max_files = 1500`、`frames_max_mb = 512`、`frames_retention_days = 7.0`，启动及每 25 帧自动清理旧帧。
+  - 顶部悬浮条 UI 增强（保留现有顶部条设计）：外观支持 `Auto / Dark / Light / Clear Glass`（深/浅色面板、Clear Glass 半透明 + Win11 DWM backdrop/圆角/深色标题栏）；界面支持 `English / 中文` 切换并持久化（顶部状态徽章、麦克风/停止按钮、设置标签、历史弹窗等）；新增 `🕘` 任务历史按钮与弹窗（追踪 `task.updated` / `task.outcome`，按 session+task_id 去重，支持清除已完成）。
+  - 敏感窗口隐私保护：当前前台窗口标题命中 `agent.privacy_blocked_titles`（默认 1Password/Bitwarden/KeePass/LastPass/Dashlane/Manage passwords/密码）时，后端丢弃上传的屏幕帧并跳过主动屏幕监听。
+  - UIA-first 提示原型：`agent.uia_first = true` 时通过 `uiautomation` 读取前台窗口可交互控件，把中心点按截图分辨率换算后追加到 fast action 提示中（“匹配控件时直接点 UIA 中心，否则回退视觉坐标”）；依赖安装在 `.[uia]` 可选组，不可用时静默回退纯视觉。
+  - 可选 Bash 白名单模式：`agent.slow_bash_allowlist_enabled` + `slow_bash_allowlist` 正则列表（默认关，配置内附只读命令示例），开启后慢模型仅能执行匹配命令。
+  - 断线重连 UI 修复：收到新 `session.created` 时把旧任务标记为 Interrupted，清除 Stop 按钮激活状态，不再卡在 Working。
+  - Windows 便携打包脚本修复：`windows/package_windows.sh` 现在会复制 `launch_miniskydive.py`、`setup_aispeech.py` 和 `windows/launcher`，并支持 Git Bash（Python 替代 rsync/zip/unzip、`Scripts/python.exe`）；已实际构建 `dist/MiniSkydive-Windows-x64.zip` 与 `MiniSkydive-Windows-x64-Setup.exe`（Setup 解包烟测通过，含 SenseVoice/Silero/uv/Go launcher）。
+  - 系统播放回声过滤：UI 用 pycaw/CoreAudio 读取扬声器峰值表；检测到媒体播放时丢弃麦克风帧（无参考波形的安全门控，避免视频/音乐被当指令）；同时保留 `audio/echo_filter.py` 的 FFT 互相关参考消除器供外部 loopback PCM 使用。Sym 频段 `<|BGM|>` 的纯音乐标记也会被 SenseVoice 过滤。`soundcard` 在 Python 3.13 会崩溃，已弃用并卸载。
+  - 活动窗口/多屏捕获：`[agent] capture_mode` 支持 `primary` / `active_window` / `display`，`capture_display` 选择显示器；`ScreenFrame.bounds` 携带捕获屏幕矩形，WindowsExecutor 按该 bounds 映射点击坐标；设置界面新增 Screen Capture Source（Primary / Active Window / Monitor 1..N）。
+  - 管理员重启修复（#66 适配）：设置内 Restart as Admin 不再先关闭后端；写 `.admin_handoff` 标记并通过 `launch_miniskydive.py --adopt-backend` 提权重启启动器，新启动器接管已有 Brain，旧启动器等待交接后退出且不再误杀后端。
+  - Qwen3-ASR 量化/vLLM 评估结论：AISpeech 1206 bf16 约 4GB 显存，本机 12GB 充足（加载后剩余 ~6.8GB），prewarm 5–11s；Qwen3-ASR 0.6B/1.7B 官方流式仅 vLLM 后端（Windows 原生不支持，需 WSL/Linux），0.6B 精度低于 1.7B，当前本地双引擎更低风险，因此暂不替换/不引入 vLLM；量化（int8/int4）可能破坏 Qwen3-ASR Transformers 兼容性与精度，保留 bf16。
+- 稳定性修复（同步上游）：
+  - `vad.backend="silero"` 在缺少 `silero-vad` 时自动回退 EnergyVAD 并打印安装提示，不再启动崩溃；`install_windows.bat` 自动安装并自检 Silero VAD。
+  - 停止任务时会取消排队 partial 的重新提交，防止 Stop 后又自己跑起来。
+  - Windows 像素坐标使用包含末像素的区间映射，并支持 `normalized_pointer_offset_x/y` 校准偏移。
+  - partial 阶段的提前动作白名单收紧为 `overlay / say / open_app / open_url / wait / noop`，不再允许半句话触发鼠标点击或滚动。
+- 语音播报（可选）：
+  - 设置界面新增 `Voice replies (TTS)` 开关（默认 OFF），开启后通过 Windows SAPI（System.Speech，PowerShell 无窗口调用）朗读 `say` 回复；英文/中文分别使用系统已装 Zira/Huihui 语音。
+  - TTS 播放期间 UI 自动丢弃麦克风音频帧，避免助手自己的声音被再次识别；关闭 Mic/退出/关闭开关时立即停止当前播报。
 - 本地模型已安装到 `%LOCALAPPDATA%\MiniSkydive\models`：
   - SenseVoice-Small int8：`models\sensevoice\model.int8.onnx` + `tokens.txt`
   - Silero VAD：`models\silero_vad.onnx`（官方固定提交，SHA-256 校验一致）
@@ -66,14 +100,15 @@ AISpeech 模型：
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-另外新增 `tests/test_deepseek_anthropic.py` 覆盖端点自动识别、消息/图片转换、模型别名、SSE 流式解析、usage 映射、反思 JSON 与救援路径；`tests/test_llm_and_asr.py` 新增双引擎中英文路由、强制语言、流式 partial 固定走 SenseVoice、AISpeech 故障回退与 `make_asr` 模式测试；`tests/test_api_and_session.py` 增加 `/v1/config` 的 `asr.mode=dual` 与 `language` 校验。
+另外新增 `tests/test_deepseek_anthropic.py` 覆盖端点自动识别、消息/图片转换、模型别名、SSE 流式解析、usage 映射、反思 JSON 与救援路径；`tests/test_llm_and_asr.py` 新增双引擎中英文路由、语言标记路由、强制语言、流式 partial 固定走 SenseVoice、AISpeech 故障回退、预处理与中文纠错测试；`tests/test_api_and_session.py` 增加 `/v1/config` 的 `asr.mode=dual` 与 `language` 校验；同步上游新增 `tests/test_security_guard.py`、`tests/test_local_api_attack_chain.py`、`tests/test_vad_fallback.py`；新增 `tests/test_phase1_optimizations.py` 覆盖帧清理、日志脱敏、DPAPI 加密和双引擎模型文件检测。
 
 ## 实测结果
 
-- 全量测试：`155 passed, 1 skipped`
+- 全量测试：`182 passed`（新增 VAD pause/resume、metrics、privacy、UIA 格式化、bash allowlist、DPAPI、echo gate、capture bounds 等回归）
 - DeepSeek 真实调用：fast 动作 TTFT 约 `226–451 ms`，反思 JSON 正常返回并映射缓存 token 统计
 - 真实语音 dry-run 会话（中文 `zh.wav` → Silero VAD → SenseVoice-Small）：VAD 起点概率 `0.99`，流式部分转写延迟 `30–104 ms`，`early_action_on_partial` 触发，最终转写与回答完成，反思 `done=True`
 - AISpeech ASR-1206 下载校验：`model.safetensors` 4,076,193,080 字节，SHA-256 `0f278fd4...30801` 校验通过；全部小文件校验通过；RTX 3060 12GB 预加载约 `5.0 s`（已加载状态显存占用合计约 5.3GB）
+- 本轮增强直测（真实模型 + 测试音频）：SenseVoice 语言标记 `en` / `zh` 正确返回；AISpeech 带热词提示最终输出 `Open the Notes fixture and type hello.`（含预处理，冷启动首句 `2237 ms`，此后短句约 `0.3–1.4 s`）
 - 双引擎直测（Windows TTS 16k 单声道样本）：
   - `en_open_notepad.wav`：SenseVoice 原始 `OpenNoteppad and typey Hello World.` → AISpeech 最终 `Open Notepad and type Hello World.`；AISpeech 推理 `1392 ms`（该样本首跑冷缓存）；后续短句 `308–434 ms`
   - `en_click_save.wav`：双引擎最终 `Click the save button.`（`387 ms`）
@@ -86,4 +121,4 @@ AISpeech 模型：
 
 ## 许可证
 
-保留上游 Apache-2.0 `LICENSE` 与版权归属；本地二开修改已推送到 `https://github.com/abc181w012-hue/yu-control`。`.env.local`、模型权重与虚拟环境均在 `.gitignore` 中，不会进入仓库。
+保留上游 Apache-2.0 `LICENSE` 与版权归属；此前双引擎版本已推送到 `https://github.com/abc181w012-hue/yu-control`（最新提交 `ec08ca9`）。本轮安全/稳定性/语音优化目前在本地，尚未推送。`.env.local`、模型权重与虚拟环境均在 `.gitignore` 中，不会进入仓库。
