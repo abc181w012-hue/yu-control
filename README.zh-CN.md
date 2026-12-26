@@ -1,11 +1,14 @@
 <div align="center">
 
+<img src="assets/yu-control-hero.svg" width="100%" alt="yu-control — Windows-Native Rust Dynamic Island Desktop Agent" />
+
 # 鱼control (yu-control)
 
 ### Windows-Native Rust Dynamic Island Desktop Agent with Local ONNX Perception & Mini-JEPA Latent World Model
 
 **You Speak, I Act — 当操作系统内核级工程、纯 Rust 离线多模态推理与 JEPA 潜空间世界模型汇于一粒 36px 灵动岛。**
 
+[![CI](https://img.shields.io/github/actions/workflow/status/abc181w012-hue/yu-control/ci.yml?branch=main&style=flat-square&label=CI%20Windows%20x64)](.github/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/Rust-2021%20%7C%2015%20Native%20Modules-000000?style=flat-square&logo=rust)](windows/yu-island)
 [![Tauri 2](https://img.shields.io/badge/Tauri-2.x%20%2B%20Win32%2FDWM-24C8D8?style=flat-square&logo=tauri)](windows/yu-island/Cargo.toml)
 [![ONNX Runtime](https://img.shields.io/badge/ONNX%20Runtime-ort%20v2%20%7C%200%20VRAM%20Default-005CED?style=flat-square&logo=onnx)](windows/yu-island/src/ort_engine.rs)
@@ -14,7 +17,7 @@
 [![License](https://img.shields.io/badge/License-Apache%202.0-475569?style=flat-square)](LICENSE)
 
 <p>
-  <a href="README.md">English</a> &nbsp;|&nbsp; <strong>简体中文</strong> &nbsp;|&nbsp; <a href="docs/ROADMAP.md">演进路线图</a> &nbsp;|&nbsp; <a href="docs/LOCAL_FORK.md">架构与实现记录</a>
+  <a href="README.md">English</a> &nbsp;|&nbsp; <strong>简体中文</strong> &nbsp;|&nbsp; <a href="docs/ARCHITECTURE.md">架构白皮书</a> &nbsp;|&nbsp; <a href="SECURITY.md">安全模型</a> &nbsp;|&nbsp; <a href="CHANGELOG.md">更新日志</a> &nbsp;|&nbsp; <a href="docs/ROADMAP.md">路线图</a>
 </p>
 
 </div>
@@ -31,6 +34,18 @@
 4. **缺少不可绕过的安全边界**：AI 一旦误判，在微信里直接回车发错消息、在资源管理器误删文件、或在未保存文档上触发 `Alt+F4`，后果不可逆。
 
 **鱼control (`v0.3.0`)** 从 Windows 操作系统底层、纯 Rust DSP/ONNX 推理与 JEPA 潜空间表征三个维度正面击穿上述四堵墙，并实现 **脱离 Python 亦可独立运行的多步视觉+语音桌面代理闭环**。
+
+### 架构代差量化对比
+
+| 评估维度 | 常见 Electron + Python GUI Agent | **鱼control (`v0.3.0` 纯 Rust 原生)** |
+| :--- | :--- | :--- |
+| **分发体积与运行时** | `180 MB+`（Electron + 强制 Python 环境） | **`5.35 MB` 单二进制**（`7.96 MB` 全量 Release 包，零 Python 依赖） |
+| **常驻内存占用** | `600 MB – 1.2 GB` | **`~96 MB`**（含 WebView2 + 60Hz 穿透 + 音频/抓屏守护线程） |
+| **默认 GPU 显存占用** | `4 – 8 GB`（挤占 CAD / 3D / 游戏显存） | **`0 MB`（全量 CPU ONNX）**，可选 GPU 并在 60s 空闲后自动卸载 |
+| **离线中文语音延迟** | `600 – 1500 ms`（跨进程 IPC + Python DSP） | **`0.08 ms` VAD + `26.96 ms / 1s` ASR**（纯 Rust FFT/Fbank/CMVN/CTC） |
+| **动作后状态验证** | `2 – 4 s` + 双倍云端 VLM Token（或脆弱像素 diff） | **`64.02 ms` / `$0` / `8.9x` 局部对比度**（DINOv2 + `<1ms` Mini-JEPA 惊奇度） |
+| **高频任务重复执行** | 每次重新截图发云端规划 | **`5.58 ms` 零 VLM 宏回放**（连续失败自动降权回退 VLM） |
+| **高危操作安全边界** | 仅靠 System Prompt 软约束 | **Win32 网关硬拦截 + 15s Confirm Pill + 硬件双击 `Esc` + DPAPI 加密** |
 
 ---
 

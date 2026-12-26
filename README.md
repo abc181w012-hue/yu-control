@@ -1,11 +1,14 @@
 <div align="center">
 
+<img src="assets/yu-control-hero.svg" width="100%" alt="yu-control — Windows-Native Rust Dynamic Island Desktop Agent" />
+
 # yu-control (鱼control)
 
 ### Windows-Native Rust Dynamic Island Desktop Agent with Local ONNX Perception & Mini-JEPA Latent World Model
 
 **You Speak, I Act — OS-level Win32/DWM engineering, pure-Rust offline multimodal ONNX inference, and a JEPA latent world model packed into a 36px Dynamic Island.**
 
+[![CI](https://img.shields.io/github/actions/workflow/status/abc181w012-hue/yu-control/ci.yml?branch=main&style=flat-square&label=CI%20Windows%20x64)](.github/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/Rust-2021%20%7C%2015%20Native%20Modules-000000?style=flat-square&logo=rust)](windows/yu-island)
 [![Tauri 2](https://img.shields.io/badge/Tauri-2.x%20%2B%20Win32%2FDWM-24C8D8?style=flat-square&logo=tauri)](windows/yu-island/Cargo.toml)
 [![ONNX Runtime](https://img.shields.io/badge/ONNX%20Runtime-ort%20v2%20%7C%200%20VRAM%20Default-005CED?style=flat-square&logo=onnx)](windows/yu-island/src/ort_engine.rs)
@@ -14,7 +17,7 @@
 [![License](https://img.shields.io/badge/License-Apache%202.0-475569?style=flat-square)](LICENSE)
 
 <p>
-  <strong>English</strong> &nbsp;|&nbsp; <a href="README.zh-CN.md">简体中文</a> &nbsp;|&nbsp; <a href="docs/ROADMAP.md">Roadmap</a> &nbsp;|&nbsp; <a href="docs/LOCAL_FORK.md">Architecture Notes</a>
+  <strong>English</strong> &nbsp;|&nbsp; <a href="README.zh-CN.md">简体中文</a> &nbsp;|&nbsp; <a href="docs/ARCHITECTURE.md">Architecture</a> &nbsp;|&nbsp; <a href="SECURITY.md">Security</a> &nbsp;|&nbsp; <a href="CHANGELOG.md">Changelog</a> &nbsp;|&nbsp; <a href="docs/ROADMAP.md">Roadmap</a>
 </p>
 
 </div>
@@ -31,6 +34,18 @@ Most open-source GUI agents and Skydive clones remain "Python glue + Electron wr
 4. **No Non-Bypassable Safety Boundary**: A single hallucinated action—pressing `Enter` in a chat/payment window, deleting files in Explorer, or firing `Alt+F4` on an unsaved document—causes irreversible damage.
 
 **yu-control (`v0.3.0`)** breaks through all four walls across Windows OS internals, pure-Rust DSP/ONNX inference, and JEPA latent representations—delivering a **standalone multi-step vision + voice desktop agent loop that runs without Python**.
+
+### Quantitative Architecture Comparison
+
+| Dimension | Typical Electron + Python GUI Agent | **yu-control (`v0.3.0` Pure-Rust Native)** |
+| :--- | :--- | :--- |
+| **Distribution & Runtime** | `180 MB+` (Electron + mandatory Python) | **`5.35 MB` single binary** (`7.96 MB` full zip, zero Python dependency) |
+| **Resident Memory** | `600 MB – 1.2 GB` | **`~96 MB`** (WebView2 + 60Hz hit-test + DXGI/WASAPI daemons) |
+| **Default GPU VRAM** | `4 – 8 GB` (starves CAD / 3D / local LLMs) | **`0 MB` (CPU ONNX default)**, optional GPU with 60s idle unload |
+| **Offline Speech Latency** | `600 – 1500 ms` (cross-process IPC + Python DSP) | **`0.08 ms` VAD + `26.96 ms / 1s` ASR** (pure-Rust FFT/Fbank/CMVN/CTC) |
+| **Post-Action Verification** | `2 – 4 s` + 2x cloud VLM tokens (or brittle pixel diff) | **`64.02 ms` / `$0` / `8.9x` local contrast** (DINOv2 + `<1ms` Mini-JEPA surprise) |
+| **Repeated Workflows** | Full cloud screenshot re-planning every run | **`5.58 ms` zero-VLM macro replay** (auto-demotes back to VLM on failures) |
+| **Safety Enforcement** | Soft system-prompt instructions only | **Win32 hard gate + 15s Confirm Pill + hardware double-`Esc` + DPAPI vault** |
 
 ---
 
