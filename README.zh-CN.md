@@ -1,307 +1,186 @@
-# 鱼control（本地独立二开版 · Rust 灵动岛桌面端）
-
-> 本仓库是基于 `MiG-NJU/MiniSkydive`（Apache-2.0）深度重构的独立桌面智能体 **鱼control**。Windows 客户端已由原生 **Rust（Tauri 2 + windows-rs）苹果灵动岛架构**（`windows/yu-island`）接管，具备五态二阶阻尼弹簧动画、胶囊外 100% 鼠标点击穿透、`WDA_EXCLUDEFROMCAPTURE` 抓屏隐身、DXGI 抓屏流、WASAPI 24kHz 实时音频与 CoreAudio 回声门控、Win32 `SendInput` + UIPI 权限预检及 DPAPI 加密配置库；Python AI Brain 支持 DeepSeek Anthropic 端点、SenseVoice + AISpeech 2B 双引擎（懒加载 + 5 分钟空闲显存回收 + 桌面窗口标题热词）、UIA 缓存控件树及 512x512 鼠标 ROI 局部放大。启动入口：`windows\start_windows.bat`，架构详见 [docs/LOCAL_FORK.md](docs/LOCAL_FORK.md)。
-
 <div align="center">
-  <a href="https://miniskydive.github.io"><img src="assets/banner.png" width="100%" alt="MiniSkydive — 对 OpenAI Skydive 的开源探索" /></a>
-  <p><strong>You Speak, I Act</strong> — 开源的 Skydive 风格桌面 Agent</p>
-  <p><strong>macOS · Windows · Linux · Android Phone · MCP/Skill</strong></p>
-  <p><sub>💡 <strong>平台体验说明：</strong>目前仅 <strong>macOS</strong> 原生端支持最佳完整体验，其他系统版本（<strong>Windows · Linux · Android</strong>）目前仅供预览体验。</sub></p>
-  <p>
-    <a href="https://arxiv.org/pdf/2612.35593"><img src="https://img.shields.io/badge/arXiv-2612.35593-b31b1b?style=flat-square&logo=arxiv&logoColor=white" alt="arXiv 论文 (2612.35593)" /></a>
-    <a href="https://miniskydive.github.io"><img src="https://img.shields.io/badge/Benchmark-Skydive--Arena%20(13%20Tasks)-ea580c?style=flat-square&logo=googlechrome&logoColor=white" alt="Skydive-Arena 评测基准" /></a>
-    <br />
-    <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-arm64.dmg"><img src="https://img.shields.io/badge/macOS-.dmg-0ea5e9?style=flat-square&logo=apple&logoColor=white" alt="macOS App (.dmg)" /></a>
-    <a href="docs/windows.zh-CN.md"><img src="https://img.shields.io/badge/Windows-.exe-0078d4?style=flat-square&logo=windows11&logoColor=white" alt="Windows App (.exe)" /></a>
-    <a href="docs/linux.zh-CN.md"><img src="https://img.shields.io/badge/Linux-.run-f59e0b?style=flat-square&logo=linux&logoColor=white" alt="Linux App (.run)" /></a>
-    <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Android.apk"><img src="https://img.shields.io/badge/Phone-Android%20(.apk)-65a30d?style=flat-square&logo=android&logoColor=white" alt="Android Phone" /></a>
-    <a href="plugin/skydive-computer-use"><img src="https://img.shields.io/badge/Skill-MCP%20%2F%20SKILL.md-7c3aed?style=flat-square" alt="MCP Plugin & Skill" /></a>
-    <br />
-    <a href="#开放模型配置url--model--token"><img src="https://img.shields.io/badge/API-HTTP%20VLM%20%C2%B7%20OpenAI%20Realtime%20%C2%B7%20Gemini%20Live-334155?style=flat-square" alt="HTTP VLM & Realtime API" /></a>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-475569?style=flat-square" alt="Apache-2.0 License" /></a>
-    <a href="#交流群"><img src="https://img.shields.io/badge/WeChat-%E4%BA%A4%E6%B5%81%E7%BE%A4-07c160?style=flat-square&logo=wechat&logoColor=white" alt="加入 MiniSkydive 微信交流群" /></a>
-  </p>
 
-  <p>
-    <a href="README.md">English</a> &nbsp;|&nbsp; <strong>简体中文</strong>
-  </p>
+# 鱼control (yu-control)
+
+### Windows-Native Rust Dynamic Island Desktop Agent with Local ONNX Perception & Mini-JEPA Latent World Model
+
+**You Speak, I Act — 当操作系统内核级工程、纯 Rust 离线多模态推理与 JEPA 潜空间世界模型汇于一粒 36px 灵动岛。**
+
+[![Rust](https://img.shields.io/badge/Rust-2021%20%7C%2015%20Native%20Modules-000000?style=flat-square&logo=rust)](windows/yu-island)
+[![Tauri 2](https://img.shields.io/badge/Tauri-2.x%20%2B%20Win32%2FDWM-24C8D8?style=flat-square&logo=tauri)](windows/yu-island/Cargo.toml)
+[![ONNX Runtime](https://img.shields.io/badge/ONNX%20Runtime-ort%20v2%20%7C%200%20VRAM%20Default-005CED?style=flat-square&logo=onnx)](windows/yu-island/src/ort_engine.rs)
+[![JEPA](https://img.shields.io/badge/World%20Model-DINOv2--small%20%2B%20Residual%20Predictor-7C3AED?style=flat-square)](src/skydive_agent/agent/latent_predictor.py)
+[![Tests](https://img.shields.io/badge/Tests-18%20Rust%20%2B%2093%20Python%20Passing-16A34A?style=flat-square)](tests)
+[![License](https://img.shields.io/badge/License-Apache%202.0-475569?style=flat-square)](LICENSE)
+
+<p>
+  <a href="README.md">English</a> &nbsp;|&nbsp; <strong>简体中文</strong> &nbsp;|&nbsp; <a href="docs/ROADMAP.md">演进路线图</a> &nbsp;|&nbsp; <a href="docs/LOCAL_FORK.md">架构与实现记录</a>
+</p>
+
 </div>
 
-<p align="center">
-  [<a href="https://miniskydive.github.io">🌐 项目主页</a>] &nbsp;|&nbsp; [<a href="https://arxiv.org/pdf/2612.35593">📄 论文 (arXiv)</a>] &nbsp;|&nbsp; [<a href="https://miniskydive.github.io">🏟️ Skydive-Arena 评测基准</a>]
-  <br />
-  [<a href="https://youtu.be/d3icdHYXgNI">📽️ 演示视频（中文）</a>] &nbsp;|&nbsp; [<a href="https://youtu.be/8TUHeB0NAtU">📽️ Demo Video (English)</a>]
-</p>
-<p align="center">
-  
-https://github.com/user-attachments/assets/1f8a1316-9ca6-4552-9b19-08eb231611d2
+---
 
-</p>
+## 为什么重构？— 桌面智能体的四个真问题
 
-<p align="center">
-  <b>🔊 请开启声音，以享受完整体验!</b>
-</p>
+市面上的开源 GUI Agent / Skydive 复刻大多停留在「Python 胶水 + Electron 套壳 + 截图发云端盲猜坐标」的演示阶段，在真实 Windows 生产环境下会立刻撞上四堵墙：
 
-<br />
+1. **交互侵入与性能失控**：Electron 客户端常驻 600MB–1GB 内存，系统窗框与标题栏遮挡工作区；截屏、音频、控件树跨进程反复序列化，端到端延迟动辄 3–5 秒。
+2. **自绘界面定位失灵**：微信、Electron、网页 Canvas、专业 CAD/设计软件的控件树残缺，纯 VLM 坐标盲点极易点偏。
+3. **验证昂贵且显存冲突**：动作后靠纯像素 diff 会被光标闪烁、聊天滚动、视频动效误导；每步调用慢速 Reflector LLM 又慢又烧钱；常驻视觉/语音大模型直接挤爆中端显卡（如 RTX 3060 12GB）留给专业软件的显存。
+4. **缺少不可绕过的安全边界**：AI 一旦误判，在微信里直接回车发错消息、在资源管理器误删文件、或在未保存文档上触发 `Alt+F4`，后果不可逆。
 
-<p align="center">
-  <img src="assets/framework.zh-CN.svg" alt="MiniSkydive 核心能力" width="100%" />
-</p>
+**鱼control (`v0.3.0`)** 从 Windows 操作系统底层、纯 Rust DSP/ONNX 推理与 JEPA 潜空间表征三个维度正面击穿上述四堵墙，并实现 **脱离 Python 亦可独立运行的多步视觉+语音桌面代理闭环**。
 
-<br />
+---
 
-## 方法架构
+## 系统全景架构
 
-<p align="center">
-  <img src="assets/method.zh-CN.svg" alt="MiniSkydive 方法架构图" width="100%" />
-</p>
+```mermaid
+flowchart TB
+    subgraph OS["Windows 11 原生系统层 (Win32 / DWM / DXGI / WASAPI / COM)"]
+        S_CAP["DXGI Desktop Duplication / GDI 回退"]
+        S_AUD["WASAPI 24kHz 采集 + CoreAudio 扬声器峰值回声门控"]
+        S_UIA["IUIAutomation ControlViewWalker (120ms 硬预算)"]
+        S_OCR["WinRT OcrEngine (zh-Hans-CN 原生零显存)"]
+        S_INP["Win32 SendInput + UIPI 提权检测 + DPAPI 系统密钥库"]
+    end
 
-- **实时流式交互（话未说完先动手）**：持续监听语音与屏幕变化——话没说完即可提前开始动作，屏幕出现新状态自动触发响应，随时开口就能打断。
-- **快执行 + 慢思考**：快模式跳过思维链，直接执行桌面操作与实时回复；慢思考模式负责检查任务是否真正完成、回溯历史画面与调用命令行工具，且思考期间后台持续记录屏幕变化，不漏掉动态画面。
-- **Computer Memory（跨软件长程记忆）**：**记忆的边界，在于电脑的边界**——打破软件壁垒，电脑上访问过的网页、本地文件、文档、聊天、终端与 IDE 内容都能按时间段随时回溯。
+    subgraph RUST["yu-island.exe — 纯 Rust 单进程原生核心 (15 Modules · 5.35 MB · 零强制 Python 依赖)"]
+        UI["无边框磨砂灵动岛 + 60Hz 动态穿透 + 截屏隐身 + 极客遥测 HUD"]
+        ORT["Rust ort v2 (load-dynamic): Silero VAD + 纯 Rust FFT/Fbank SenseVoice + DINOv2-small"]
+        LLM["多协议流式多模态 SSE 客户端 (OpenAI / DeepSeek / Anthropic)"]
+        ACT["Action Parser + 本地 Macro 零 VLM 毫秒级回放引擎"]
+        SAFE["四重安全护栏: 三模式硬拦截 + 前台窗口风险评估 + Confirm Pill (15s) + 双击 Esc 急停"]
+        BRAIN["rust_brain: 独立多步视觉操控闭环 (抓屏 -> UIA/OCR -> SSE -> 安全执行 -> DINOv2 验证 -> 宏沉淀)"]
+    end
 
-<br />
+    subgraph PY["可选 Python Sidecar (高阶长程记忆 / GPU 语音大模型 / 离线世界模型训练)"]
+        PIPE["五阶段可插拔管线: Perception -> Plan -> Ground -> Execute -> Verify"]
+        TRAJ["TrajectoryStore: 冻结 DINOv2 (z_t, a_t, z_{t+1}) 轨迹持久化"]
+        JEPA["迷你 JEPA 世界模型: 384+16 -> 256 -> 384 残差 MLP (<1MB ONNX, <1ms CPU 惊奇度自检)"]
+    end
 
-## Skydive-Arena 实时交互基准
-
-<p align="center">
-  <a href="https://miniskydive.github.io"><img src="assets/skydive-arena-overview.png" alt="Skydive-Arena 概览图" width="100%" /></a>
-</p>
-
-传统离线桌面基准在模型思考时冻结环境状态，而流式语音基准则不包含鼠标键盘 GUI 操控。为填补这一评测空白，我们构建了 [**Skydive-Arena**](https://miniskydive.github.io) —— 涵盖 **5 大诊断能力维度**（**A: 动态视觉**、**B: 音视频协同**、**C: 实时协作**、**D: 长程记忆**、**E: 综合挑战**）、共 **13 项实时交互任务** 的受控桌面评测基准。每项任务均由**非阻塞世界时钟（Non-Blocking World Clock）**驱动连续视觉物理运动与预合成中英双语音频流，采用统一黑盒「屏幕+音频输入 / 鼠标+键盘输出」接口、人工校准多级难度阶梯与**千分制客观程序化判分**。
-
-- **仓库轻量化说明**：为保持本二开仓库体积精简，原 31 MB 离线评测静态包已从工作树移除，完整交互基准请访问上游 [MiniSkydive 项目主页](https://miniskydive.github.io)。
-
-<br />
-
-## 实验定量对比
-
-我们围绕实时人机桌面协作所需的三大核心能力对 **MiniSkydive** 进行了系统评测：复杂桌面任务执行（**OSWorld-Verified**）、实时交互控制（[**Skydive-Arena**](https://miniskydive.github.io)）与主动流式交互（**OmniInteract**）。为公平隔离系统架构与基座模型能力，MiniSkydive、Baseline CUA（标准多轮动作前慢思考基线）、Freefall 与 Open-Skydive 统一共享 **DeepSeek-V4.1-Flash** 基座。
-
-### 1. 复杂桌面任务执行（`OSWorld-Verified`）
-
-*在 1920×1080 分辨率与严格 30 步上限（30-step budget，基于轻量级 DeepSeek-V4.1-Flash 纯视觉截图操控）下评测全部 360 个 Ubuntu 桌面任务，报告平均任务得分（Avg）、严格二值成功率（SR）与平均步数（Avg Steps）。*
-
-| 方法 | 类型 | Avg (%) ↑ | SR (%) ↑ | Avg Steps ↓ |
-| :--- | :--- | :---: | :---: | :---: |
-| Baseline CUA | System-2 慢思考 CUA | 47.2 | 46.7 | 20.6 |
-| GUI-Owl-1.5-32B | System-2 慢思考 CUA | 39.2 | 38.6 | 28.2 |
-| OpenCUA-72B | System-2 慢思考 CUA | 30.1 | 29.4 | **16.8** |
-| Freefall | 实时 CUA | 19.4 | 19.2 | 26.4 |
-| Open-Skydive | 实时 CUA | 14.4 | 14.2 | 27.3 |
-| Qwen3-Omni-30B | 全双工 / 全模态模型 | 5.0 | 5.0 | 28.7 |
-| MiniCPM-o 4.5 | 全双工 / 全模态模型 | 0.3 | 0.3 | 29.8 |
-| **MiniSkydive (Ours)** | **免训练全双工桌面智能体** | **47.5** | **47.2** | **16.8** |
-
-### 2. 实时交互控制（[`Skydive-Arena`](https://miniskydive.github.io)）
-
-*每项任务千分制程序化判分；加粗表示开源方法最优成绩。*
-
-| 方法 | 平均分 ↑ | A: 动态视觉 | B: 音视频协同 | C: 实时协作 | D: 长程记忆 | E: 综合挑战 |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| *Skydive（闭源专有系统）* | *814.7* | *742.0* | *787.3* | *955.0* | *991.0* | *713.2* |
-| Baseline CUA | 342.8 | 316.5 | 47.7 | 594.0 | 589.5 | 328.2 |
-| GUI-Owl-1.5-32B | 61.9 | 97.5 | 61.3 | 28.5 | 85.0 | 49.8 |
-| OpenCUA-72B | 33.2 | 65.5 | 42.3 | 34.0 | 16.0 | 18.2 |
-| Freefall | 200.4 | 202.0 | 3.3 | 538.5 | 208.5 | 174.2 |
-| Open-Skydive | 226.8 | 214.0 | 95.3 | 524.0 | 173.5 | 209.8 |
-| Qwen3-Omni-30B | 45.8 | 57.5 | 43.3 | 111.0 | 29.5 | 17.5 |
-| MiniCPM-o 4.5 | 12.3 | 19.5 | 0.0 | 35.5 | 0.0 | 12.5 |
-| **MiniSkydive (Ours)** | **453.0** | **335.5** | **158.3** | **784.5** | **740.0** | **423.5** |
-
-### 3. 主动流式多模态交互（`OmniInteract`）
-
-*`†` 表示 OmniInteract 论文公布的官方参考指标。*
-
-| 方法 | Global ↑ | 1Q1A | Proactive | Nested | Multi-Turn | Realtime | NCCS | Latency (ms) ↓ |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| Baseline CUA | 0.4158 | 0.5187 | 0.3450 | 0.5191 | 0.5186 | **0.5733** | 0.0790 | 1,786 |
-| Freefall | 0.4023 | 0.5025 | 0.3238 | 0.5254 | 0.4953 | 0.5450 | 0.0802 | 977 |
-| Open-Skydive | 0.4911 | 0.6129 | 0.7894 | 0.5736 | 0.6252 | 0.5706 | 0.1107 | 1,001 |
-| Qwen3.5-Omni Flash Realtime† | 0.3230 | 0.4010 | 0.1080 | 0.3790 | – | 0.5240 | 0.0120 | – |
-| Gemini 2.5 Flash Live† | 0.3440 | 0.4280 | 0.1210 | 0.3980 | – | 0.5530 | 0.0010 | – |
-| AURA† | 0.3630 | 0.4670 | 0.5490 | 0.5960 | – | 0.3760 | 0.2700 | – |
-| Qwen3-Omni-30B | 0.3649 | 0.4845 | 0.6331 | 0.4678 | 0.4890 | 0.4397 | 0.0739 | 1,875 |
-| MiniCPM-o 4.5 | 0.3445 | 0.4209 | 0.6662 | 0.5753 | 0.3695 | 0.2700 | 0.2869 | 897 |
-| **MiniSkydive (Ours)** | **0.4940** | **0.6755** | **0.8284** | **0.8072** | **0.6307** | 0.5620 | **0.5309** | **865** |
-
-<br />
-
-## 开放模型配置（URL / Model / Token）
-
-全面兼容**任意 OpenAI 格式 HTTP 视觉大模型**、**OpenAI Realtime 双向 WebSocket 接口**与 **Google Gemini Live 原生实时音视频流接口**，并提供可开关的**虚拟 AI 鼠标光标（`↖ AI` 平滑滑行指示器）**：
-
-| 配置方式 | 使用方法 |
-| :--- | :--- |
-| **桌面端 App 界面（`macOS` / `Windows` / `Linux`）** | 点击悬浮栏右侧 **`⚙`**（或 macOS **Settings → API &amp; Model**）→ 选择 **HTTP VLM**、**OpenAI Realtime** 或 **Gemini Live**，按需开关 **Virtual AI Cursor**，填写 **URL**、**Model** 与 **API Token** → **Save &amp; Apply**（免重启实时热切） |
-| **本地 `.env.local`** | `cp .env.example .env.local` 并配置 `SKYDIVE_API_BASE_URL`、`SKYDIVE_MODEL`、`SKYDIVE_API_TOKEN`（已被 Git 忽略） |
-| **项目 [`config.toml`](config.toml)** | 直接编辑 `[llm]` 与 `[agent]` 中的 `dialect`（`deepseek` / `openai_realtime` / `gemini_live`）、`base_url`、`model`、`virtual_cursor` |
-| **运行时 HTTP 接口** | 无需重启，通过 `GET` / `POST http://127.0.0.1:8790/v1/config` 动态热切换 |
-
-```bash
-# 示例 1：常规 HTTP 视觉推理模型（/v1/chat/completions）+ 虚拟 AI 鼠标
-curl -X POST http://127.0.0.1:8790/v1/config \
-  -H "Content-Type: application/json" \
-  -d '{
-    "dialect": "deepseek",
-    "url": "https://api.example.com/v1",
-    "model": "your-vision-model",
-    "token": "sk-your-vision-llm-api-key",
-    "virtual_cursor": true,
-    "asr": { "mode": "local" }
-  }'
-
-# 示例 2：全双工 OpenAI Realtime 接口（或将 dialect 设为 "gemini_live" 切换 Gemini Live）
-curl -X POST http://127.0.0.1:8790/v1/config \
-  -H "Content-Type: application/json" \
-  -d '{
-    "dialect": "openai_realtime",
-    "url": "wss://api.openai.com/v1/realtime",
-    "model": "gpt-4o-realtime-preview",
-    "token": "sk-your-openai-api-key",
-    "virtual_cursor": true
-  }'
+    S_CAP --> BRAIN
+    S_UIA --> BRAIN
+    S_OCR --> BRAIN
+    S_AUD --> ORT --> BRAIN
+    BRAIN <--> LLM
+    BRAIN --> ACT --> SAFE --> S_INP
+    BRAIN <--> UI
+    RUST <==>|可选 WebSocket 二进制流 + JSON 控制面| PY
+    PIPE --> TRAJ --> JEPA
 ```
 
-> **模型与协议说明：**
-> - **HTTP 视觉推理大模型（`dialect: "deepseek"`）**：兼容任意支持图像输入（`image_url`）的 OpenAI `/v1/chat/completions` 多模态接口。
-> - **全双工 Realtime 流式接口（`openai_realtime` / `gemini_live`）**：原生支持 **OpenAI Realtime API**（`/v1/realtime`）与 **Google Gemini Live API**（`BidiGenerateContent`，如 `gemini-2.0-flash-live-001`，内置 `contextWindowCompression` 与 `sessionResumption` 长会话续接），自动适配 Windows 系统代理（Clash / v2rayN）。
-> - **语音识别模型（ASR）**：默认内置本地 `SenseVoice-Small int8` 流式语音模型（零 API Key 开箱即用），也支持随时切换 **Remote API**（使用原生 Realtime 语音流模式时音频直连实时大模型，无需额外 ASR）。
+---
 
-<br />
+## 真机实测基准（`yu-island.exe --bench`）
+
+以下数据由 **Release 编译版 `yu-island.exe`（5.35 MB，0 编译器警告）** 在 Windows 11 x64 工作站（RTX 3060 12GB，本地 ONNX 推理全量运行于 CPU、**0 MB 显存占用**）通过内置 `--bench` 命令直接实测产出：
+
+| 核心子系统 | Release 实测延迟 / 指标 | 实测细节 |
+| :--- | :--- | :--- |
+| **DXGI 屏幕捕获与编码** | `20.35 ms` | 1280x720 缩放，JPEG 64.4 KB |
+| **Rust `IUIAutomation` 控件树** | `25.47 ms` | 前台窗口交互控件提取（120ms 硬预算内） |
+| **Windows WinRT OCR SoM** | `150.65 ms` | 14 处文本坐标锚点，0 VRAM |
+| **Rust `ort` DINOv2-small ONNX** | `64.02 ms / 帧` | 非点击区 `far=0.077` vs 目标按钮 `hit=0.682`（**8.9x 空间区分度**），0 VRAM |
+| **Rust `ort` Silero VAD ONNX** | `0.08 ms / 32ms 帧` | 状态化 `[2, 1, 128]` 端点检测，0 VRAM |
+| **Rust `ort` SenseVoice int8 ONNX** | `26.96 ms / 1s 音频` | 纯 Rust 80 维 Fbank + LFR + CMVN + CTC，0 VRAM |
+| **本地 Macro 零 VLM 匹配** | `5.584 ms` | 零 Token 消耗、毫秒级命中已录制动作宏 |
+
+在本机复现完整基准报告：
+
+```powershell
+.\yu-island.exe --bench --bench-out .\bench_report.md
+```
+
+---
+
+## 核心技术深水区剖析
+
+### 1. Win32 / DWM 合成器级无边框透明悬浮、60Hz 动态穿透与极客遥测 HUD
+- **根治 Windows 11 透明窗边框残留**：对 Tauri 2 `decorations(false)` 窗口直接设置 `DWMNCRP_DISABLED` 会迫使系统回退 GDI 经典非客户区，露出灰白标题栏与边框。`win32_island.rs` 通过 `GWL_STYLE` 剥离全部经典窗框位并置 `WS_POPUP`，组合 `DWMWCP_DONOTROUND`、`DWMWA_BORDER_COLOR = 0xFFFFFFFE`、`DWMWA_CAPTION_COLOR = 0xFFFFFFFE` 与全窗玻璃延伸 `DwmExtendFrameIntoClientArea(-1, -1, -1, -1)`，彻底抹除顶边 `y=0` 的 1px 系统分界线。
+- **物理弹簧与 60Hz 动态点击穿透**：前端采用二阶阻尼胡克弹簧（刚度 `380`、阻尼 `27`，保留中途变速动量），实时同步胶囊几何包围盒至独立 Rust `yu-island-hittest` 线程，60Hz 动态切换 `WS_EX_TRANSPARENT`；全屏画笔层与灵动岛同时启用 `WDA_EXCLUDEFROMCAPTURE`，AI 截屏与系统录屏完全不可见。
+- **实时底层遥测 HUD**：展开态指令舱底部常驻极客遥测条 `DXGI · UIA N · OCR N · PERC Xms · VRAM 0MB`（可在设置抽屉一键开关），直观暴露底层感知管线的实时吞吐与零显存状态。
+- **单实例保护**：入口注册 `Local\YuControlDynamicIslandSingleInstance` Named Mutex，二次启动直接唤醒既有灵动岛，杜绝窗口叠加。
+
+### 2. 零外部 C/C++ DSP 库的纯 Rust 多模型 ONNX 引擎（`ort v2 load-dynamic`）
+在不引入任何 C/C++ 静态音频库的前提下，`ort_engine.rs` 在纯 Rust 中实现了完整的多模态本地推理栈：
+- **纯 Rust 音频 DSP 前端**：手写 24kHz -> 16kHz 线性重采样、512 点 Cooley-Tukey Radix-2 实数 FFT、80 通道 Kaldi 风格 Mel 滤波器组、Pre-emphasis (`0.97`) + Hamming 窗、LFR `(window=7, shift=6)` 560 维帧拼接；运行时直接从 `sensevoice_int8.onnx` 的 Custom Metadata 读取 560 维 `neg_mean` 与 `inv_stddev` 完成精确 CMVN 归一化，经 `ort v2` 推理与 CTC 贪婪解码输出带标点中英文本（Release 实测 **26.96 ms / 1s 音频**）。
+- **Silero VAD 状态机**：完整维护 `[2, 1, 128]` 隐藏状态与标量采样率张量（Release 实测 **0.08 ms / 32ms 帧**），在 `yu-rust-voice` 线程实现 640ms 静音端点自动切分，缺失权重时自动平滑降级为 RMS 能量门控。
+- **显存友好策略**：默认全程走 `CPUExecutionProvider`（**0 显存常驻**），支持可选 CUDA/DirectML 并在 **空闲 60 秒后自动卸载释放会话**，与大型 3D/CAD/渲染软件及 GPU 语音大模型零显存冲突。
+
+### 3. JEPA 潜空间表征在桌面 GUI Agent 的工程化落地
+传统像素差分无法区分「光标闪动/消息滚动」与「按钮真正触发界面跃迁」。鱼control 引入 **JEPA（Joint Embedding Predictive Architecture）** 思路，将冻结视觉表征、局部空间变化度量与动作条件世界模型拆解为两阶段务实落地：
+
+1. **冻结 `DINOv2-small` 局部空间验证器（Phase 2 已实测）**：
+   - 将动作前后截屏编码为全局向量 $\mathbf{z}_t \in \mathbb{R}^{384}$ 与空间网格 $\mathbf{Z}_t \in \mathbb{R}^{16 \times 16 \times 384}$。
+   - 对带坐标的点击操作，计算全局语义距离与点击归一化坐标 $(x, y)$ 周围 $3 \times 3$ 邻域 Patch 局部语义距离的极大值：
+     $$d_{\text{eff}} = \max\!\left(1 - \langle \mathbf{z}_t, \mathbf{z}_{t+1} \rangle,\; \frac{1}{|\mathcal{N}(x,y)|}\sum_{(i,j)\in\mathcal{N}(x,y)} \left(1 - \langle \mathbf{Z}_t^{i,j}, \mathbf{Z}_{t+1}^{i,j} \rangle\right)\right)$$
+   - **真机 Release CPU 实测（0 显存）**：单帧编码 **`64.02 ms`**；仅变更右下角局部按钮区域时，非目标区局部距离 `0.077`，目标按钮区局部距离 **`0.682`**（**8.9x 空间区分度**），有效替代大量耗时 2–4 秒的慢速 LLM 反思调用。
+
+2. **动作条件残差世界模型 — Mini JEPA Predictor（Phase 3 已闭环）**：
+   - 后台自动采集 `(z_t, a_t, z_{t+1})` 转移轨迹（`fp16` 压缩 `.npz` + `events.jsonl`，容量上限自动滚动清理）。
+   - 将动作指令编码为 16 维归一化特征向量 $\mathbf{a}_t$（动词 one-hot + 归一化坐标/位移/文本长度/组合键标记），训练极轻量残差 MLP：
+     $$\hat{\mathbf{z}}_{t+1} = \mathrm{L2Norm}\!\left(\mathbf{z}_t + f_\theta([\mathbf{z}_t;\,\mathbf{a}_t])\right), \quad \mathcal{L} = 1 - \langle \hat{\mathbf{z}}_{t+1}, \mathbf{z}_{t+1} \rangle$$
+   - 导出 ONNX 仅 **~0.8 MB**，CPU 推理 **< 1ms**。在验证阶段计算惊奇度 $S_t = 1 - \langle \hat{\mathbf{z}}_{t+1}, \mathbf{z}_{t+1}^{\text{actual}} \rangle$，当 $S_t > 0.45$（实际界面与世界模型预期严重偏离，如意外弹窗或点偏跳页）时强制唤醒慢速 Reflector 纠偏。
+
+### 4. 四重不可绕过安全护栏
+- **三模式执行层硬隔离**：`指引 (Guide)` / `接管 (Drive)` / `盯屏 (Watch)` 不仅同步至后端，更在 Rust 物理输入网关层做二次硬拦截，非 `drive` 模式下绝对禁止任何模拟键鼠事件。
+- **上下文感知高危确认微卡片（Confirm Pill）**：实时读取 `GetForegroundWindow` 标题，对 `Alt+F4`、`Ctrl+W`、`Shift+Delete`、聊天/支付窗口（微信/QQ/钉钉/飞书/收银台）回车发送、资源管理器删除、破坏性终端文本自动通过 `tokio::sync::oneshot` 挂起并弹出 15 秒倒计时确认卡。
+- **硬件级双击 `Esc` 急停**：独立线程轮询 `GetAsyncKeyState(VK_ESCAPE)`，380ms 内双击立即中断全部活跃任务、拒绝所有挂起确认卡并停止 TTS。
+- **Windows DPAPI 凭据保护**：API Key 通过 `CryptProtectData` 绑定当前 Windows 账户加密落盘，绝不以明文出现。
+
+### 5. 多线程并发拓扑与高频技能零 VLM 回放
+
+| 线程 / 运行时 | 职责 | 延迟 / 预算 |
+| :--- | :--- | :--- |
+| `yu-island-hittest` | 60Hz 弹簧包围盒鼠标穿透切换 + 双击 `Esc` 急停 | 16ms 周期 |
+| `yu-island-hotkey` | 全局 `Alt+Space` 热键唤出指挥台 | 事件驱动 |
+| `yu-dxgi-stream` | DXGI/GDI 抓屏 + `64x36` 网格差分 + 单飞异步 UIA/WinRT OCR + HUD 遥测 | UIA <= 120ms |
+| `yu-rust-voice` | 离线 24k->16k 重采样 + Silero VAD + SenseVoice ONNX -> Rust 主脑 | 0 显存 CPU |
+| `yu-coreaudio-meter` | 系统扬声器实时峰值采样，防止 TTS 播报触发回声自激 | 持续门控 |
+| `tokio` async runtime | 多协议流式视觉 SSE + WebSocket + `oneshot` 高危确认闸门 + 本地 Macro 回放 | 5.58ms 宏命中 |
+
+---
+
+## 工程实证与测试覆盖
+
+- **Rust 原生客户端（`windows/yu-island/src/`，15 个核心模块）**：`cargo test` **18 passed, 0 failed**，**0 warnings**（真机验证 `DINOv2-small`、`Silero VAD`、`SenseVoice int8`、`IUIAutomation`、`WinRT OCR`、`DXGI`、`DPAPI`、高危闸门、动作解析、Macro 引擎、多协议 LLM 解析）。
+- **Python Brain 与世界模型工具链**：`pytest` **93+ passed**（覆盖五阶段可插拔管线、潜空间验证器、Macro 录制与降权回退、轨迹存储、迷你 JEPA 预测器端到端训练与 ONNX 推理、WebSocket 会话与安全守卫）。
+
+---
 
 ## 快速开始
 
-> **平台体验说明：** 目前 **macOS** 原生端支持最佳完整体验（SwiftUI + ScreenCaptureKit + Metal 原生图层）；**Windows、Linux 与 Android** 等其他系统版本目前**仅供尝鲜体验**，仍在持续迭代完善中，欢迎反馈与共建。
+### 1. 纯 Rust 独立使用（Windows，零 Python 依赖）
+1. 解压 Release 包 `yu-control-v0.3.0-windows-x64.zip`（`7.95 MB`，内含 `yu-island.exe` 与 `onnxruntime.dll`）。
+2. 运行 `yu-island.exe`，按 `Alt+Space` 或悬停顶部灵动岛打开设置，配置任意 OpenAI / DeepSeek / Anthropic 或本地 LM Studio（`http://127.0.0.1:1234/v1`）接口即可直接语音或文字操控桌面。
+3. 将本地 ONNX 模型放至 `%USERPROFILE%\.yu-control\models\` 自动激活全部离线感知能力：
+   - `dinov2_small.onnx`（潜空间状态验证器）
+   - `silero_vad.onnx`（本地语音端点检测）
+   - `sensevoice_int8.onnx` + `sensevoice_tokens.txt`（本地离线中英语音识别）
+   - `latent_predictor.onnx`（个人迷你 JEPA 预测器）
 
-<div align="center">
-<table>
-  <tr>
-    <td align="center" width="20%">
-      <img src="assets/platforms/macos.svg" width="38" height="38" alt="macOS" /><br />
-      <strong>macOS</strong><br />
-      <sub>★ 最佳体验（推荐）</sub><br />
-      <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-arm64.dmg">Apple 芯片 (.dmg)</a> · <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-x86_64.dmg">Intel (.dmg)</a>
-    </td>
-    <td align="center" width="20%">
-      <img src="assets/platforms/windows.svg" width="38" height="38" alt="Windows" /><br />
-      <strong>Windows</strong><br />
-      <sub>仅供体验（Preview）</sub><br />
-      <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Windows-x64-Setup.exe">Windows 10/11 (.exe)</a> · <a href="docs/windows.zh-CN.md">指南</a>
-    </td>
-    <td align="center" width="20%">
-      <img src="assets/platforms/linux.svg" width="38" height="38" alt="Linux" /><br />
-      <strong>Linux</strong><br />
-      <sub>仅供体验（Preview）</sub><br />
-      <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Linux-x86_64.run">Linux x86_64 (.run)</a> · <a href="docs/linux.zh-CN.md">指南</a>
-    </td>
-    <td align="center" width="20%">
-      <img src="assets/platforms/android.svg" width="38" height="38" alt="Phone" /><br />
-      <strong>Phone</strong><br />
-      <sub>仅供体验（Android / ADB）</sub><br />
-      <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Android.apk">Android (.apk)</a> · <a href="docs/phone.zh-CN.md">指南</a>
-    </td>
-    <td align="center" width="20%">
-      <img src="assets/platforms/plugin.svg" width="38" height="38" alt="Skill & Plugin" /><br />
-      <strong>Skill / Plugin</strong><br />
-      <sub>✓ MCP 与通用 Skill</sub><br />
-      <a href="plugin/skydive-computer-use">MCP 插件</a> · <a href="plugin/skydive-computer-use/skills/skydive-computer-use/SKILL.md">SKILL.md</a>
-    </td>
-  </tr>
-</table>
-</div>
+### 2. 源码构建、基准测试与世界模型训练
+```powershell
+# 编译 Rust 原生灵动岛（MSVC 工具链）
+cd windows/yu-island
+cargo test
+cargo build --release
 
-**方式一 · 直接下载桌面端安装包（macOS `.dmg` / Windows `.exe` / Linux `.run`）**
+# 运行本机 7 大子系统硬件基准测试
+.\target\release\yu-island.exe --bench --bench-out .\bench_report.md
 
-- **macOS 14+（Apple Silicon 与 Intel）**：下载 [**`MiniSkydive-macOS-arm64.dmg`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-arm64.dmg)（Apple 芯片）或 [**`MiniSkydive-macOS-x86_64.dmg`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-x86_64.dmg)（Intel 芯片），将 `MiniSkydive.app` 拖入 **应用程序（Applications）** 打开，在 **Settings → API &amp; Model** 中配置模型即可（语音识别默认内置本地 `SenseVoice-Small int8`）。
-- **Windows 10/11 (x64 · Rust 灵动岛原生端)**：直接运行 `windows\start_windows.bat` 启动原生 `yu-island.exe` 苹果灵动岛客户端（源码位于 `windows/yu-island`，基于 Rust + Tauri 2 + `windows-rs`）与受监管的本地 Python Brain；鼠标移入屏幕顶部中央胶囊或按 `Alt+Space` 即可展开指令舱与设置抽屉（详见 [docs/LOCAL_FORK.md](docs/LOCAL_FORK.md) 与 [Windows 指南](docs/windows.zh-CN.md)）。
-- **Linux (x86_64)**：下载 [**`MiniSkydive-Linux-x86_64.run`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Linux-x86_64.run)（或便携包 [`.tar.gz`](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Linux-x86_64.tar.gz)），执行 `chmod +x MiniSkydive-Linux-x86_64.run && ./MiniSkydive-Linux-x86_64.run` 即可一键安装（详见 [Linux 指南](docs/linux.zh-CN.md)）。
+# 一键导出 DINOv2-small ONNX 编码器
+python scripts/export_dinov2_onnx.py
 
-**方式二 · 从源码编译运行**
-
-**环境要求：** macOS 14+（支持 Apple Silicon 与 Intel）、Xcode Command Line Tools（`xcode-select --install`）、Python 3.11+（或 `uv`），以及任意**支持视觉输入**的 OpenAI 兼容大模型 API。
-
-```bash
-git clone https://github.com/MiG-NJU/MiniSkydive.git
-cd MiniSkydive
-
-# 1. 一键安装依赖并编译原生 macOS 应用
-./install.sh
-
-# 2. 配置 API Base URL、Model 与 Token（也可启动后直接在 App 界面填写）
-cp .env.example .env.local
-
-# 3. 启动 MiniSkydive
-./start_app.sh
+# 使用本地积累的 (z_t, a_t, z_{t+1}) 轨迹训练并导出 <1MB 迷你 JEPA 预测器
+python scripts/train_latent_predictor.py
 ```
 
-> 首次启动请在 **系统设置 → 隐私与安全性** 中授予 `MiniSkydive` 的 **麦克风**、**辅助功能** 和 **屏幕录制** 权限。（通过 `.dmg` 安装请先拖入 **应用程序**；如首次打开遇到 macOS 未公证安全提示，前往 **系统设置 → 隐私与安全性** 底部点击 **「仍要打开」**，或终端执行 `xattr -cr /Applications/MiniSkydive.app` 即可。）
+---
 
-<br />
+## 协议与致谢
 
-## 快捷键与常用命令
-
-| 快捷键 | 功能 | 命令 | 说明 |
-| :--- | :--- | :--- | :--- |
-| `Esc` | 清除屏幕标注并退出绘画模式，或中止当前任务 | `./start_app.sh` | 启动桌面助手与本地服务 |
-| `Esc × 2` | 暂停 7×24 监听 | `./start_app.sh doctor` | 检查接口连通性与系统权限 |
-| `⌃Space` | 静音 / 恢复麦克风 | `./start_app.sh stop` | 停止应用与本地服务 |
-| `⌥Space` | 显示 / 隐藏控制面板 | `.venv/bin/pytest -v` | 运行测试套件 |
-| `⌥D` | 开启 / 退出屏幕绘画模式 | `./app/scripts/bundle.sh` | 重新构建 macOS 应用 |
-
-点击悬浮栏上的画笔图标（或按 `⌥D`），即可开启 Metal 屏幕绘画、切换画笔与荧光笔、更改颜色、清除墨迹，或按需开启将回复同步到底部字幕条。显式 `caption` 指令始终通过底部字幕条呈现（macOS 26 使用液态玻璃效果，macOS 14–15 使用模糊背景），默认保留原有悬浮栏回复卡片交互。
-
-试试说「在屏幕上圈出这个按钮」来标注屏幕，或者说「在 Freeform 里画一个圆」来操作画板。说「清除画笔」即可清除屏幕标注。
-
-<br />
-
-## 交流群
-
-微信扫描群二维码即可加入 MiniSkydive 交流群（2026 年 12 月 25 日前有效）。如果无法进群，请添加「MiniSkydive群助手」为好友，小助手会拉你进群。
-
-<p>
-  <a href="assets/wechat-group.jpg"><img src="assets/wechat-group.jpg" width="320" alt="MiniSkydive 交流群微信二维码" /></a>
-  <a href="assets/wechat-assistant.png"><img src="assets/wechat-assistant.png" width="320" alt="MiniSkydive 群助手微信二维码" /></a>
-</p>
-
-<br />
-
-## 引用
-
-如果 **MiniSkydive** 或 **Skydive-Arena** 对你的研究与应用有所帮助，欢迎引用我们的[论文 (arXiv:2612.35593)](https://arxiv.org/pdf/2612.35593)：
-
-```bibtex
-@article{nie2026miniskydive,
-  title   = {MiniSkydive: Exploring Open-Source Full-Duplex Agents for Real-Time Computer Use and Interaction},
-  author  = {Nie, Chang and Liu, Xiaoyu and Ji, Yuhao and Dong, Shaoqi and Du, Yuxuan and Fu, Chaoyou},
-  journal = {arXiv preprint arXiv:2612.35593},
-  year    = {2026},
-  url     = {https://arxiv.org/pdf/2612.35593}
-}
-```
-
-## 致谢
-
-衷心感谢 **SkyDive** 在 macOS 桌面操控、原生悬浮交互设计与桌面智能体架构方面提供的优秀工作与启发。
-
-## 贡献者
-
-感谢每一位为 **MiniSkydive** 贡献代码、测试与建议的开发者！欢迎阅读 [贡献指南 (CONTRIBUTING.md)](CONTRIBUTING.md) 加入共建。
-
-<a href="https://github.com/MiG-NJU/MiniSkydive/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=MiG-NJU/MiniSkydive" alt="MiniSkydive Contributors" />
-</a>
-
-## Star 趋势
-
-<a href="https://www.star-history.com/#MiG-NJU/MiniSkydive&Date">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=MiG-NJU/MiniSkydive&type=Date&theme=dark" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=MiG-NJU/MiniSkydive&type=Date" />
-   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=MiG-NJU/MiniSkydive&type=Date" width="100%" />
- </picture>
-</a>
-
-## 开源协议
-
-本项目基于 [Apache-2.0 License](LICENSE) 开源。
+本项目基于 [MiG-NJU/MiniSkydive](https://github.com/MiG-NJU/MiniSkydive)（Apache-2.0）深度重构与独立演进，遵循 **Apache-2.0** 协议开源。

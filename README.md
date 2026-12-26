@@ -1,307 +1,186 @@
-# 鱼control（本地独立二开版 · Rust 灵动岛桌面端）
-
-> 本仓库是基于 `MiG-NJU/MiniSkydive`（Apache-2.0）深度重构的独立桌面智能体 **鱼control**。Windows 客户端已由原生 **Rust（Tauri 2 + windows-rs）苹果灵动岛架构**（`windows/yu-island`）全面接管：支持五态二阶阻尼弹簧形变、胶囊外 100% 鼠标点击穿透、`WDA_EXCLUDEFROMCAPTURE` 抓屏自隐身、DXGI 桌面复制推流、WASAPI 24kHz 实时麦克风与 CoreAudio 扬声器峰值回声门控、64 位 `SendInput` + UIPI 权限预检及 DPAPI 凭据加密；后端 Python AI Brain 已接入 DeepSeek Anthropic 兼容端点、SenseVoice + AISpeech 2B 双引擎语音（含懒加载、5 分钟空闲显存自动回收与桌面窗口标题动态热词）、`IUIAutomationCacheRequest` 极速控件树（`click_element` / `set_text`）及 512x512 鼠标 ROI 局部 1:1 放大。Windows 一键启动：`windows\start_windows.bat`。完整架构见 [docs/LOCAL_FORK.md](docs/LOCAL_FORK.md)。
-
 <div align="center">
-  <a href="https://miniskydive.github.io"><img src="assets/banner.png" width="100%" alt="MiniSkydive — An Open-Source Exploration of OpenAI's Skydive" /></a>
-  <p><strong>You Speak, I Act</strong> — An open-source Skydive style desktop agent</p>
-  <p><strong>macOS · Windows · Linux · Android Phone · MCP/Skill</strong></p>
-  <p><sub>💡 <strong>Platform Note:</strong> <strong>macOS</strong> currently delivers the best &amp; complete native experience; other OS builds (<strong>Windows · Linux · Android</strong>) are preview releases for early testing.</sub></p>
-  <p>
-    <a href="https://arxiv.org/pdf/2612.35593"><img src="https://img.shields.io/badge/arXiv-2612.35593-b31b1b?style=flat-square&logo=arxiv&logoColor=white" alt="arXiv Paper (2612.35593)" /></a>
-    <a href="https://miniskydive.github.io"><img src="https://img.shields.io/badge/Benchmark-Skydive--Arena%20(13%20Tasks)-ea580c?style=flat-square&logo=googlechrome&logoColor=white" alt="Skydive-Arena Benchmark" /></a>
-    <br />
-    <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-arm64.dmg"><img src="https://img.shields.io/badge/macOS-.dmg-0ea5e9?style=flat-square&logo=apple&logoColor=white" alt="macOS App (.dmg)" /></a>
-    <a href="docs/windows.md"><img src="https://img.shields.io/badge/Windows-.exe-0078d4?style=flat-square&logo=windows11&logoColor=white" alt="Windows App (.exe)" /></a>
-    <a href="docs/linux.md"><img src="https://img.shields.io/badge/Linux-.run-f59e0b?style=flat-square&logo=linux&logoColor=white" alt="Linux App (.run)" /></a>
-    <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Android.apk"><img src="https://img.shields.io/badge/Phone-Android%20(.apk)-65a30d?style=flat-square&logo=android&logoColor=white" alt="Android Phone" /></a>
-    <a href="plugin/skydive-computer-use"><img src="https://img.shields.io/badge/Skill-MCP%20%2F%20SKILL.md-7c3aed?style=flat-square" alt="MCP Plugin & Skill" /></a>
-    <br />
-    <a href="#open-api-configuration-url-model--token"><img src="https://img.shields.io/badge/API-HTTP%20VLM%20%C2%B7%20OpenAI%20Realtime%20%C2%B7%20Gemini%20Live-334155?style=flat-square" alt="HTTP VLM & Realtime API" /></a>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-475569?style=flat-square" alt="Apache-2.0 License" /></a>
-    <a href="#community"><img src="https://img.shields.io/badge/WeChat-Group-07c160?style=flat-square&logo=wechat&logoColor=white" alt="Join the MiniSkydive WeChat group" /></a>
-  </p>
 
-  <p>
-    <strong>English</strong> &nbsp;|&nbsp; <a href="README.zh-CN.md">简体中文</a>
-  </p>
+# yu-control (鱼control)
+
+### Windows-Native Rust Dynamic Island Desktop Agent with Local ONNX Perception & Mini-JEPA Latent World Model
+
+**You Speak, I Act — OS-level Win32/DWM engineering, pure-Rust offline multimodal ONNX inference, and a JEPA latent world model packed into a 36px Dynamic Island.**
+
+[![Rust](https://img.shields.io/badge/Rust-2021%20%7C%2015%20Native%20Modules-000000?style=flat-square&logo=rust)](windows/yu-island)
+[![Tauri 2](https://img.shields.io/badge/Tauri-2.x%20%2B%20Win32%2FDWM-24C8D8?style=flat-square&logo=tauri)](windows/yu-island/Cargo.toml)
+[![ONNX Runtime](https://img.shields.io/badge/ONNX%20Runtime-ort%20v2%20%7C%200%20VRAM%20Default-005CED?style=flat-square&logo=onnx)](windows/yu-island/src/ort_engine.rs)
+[![JEPA](https://img.shields.io/badge/World%20Model-DINOv2--small%20%2B%20Residual%20Predictor-7C3AED?style=flat-square)](src/skydive_agent/agent/latent_predictor.py)
+[![Tests](https://img.shields.io/badge/Tests-18%20Rust%20%2B%2093%20Python%20Passing-16A34A?style=flat-square)](tests)
+[![License](https://img.shields.io/badge/License-Apache%202.0-475569?style=flat-square)](LICENSE)
+
+<p>
+  <strong>English</strong> &nbsp;|&nbsp; <a href="README.zh-CN.md">简体中文</a> &nbsp;|&nbsp; <a href="docs/ROADMAP.md">Roadmap</a> &nbsp;|&nbsp; <a href="docs/LOCAL_FORK.md">Architecture Notes</a>
+</p>
+
 </div>
 
-<p align="center">
-  [<a href="https://miniskydive.github.io">🌐 Project Homepage</a>] &nbsp;|&nbsp; [<a href="https://arxiv.org/pdf/2612.35593">📄 Paper (arXiv)</a>] &nbsp;|&nbsp; [<a href="https://miniskydive.github.io">🏟️ Skydive-Arena Benchmark</a>]
-  <br />
-  [<a href="https://youtu.be/8TUHeB0NAtU">📽️ Demo Video (English)</a>] &nbsp;|&nbsp; [<a href="https://youtu.be/d3icdHYXgNI">📽️ 演示视频（中文）</a>]
-</p>
-<p align="center">
-  
-https://github.com/user-attachments/assets/1f8a1316-9ca6-4552-9b19-08eb231611d2
+---
 
-</p>
+## Why Rebuild? — Four Real Walls in Desktop GUI Agents
 
-<p align="center">
-  <b>🔊 Sound ON for the full experience!</b>
-</p>
+Most open-source GUI agents and Skydive clones remain "Python glue + Electron wrapper + send screenshots to cloud and guess coordinates." In real Windows production workflows, they immediately hit four walls:
 
-<br />
+1. **Intrusive UI & Latency Bloat**: Electron shells consume 600MB–1GB RAM with window chrome obscuring active work; cross-process serialization of screenshots, audio, and UI trees inflates end-to-end latency to 3–5 seconds.
+2. **Broken Grounding on Custom-Drawn UIs**: WeChat, Electron apps, web canvases, and CAD/3D suites expose sparse accessibility trees, causing pure-VLM coordinate guessing to miss targets.
+3. **Expensive Verification & VRAM Contention**: Raw pixel diffing breaks on blinking cursors, chat scrolling, or video animations; calling a slow Reflector LLM after every click doubles latency and cost; resident GPU vision/speech models starve mid-range GPUs (e.g., RTX 3060 12GB) needed by CAD or rendering tools.
+4. **No Non-Bypassable Safety Boundary**: A single hallucinated action—pressing `Enter` in a chat/payment window, deleting files in Explorer, or firing `Alt+F4` on an unsaved document—causes irreversible damage.
 
-<p align="center">
-  <img src="assets/framework.svg" alt="MiniSkydive Core Capabilities" width="100%" />
-</p>
+**yu-control (`v0.3.0`)** breaks through all four walls across Windows OS internals, pure-Rust DSP/ONNX inference, and JEPA latent representations—delivering a **standalone multi-step vision + voice desktop agent loop that runs without Python**.
 
-<br />
+---
 
-## Method
+## System Architecture
 
-<p align="center">
-  <img src="assets/method.svg" alt="MiniSkydive Method Overview" width="100%" />
-</p>
+```mermaid
+flowchart TB
+    subgraph OS["Windows 11 Native OS Layer (Win32 / DWM / DXGI / WASAPI / COM)"]
+        S_CAP["DXGI Desktop Duplication / GDI Fallback"]
+        S_AUD["WASAPI 24kHz Capture + CoreAudio Speaker Peak Echo Gate"]
+        S_UIA["IUIAutomation ControlViewWalker (120ms Hard Budget)"]
+        S_OCR["WinRT OcrEngine (Native Zero-VRAM)"]
+        S_INP["Win32 SendInput + UIPI Pre-Check + DPAPI Credential Vault"]
+    end
 
-- **Real-Time Streaming (Act Before You Finish)**: Listens to your voice and watches screen changes continuously — starting actions before you finish speaking, reacting automatically when the screen updates, and stopping immediately whenever you interrupt.
-- **Fast Action &amp; Deep Planning**: Fast mode executes GUI actions and voice replies immediately without thinking delay; planning mode checks whether the task actually succeeded, recalls past screens, and runs shell tools while new frames keep recording in the background.
-- **Computer Memory**: *The boundary of memory is the boundary of your computer* — breaking app silos so anything accessible on your Mac (browsers, local files, docs, chats, terminals, and IDEs) can be remembered and recalled by time range.
+    subgraph RUST["yu-island.exe — Pure-Rust Single-Process Core (15 Modules · 5.35 MB · No Python Required)"]
+        UI["Borderless Frosted Dynamic Island + 60Hz Click-Through + Capture Stealth + Telemetry HUD"]
+        ORT["Rust ort v2 (load-dynamic): Silero VAD + Pure-Rust FFT/Fbank SenseVoice + DINOv2-small"]
+        LLM["Multi-Protocol Streaming Multimodal SSE Client (OpenAI / DeepSeek / Anthropic)"]
+        ACT["Action Parser + Zero-VLM Local Macro Millisecond Replay Engine"]
+        SAFE["4-Layer Safety Guardrails: Tri-Mode Hard Gate + Window Risk Evaluator + Confirm Pill (15s) + Double-Esc"]
+        BRAIN["rust_brain: Standalone Multi-Step Loop (Capture -> UIA/OCR -> SSE -> Safe Exec -> DINOv2 Verify -> Macro)"]
+    end
 
-<br />
+    subgraph PY["Optional Python Sidecar (Long-Horizon Memory / GPU ASR / Offline World-Model Training)"]
+        PIPE["5-Stage Pluggable Pipeline: Perception -> Plan -> Ground -> Execute -> Verify"]
+        TRAJ["TrajectoryStore: Frozen DINOv2 (z_t, a_t, z_{t+1}) Trajectory Persistence"]
+        JEPA["Mini-JEPA World Model: 384+16 -> 256 -> 384 Residual MLP (<1MB ONNX, <1ms CPU Surprise Check)"]
+    end
 
-## Skydive-Arena Benchmark
-
-<p align="center">
-  <a href="https://miniskydive.github.io"><img src="assets/skydive-arena-overview.png" alt="Skydive-Arena Overview" width="100%" /></a>
-</p>
-
-Existing desktop suites freeze the environment while an agent thinks, whereas streaming dialogue benchmarks exclude GUI control. To bridge this evaluation gap, we introduce [**Skydive-Arena**](https://miniskydive.github.io) — a controlled real-time desktop benchmark of **13 interactive tasks** across **5 capability categories** (**A: Dynamic Vision**, **B: Audio-Visual Coordination**, **C: Real-Time Collaboration**, **D: Long-Horizon Memory**, and **E: Comprehensive Challenges**). Every task runs under a deterministic **non-blocking world clock** with pre-synthesized bilingual speech/audio streams, a black-box screen/audio + mouse/keyboard interface, manually calibrated multi-level difficulty ladders, and objective **1,000-point programmatic scoring**.
-
-- **Upstream Benchmark Assets**: To keep this repository lightweight (<10 MB working tree), the 31 MB offline benchmark bundle has been pruned from this fork; refer to the upstream [MiniSkydive homepage](https://miniskydive.github.io) for interactive benchmark assets.
-
-<br />
-
-## Quantitative Results
-
-We evaluate **MiniSkydive** across three core capabilities required for live human–AI desktop collaboration: complex desktop task execution (**OSWorld-Verified**), real-time interactive control ([**Skydive-Arena**](https://miniskydive.github.io)), and proactive streaming interaction (**OmniInteract**). To isolate system design from model capacity, MiniSkydive, Baseline CUA (turn-based multi-turn pre-action reasoning), Freefall, and Open-Skydive all share the same **DeepSeek-V4.1-Flash** backbone.
-
-### 1. Complex Desktop Task Execution (`OSWorld-Verified`)
-
-*All 360 Ubuntu desktop tasks evaluated at 1920×1080 resolution within a strict 30-step budget (pure screenshot-only GUI control with lightweight DeepSeek-V4.1-Flash), reporting mean task score (Avg), strict binary success rate (SR), and average steps.*
-
-| Method | Category | Avg (%) ↑ | SR (%) ↑ | Avg Steps ↓ |
-| :--- | :--- | :---: | :---: | :---: |
-| Baseline CUA | System-2-Based CUA | 47.2 | 46.7 | 20.6 |
-| GUI-Owl-1.5-32B | System-2-Based CUA | 39.2 | 38.6 | 28.2 |
-| OpenCUA-72B | System-2-Based CUA | 30.1 | 29.4 | **16.8** |
-| Freefall | Real-Time CUA | 19.4 | 19.2 | 26.4 |
-| Open-Skydive | Real-Time CUA | 14.4 | 14.2 | 27.3 |
-| Qwen3-Omni-30B | Full-Duplex / Omni-Modal | 5.0 | 5.0 | 28.7 |
-| MiniCPM-o 4.5 | Full-Duplex / Omni-Modal | 0.3 | 0.3 | 29.8 |
-| **MiniSkydive (Ours)** | **Training-Free Full-Duplex** | **47.5** | **47.2** | **16.8** |
-
-### 2. Real-Time Interactive Control ([`Skydive-Arena`](https://miniskydive.github.io))
-
-*Scores out of 1,000 per task; bold indicates best open-source performance.*
-
-| Method | Avg ↑ | A: Vision | B: AV | C: Collab | D: Memory | E: Comp. |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| *Skydive (Closed-Source Proprietary)* | *814.7* | *742.0* | *787.3* | *955.0* | *991.0* | *713.2* |
-| Baseline CUA | 342.8 | 316.5 | 47.7 | 594.0 | 589.5 | 328.2 |
-| GUI-Owl-1.5-32B | 61.9 | 97.5 | 61.3 | 28.5 | 85.0 | 49.8 |
-| OpenCUA-72B | 33.2 | 65.5 | 42.3 | 34.0 | 16.0 | 18.2 |
-| Freefall | 200.4 | 202.0 | 3.3 | 538.5 | 208.5 | 174.2 |
-| Open-Skydive | 226.8 | 214.0 | 95.3 | 524.0 | 173.5 | 209.8 |
-| Qwen3-Omni-30B | 45.8 | 57.5 | 43.3 | 111.0 | 29.5 | 17.5 |
-| MiniCPM-o 4.5 | 12.3 | 19.5 | 0.0 | 35.5 | 0.0 | 12.5 |
-| **MiniSkydive (Ours)** | **453.0** | **335.5** | **158.3** | **784.5** | **740.0** | **423.5** |
-
-### 3. Proactive Streaming Interaction (`OmniInteract`)
-
-*`†` denotes published reference scores from OmniInteract.*
-
-| Method | Global ↑ | 1Q1A | Proactive | Nested | Multi-Turn | Realtime | NCCS | Latency (ms) ↓ |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| Baseline CUA | 0.4158 | 0.5187 | 0.3450 | 0.5191 | 0.5186 | **0.5733** | 0.0790 | 1,786 |
-| Freefall | 0.4023 | 0.5025 | 0.3238 | 0.5254 | 0.4953 | 0.5450 | 0.0802 | 977 |
-| Open-Skydive | 0.4911 | 0.6129 | 0.7894 | 0.5736 | 0.6252 | 0.5706 | 0.1107 | 1,001 |
-| Qwen3.5-Omni Flash Realtime† | 0.3230 | 0.4010 | 0.1080 | 0.3790 | – | 0.5240 | 0.0120 | – |
-| Gemini 2.5 Flash Live† | 0.3440 | 0.4280 | 0.1210 | 0.3980 | – | 0.5530 | 0.0010 | – |
-| AURA† | 0.3630 | 0.4670 | 0.5490 | 0.5960 | – | 0.3760 | 0.2700 | – |
-| Qwen3-Omni-30B | 0.3649 | 0.4845 | 0.6331 | 0.4678 | 0.4890 | 0.4397 | 0.0739 | 1,875 |
-| MiniCPM-o 4.5 | 0.3445 | 0.4209 | 0.6662 | 0.5753 | 0.3695 | 0.2700 | 0.2869 | 897 |
-| **MiniSkydive (Ours)** | **0.4940** | **0.6755** | **0.8284** | **0.8072** | **0.6307** | 0.5620 | **0.5309** | **865** |
-
-<br />
-
-## Open API Configuration (URL, Model &amp; Token)
-
-Bring **any OpenAI-compatible HTTP Vision LLM**, **OpenAI Realtime WebSocket API**, or **Google Gemini Live WebSocket API**, plus toggleable **Virtual AI Cursor** (`↖ AI` pointer glide indicator). Configure your **Protocol Mode**, **URL**, **Model**, and **API Token** in whichever way fits your workflow:
-
-| Method | How to Configure |
-| :--- | :--- |
-| **Desktop App UI (`macOS` / `Windows` / `Linux`)** | Click **`⚙`** on the Floating Bar (or **Settings → API &amp; Model** on macOS) → select **HTTP VLM**, **OpenAI Realtime**, or **Gemini Live**, toggle **Virtual AI Cursor**, enter **URL**, **Model**, and **API Token** → **Save &amp; Apply** (hot-switches live without restart) |
-| **Local `.env.local`** | `cp .env.example .env.local` and set `SKYDIVE_API_BASE_URL`, `SKYDIVE_MODEL`, `SKYDIVE_API_TOKEN` *(git-ignored)* |
-| **Project [`config.toml`](config.toml)** | Edit `dialect` (`deepseek` / `openai_realtime` / `gemini_live`), `base_url`, `model`, and `virtual_cursor` under `[llm]` and `[agent]` |
-| **Runtime HTTP API** | Live-switch without restarting via `GET` / `POST http://127.0.0.1:8790/v1/config` |
-
-```bash
-# Example 1: HTTP Vision LLM (/v1/chat/completions) + Virtual AI Cursor
-curl -X POST http://127.0.0.1:8790/v1/config \
-  -H "Content-Type: application/json" \
-  -d '{
-    "dialect": "deepseek",
-    "url": "https://api.example.com/v1",
-    "model": "your-vision-model",
-    "token": "sk-your-vision-llm-api-key",
-    "virtual_cursor": true,
-    "asr": { "mode": "local" }
-  }'
-
-# Example 2: Full-duplex OpenAI Realtime API (or dialect="gemini_live" for Gemini Live)
-curl -X POST http://127.0.0.1:8790/v1/config \
-  -H "Content-Type: application/json" \
-  -d '{
-    "dialect": "openai_realtime",
-    "url": "wss://api.openai.com/v1/realtime",
-    "model": "gpt-4o-realtime-preview",
-    "token": "sk-your-openai-api-key",
-    "virtual_cursor": true
-  }'
+    S_CAP --> BRAIN
+    S_UIA --> BRAIN
+    S_OCR --> BRAIN
+    S_AUD --> ORT --> BRAIN
+    BRAIN <--> LLM
+    BRAIN --> ACT --> SAFE --> S_INP
+    BRAIN <--> UI
+    RUST <==>|Optional WebSocket Binary Stream + JSON Control Plane| PY
+    PIPE --> TRAJ --> JEPA
 ```
 
-> **Model &amp; Protocol Support:**
-> - **HTTP Vision Reasoning LLM (`dialect: "deepseek"`)**: Supports any OpenAI-compatible `/v1/chat/completions` vision model (`image_url`).
-> - **Realtime Full-Duplex Streaming (`openai_realtime` / `gemini_live`)**: Native bidirectional WebSocket streaming for **OpenAI Realtime API** (`/v1/realtime`) and **Google Gemini Live API** (`BidiGenerateContent`, e.g. `gemini-2.0-flash-live-001`, with automatic `contextWindowCompression` and `sessionResumption`), compatible out of the box with Windows System Proxy (Clash / v2rayN).
-> - **Speech Recognition (ASR)**: Ships with **built-in on-device streaming ASR (`SenseVoice-Small int8`)** enabled by default (~20 ms partial latency, zero ASR API key required), or switch to **Remote API** anytime (and bypassed automatically when using native Realtime voice streaming).
+---
 
-<br />
+## Real Hardware Benchmarks (`yu-island.exe --bench`)
+
+Measured directly from the **Release build (`yu-island.exe`, 5.35 MB, 0 compiler warnings)** on a Windows 11 x64 workstation (RTX 3060 12GB, all local ONNX inference pinned to CPU with **0 MB GPU VRAM**):
+
+| Subsystem | Release Measured Latency / Metric | Details |
+| :--- | :--- | :--- |
+| **DXGI Screen Capture & Encode** | `20.35 ms` | 1280x720 scaled, JPEG 64.4 KB |
+| **Rust `IUIAutomation` Tree** | `25.47 ms` | Foreground interactive control extraction (120ms budget) |
+| **Windows WinRT OCR SoM** | `150.65 ms` | 14 text coordinate anchors extracted, 0 VRAM |
+| **Rust `ort` DINOv2-small ONNX** | `64.02 ms / frame` | Background `far=0.077` vs target button `hit=0.682` (**8.9x spatial contrast**), 0 VRAM |
+| **Rust `ort` Silero VAD ONNX** | `0.08 ms / 32ms chunk` | Stateful `[2, 1, 128]` endpointing, 0 VRAM |
+| **Rust `ort` SenseVoice int8 ONNX** | `26.96 ms / 1s audio` | Pure-Rust 80-dim Fbank + LFR + CMVN + CTC, 0 VRAM |
+| **Local Macro Zero-VLM Match** | `5.584 ms` | Zero API tokens, millisecond local macro replay hit |
+
+Reproduce on your own hardware:
+
+```powershell
+.\yu-island.exe --bench --bench-out .\bench_report.md
+```
+
+---
+
+## Engineering Deep Dive
+
+### 1. Win32 / DWM Compositor-Level Borderless Transparency, 60Hz Click-Through & Telemetry HUD
+- **Eliminating Windows 11 Transparent Frame Artifacts**: Setting `DWMNCRP_DISABLED` on a Tauri 2 `decorations(false)` window forces a fallback to classic GDI non-client chrome, exposing a grey titlebar and border. `win32_island.rs` strips all classic window frame styles via `GWL_STYLE` + `WS_POPUP`, combines `DWMWCP_DONOTROUND`, `DWMWA_BORDER_COLOR = 0xFFFFFFFE`, `DWMWA_CAPTION_COLOR = 0xFFFFFFFE`, and full-glass `DwmExtendFrameIntoClientArea(-1, -1, -1, -1)` to eliminate even the 1px top hairline at `y=0`.
+- **Damped Spring Physics & 60Hz Dynamic Click-Through**: A second-order damped Hooke spring (`stiffness = 380`, `damping = 27`, preserving mid-flight velocity) synchronizes live capsule bounds to the dedicated `yu-island-hittest` Rust thread, toggling `WS_EX_TRANSPARENT` at 60Hz. Both the Dynamic Island and full-screen ink overlay enable `WDA_EXCLUDEFROMCAPTURE`, making them completely invisible to AI screenshots and screen recordings.
+- **Live Telemetry HUD**: The expanded Command Deck renders a toggleable real-time telemetry strip (`DXGI · UIA N · OCR N · PERC Xms · VRAM 0MB`) exposing live perception throughput and zero-VRAM status.
+- **Single-Instance Guard**: Registers `Local\YuControlDynamicIslandSingleInstance` Named Mutex on startup, waking the existing capsule instead of spawning duplicate overlays.
+
+### 2. Zero-C-DSP Pure-Rust Multimodal ONNX Engine (`ort v2 load-dynamic`)
+Without linking any external C/C++ audio DSP libraries, `ort_engine.rs` implements the full local acoustic and visual inference stack in pure Rust:
+- **Pure-Rust Audio DSP Front-End**: Hand-written 24kHz -> 16kHz linear resampling, 512-point Cooley-Tukey Radix-2 real FFT, 80-channel Kaldi Mel filterbank, pre-emphasis (`0.97`) + Hamming windowing, and LFR `(window=7, shift=6)` 560-dim frame stacking. At runtime, it reads 560-dim `neg_mean` and `inv_stddev` directly from `sensevoice_int8.onnx` custom metadata for exact CMVN normalization, followed by `ort v2` inference and greedy CTC decoding (**26.96 ms / 1s audio** in Release).
+- **Stateful Silero VAD**: Maintains `[2, 1, 128]` hidden state and scalar sample-rate tensor (**0.08 ms / 32ms chunk** in Release) on the `yu-rust-voice` thread for 640ms silence endpointing, with automatic RMS energy fallback when weights are absent.
+- **VRAM-Friendly Policy**: Defaults to `CPUExecutionProvider` (**0 MB resident VRAM**), with optional CUDA/DirectML execution and **60-second idle session unloading** to avoid contention with CAD, 3D rendering, or local GPU models.
+
+### 3. Engineering JEPA Latent Representations for Desktop GUI Agents
+Raw pixel differencing cannot distinguish blinking cursors or scrolling feeds from real UI state transitions. yu-control adapts **JEPA (Joint Embedding Predictive Architecture)** principles into a pragmatic two-stage design:
+
+1. **Frozen `DINOv2-small` Local Spatial Verifier (Phase 2 Verified)**:
+   - Encodes pre- and post-action frames into a global CLS vector $\mathbf{z}_t \in \mathbb{R}^{384}$ and a spatial patch grid $\mathbf{Z}_t \in \mathbb{R}^{16 \times 16 \times 384}$.
+   - For coordinate-based clicks, computes the maximum of global semantic distance and local $3 \times 3$ patch neighborhood distance around the normalized click coordinate $(x, y)$:
+     $$d_{\text{eff}} = \max\!\left(1 - \langle \mathbf{z}_t, \mathbf{z}_{t+1} \rangle,\; \frac{1}{|\mathcal{N}(x,y)|}\sum_{(i,j)\in\mathcal{N}(x,y)} \left(1 - \langle \mathbf{Z}_t^{i,j}, \mathbf{Z}_{t+1}^{i,j} \rangle\right)\right)$$
+   - **Real Release CPU Measurement (0 VRAM)**: **`64.02 ms / frame`**; on a localized button state flip, non-target patch distance is `0.077` while the target button neighborhood reaches **`0.682`** (**8.9x spatial contrast**), replacing expensive 2–4 second Reflector LLM calls.
+
+2. **Action-Conditioned Residual World Model — Mini-JEPA Predictor (Phase 3 Closed Loop)**:
+   - Continuously logs `(z_t, a_t, z_{t+1})` transitions (`fp16` compressed `.npz` + `events.jsonl` with automatic rolling retention).
+   - Encodes each action into a 16-dim normalized vector $\mathbf{a}_t$ (verb one-hot + normalized coordinates/delta/text length/modifier flags) and trains a compact residual MLP:
+     $$\hat{\mathbf{z}}_{t+1} = \mathrm{L2Norm}\!\left(\mathbf{z}_t + f_\theta([\mathbf{z}_t;\,\mathbf{a}_t])\right), \quad \mathcal{L} = 1 - \langle \hat{\mathbf{z}}_{t+1}, \mathbf{z}_{t+1} \rangle$$
+   - Exports to **~0.8 MB ONNX** with **< 1ms CPU inference**. During verification, surprise $S_t = 1 - \langle \hat{\mathbf{z}}_{t+1}, \mathbf{z}_{t+1}^{\text{actual}} \rangle$ triggers a slow Reflector recovery whenever $S_t > 0.45$ (unexpected modal popup or misclicked navigation).
+
+### 4. Four Non-Bypassable Safety Guardrails
+- **Tri-Mode Execution Hard Gate**: `Guide` / `Drive` / `Watch` modes are enforced directly at the Rust input gateway—non-`drive` modes hard-block all synthetic mouse and keyboard events.
+- **Context-Aware Confirm Pill**: Inspects live `GetForegroundWindow` titles and suspends `Alt+F4`, `Ctrl+W`, `Shift+Delete`, `Enter` inside chat/payment windows (WeChat/QQ/DingTalk/Feishu/checkout), Explorer deletions, and destructive shell strings via `tokio::sync::oneshot` behind a 15-second countdown confirmation card.
+- **Hardware-Level Double-`Esc` Emergency Stop**: Dedicated polling on `GetAsyncKeyState(VK_ESCAPE)` aborts all active tasks, rejects pending confirmations, and halts TTS when double-tapped within 380ms.
+- **Windows DPAPI Credential Vault**: API keys are encrypted per-user with `CryptProtectData` and never stored in plaintext.
+
+### 5. Concurrent Thread Topology & Zero-VLM Macro Replay
+
+| Thread / Runtime | Responsibility | Latency / Budget |
+| :--- | :--- | :--- |
+| `yu-island-hittest` | 60Hz spring hitbox click-through toggling + double-`Esc` emergency stop | 16ms tick |
+| `yu-island-hotkey` | Global `Alt+Space` command deck toggle | Event-driven |
+| `yu-dxgi-stream` | DXGI/GDI capture + `64x36` grid diff + single-flight async UIA/WinRT OCR + HUD telemetry | UIA <= 120ms |
+| `yu-rust-voice` | Offline 24k->16k resample + Silero VAD + SenseVoice ONNX -> Rust Brain | 0 VRAM CPU |
+| `yu-coreaudio-meter` | System speaker peak metering to prevent TTS echo self-triggering | Continuous gate |
+| `tokio` async runtime | Multi-protocol streaming Vision SSE + WebSocket + `oneshot` confirm gate + Local Macro replay | 5.58ms macro hit |
+
+---
+
+## Engineering Verification & Test Coverage
+
+- **Rust Native Client (`windows/yu-island/src/`, 15 modules)**: `cargo test` **18 passed, 0 failed**, **0 warnings** (covering real `DINOv2-small`, `Silero VAD`, `SenseVoice int8`, `IUIAutomation`, `WinRT OCR`, `DXGI`, `DPAPI`, risk gate, action parser, macro engine, and multi-protocol LLM client).
+- **Python Brain & World-Model Toolchain**: `pytest` **93+ passed** (covering 5-stage pipeline, latent verifier, macro recording & failure demotion, trajectory store, mini-JEPA predictor end-to-end training & ONNX inference, WebSocket session, and safety guards).
+
+---
 
 ## Quick Start
 
-> **Platform Experience Note:** **macOS** currently provides the best and most complete native experience (SwiftUI + ScreenCaptureKit + Metal overlay). **Windows, Linux, and Android** versions are currently preview builds intended for hands-on trial — feedback and community contributions are welcome!
+### 1. Standalone Pure-Rust Usage (Windows, Zero Python Dependency)
+1. Extract `yu-control-v0.3.0-windows-x64.zip` (`7.95 MB`, containing `yu-island.exe` and `onnxruntime.dll`).
+2. Launch `yu-island.exe`, press `Alt+Space` or hover the top Dynamic Island to open Settings, and configure any OpenAI / DeepSeek / Anthropic or local LM Studio (`http://127.0.0.1:1234/v1`) endpoint.
+3. Place local ONNX weights in `%USERPROFILE%\.yu-control\models\` to activate full offline perception:
+   - `dinov2_small.onnx` (latent state verifier)
+   - `silero_vad.onnx` (local voice endpointing)
+   - `sensevoice_int8.onnx` + `sensevoice_tokens.txt` (offline bilingual ASR)
+   - `latent_predictor.onnx` (personal mini-JEPA predictor)
 
-<div align="center">
-<table>
-  <tr>
-    <td align="center" width="20%">
-      <img src="assets/platforms/macos.svg" width="38" height="38" alt="macOS" /><br />
-      <strong>macOS</strong><br />
-      <sub>★ Best Experience</sub><br />
-      <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-arm64.dmg">Apple Silicon (.dmg)</a> · <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-x86_64.dmg">Intel (.dmg)</a>
-    </td>
-    <td align="center" width="20%">
-      <img src="assets/platforms/windows.svg" width="38" height="38" alt="Windows" /><br />
-      <strong>Windows</strong><br />
-      <sub>Preview (For Trial)</sub><br />
-      <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Windows-x64-Setup.exe">Windows 10/11 (.exe)</a> · <a href="docs/windows.md">Guide</a>
-    </td>
-    <td align="center" width="20%">
-      <img src="assets/platforms/linux.svg" width="38" height="38" alt="Linux" /><br />
-      <strong>Linux</strong><br />
-      <sub>Preview (For Trial)</sub><br />
-      <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Linux-x86_64.run">Linux x86_64 (.run)</a> · <a href="docs/linux.md">Guide</a>
-    </td>
-    <td align="center" width="20%">
-      <img src="assets/platforms/android.svg" width="38" height="38" alt="Phone" /><br />
-      <strong>Phone</strong><br />
-      <sub>Preview (Android &amp; ADB)</sub><br />
-      <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Android.apk">Android (.apk)</a> · <a href="docs/phone.md">Guide</a>
-    </td>
-    <td align="center" width="20%">
-      <img src="assets/platforms/plugin.svg" width="38" height="38" alt="Skill & Plugin" /><br />
-      <strong>Skill / Plugin</strong><br />
-      <sub>✓ MCP &amp; Universal Skill</sub><br />
-      <a href="plugin/skydive-computer-use">MCP Server</a> · <a href="plugin/skydive-computer-use/skills/skydive-computer-use/SKILL.md">SKILL.md</a>
-    </td>
-  </tr>
-</table>
-</div>
+### 2. Build from Source, Benchmark & Train World Model
+```powershell
+# Build native Rust Dynamic Island (MSVC toolchain)
+cd windows/yu-island
+cargo test
+cargo build --release
 
-**Option 1 · Native App Installers (macOS `.dmg`, Windows `.exe`, Linux `.run`)**
+# Run built-in 7-subsystem hardware benchmark
+.\target\release\yu-island.exe --bench --bench-out .\bench_report.md
 
-- **macOS 14+ (Apple Silicon &amp; Intel)**: Download [**`MiniSkydive-macOS-arm64.dmg`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-arm64.dmg) (Apple Silicon) or [**`MiniSkydive-macOS-x86_64.dmg`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-x86_64.dmg) (Intel), drag `MiniSkydive.app` into **Applications**, launch it, and configure your model in **Settings → API &amp; Model** (local `SenseVoice-Small int8` ASR runs out of the box).
-- **Windows 10/11 (x64 · Rust Dynamic Island)**: Run `windows\start_windows.bat` to launch the native `yu-island.exe` Apple-style Dynamic Island client (`windows/yu-island`, built with Rust + Tauri 2 + `windows-rs`) and supervised local Python Brain. Hover the top-center capsule or press `Alt+Space` to open the Command Deck and Settings Drawer (see [docs/LOCAL_FORK.md](docs/LOCAL_FORK.md) and [Windows Guide](docs/windows.md)).
-- **Linux (x86_64)**: Download [**`MiniSkydive-Linux-x86_64.run`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Linux-x86_64.run) (or portable [`.tar.gz`](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Linux-x86_64.tar.gz)) and run `chmod +x MiniSkydive-Linux-x86_64.run && ./MiniSkydive-Linux-x86_64.run` (see [Linux Guide](docs/linux.md)).
+# Export DINOv2-small ONNX encoder
+python scripts/export_dinov2_onnx.py
 
-**Option 2 · Build &amp; Run from Source**
-
-**Requirements:** macOS 14+ (Apple Silicon or Intel), Xcode Command Line Tools (`xcode-select --install`), Python 3.11+ (or `uv`), and any OpenAI-compatible **vision-capable** LLM API.
-
-```bash
-git clone https://github.com/MiG-NJU/MiniSkydive.git
-cd MiniSkydive
-
-# 1. Install dependencies & build the native macOS app
-./install.sh
-
-# 2. Configure your API Base URL, Model & Token (or enter them directly in the App UI)
-cp .env.example .env.local
-
-# 3. Launch MiniSkydive
-./start_app.sh
+# Train and export <1MB mini-JEPA predictor from local (z_t, a_t, z_{t+1}) trajectories
+python scripts/train_latent_predictor.py
 ```
 
-> On first launch, grant `MiniSkydive` **Microphone**, **Accessibility**, and **Screen Recording** permissions in *System Settings → Privacy &amp; Security*. (For ad-hoc signed `.dmg` builds, drag `MiniSkydive.app` to **Applications** first; if macOS Gatekeeper blocks first launch, click **Open Anyway** in *System Settings → Privacy &amp; Security* or run `xattr -cr /Applications/MiniSkydive.app`.)
+---
 
-<br />
+## License & Acknowledgments
 
-## Shortcuts &amp; Commands
-
-| Shortcut | Action | Command | Purpose |
-| :--- | :--- | :--- | :--- |
-| `Esc` | Clear screen ink and exit Draw mode, or stop the current task | `./start_app.sh` | Launch agent &amp; menu bar app |
-| `Esc × 2` | Pause 7×24 listening | `./start_app.sh doctor` | Check endpoints &amp; permissions |
-| `⌃Space` | Mute / unmute mic | `./start_app.sh stop` | Stop app &amp; local runtime |
-| `⌥Space` | Toggle control panel | `.venv/bin/pytest -v` | Run test suite |
-| `⌥D` | Toggle drawing on screen | `./app/scripts/bundle.sh` | Rebuild the macOS app |
-
-Click the paintbrush on the floating bar (or press `⌥D`) to draw on screen with a Metal pen or marker, change colors, clear ink, or optionally route replies to the bottom caption bar. Explicit `caption` overlays always display in the bottom bar (Liquid Glass on macOS 26, blurred backdrop on macOS 14–15), while standard voice/reply cards keep the default floating bar UX.
-
-Try “Circle this button on screen” for a temporary overlay, or “Draw a circle in Freeform” to draw inside the app. Say “clear ink” to remove the overlay.
-
-<br />
-
-## Community
-
-Scan the group QR code with WeChat to join the MiniSkydive Discussion Group (valid until December 28, 2026). If that doesn't work, add **MiniSkydive群助手** (group assistant) as a friend, and it will invite you in.
-
-<p>
-  <img width="70%" alt="wechat-group" src="https://github.com/user-attachments/assets/fcfc8e35-2848-4c47-9e8d-5eeb59338df2" />
-
-</p>
-
-<br />
-
-## Citation
-
-If you find **MiniSkydive** or **Skydive-Arena** helpful in your research or applications, please consider citing our [Paper (arXiv:2612.35593)](https://arxiv.org/pdf/2612.35593):
-
-```bibtex
-@article{nie2026miniskydive,
-  title   = {MiniSkydive: Exploring Open-Source Full-Duplex Agents for Real-Time Computer Use and Interaction},
-  author  = {Nie, Chang and Liu, Xiaoyu and Ji, Yuhao and Dong, Shaoqi and Du, Yuxuan and Fu, Chaoyou},
-  journal = {arXiv preprint arXiv:2612.35593},
-  year    = {2026},
-  url     = {https://arxiv.org/pdf/2612.35593}
-}
-```
-
-## Acknowledgments
-
-We gratefully acknowledge **SkyDive** for its pioneering work and inspiration in macOS computer-use interaction, native overlay design, and desktop agent architecture.
-
-## Contributors
-
-Thanks to everyone who has contributed to **MiniSkydive**! See [CONTRIBUTING.md](CONTRIBUTING.md) to get involved.
-
-<a href="https://github.com/MiG-NJU/MiniSkydive/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=MiG-NJU/MiniSkydive" alt="MiniSkydive Contributors" />
-</a>
-
-## Star History
-
-<a href="https://www.star-history.com/#MiG-NJU/MiniSkydive&Date">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=MiG-NJU/MiniSkydive&type=Date&theme=dark" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=MiG-NJU/MiniSkydive&type=Date" />
-   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=MiG-NJU/MiniSkydive&type=Date" width="100%" />
- </picture>
-</a>
-
-## License
-
-This project is released under the [Apache-2.0 License](LICENSE).
+Evolved from [MiG-NJU/MiniSkydive](https://github.com/MiG-NJU/MiniSkydive) (Apache-2.0) as an independent Rust-first Windows architecture. Released under the **Apache-2.0 License**.
