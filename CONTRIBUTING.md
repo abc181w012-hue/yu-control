@@ -24,14 +24,12 @@ Requirements: Python `>= 3.11`, plus optional platform toolchains (Xcode / Swift
 # macOS native Swift app (on macOS)
 cd app && swift build && swift test
 
-# Windows Go launcher tests
+# Windows Go launcher & Rust Dynamic Island tests
 cd windows/launcher && go test -v ./...
+cd windows/yu-island && cargo test && cargo check --release
 
 # Android Kotlin unit tests
 cd android && gradle :app:compileDebugKotlin :app:testDebugUnitTest --no-daemon
-
-# SkyDive-Arena 13-game offline smoke test
-python skydive-arena/build.py && python skydive-arena/check.py skydive-arena/index.html SkyDive-Arena.html
 ```
 
 ---
@@ -41,4 +39,4 @@ python skydive-arena/build.py && python skydive-arena/check.py skydive-arena/ind
 - **Before large changes / 大改动先沟通**: Open or comment on an existing Issue before implementing large architectural changes to avoid duplicate work.
 - **PR Title / PR 标题**: Concise conventional format, e.g. `fix(windows): ...`, `feat(macos): ...`, `docs(readme): ...`.
 - **Issue Linking / 关联 Issue**: Reference related issues on their own line in the PR description (`Fixes #123` or `Refs #123`).
-- **CI Checks / 自动检查**: Every PR targeting `main` automatically runs our 5-platform GitHub Actions CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) covering Linux (Xvfb), Windows, macOS, Android, and SkyDive-Arena.
+- **CI Checks / 自动检查**: Every PR targeting `main` automatically runs path-filtered GitHub Actions CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) covering Linux (Xvfb), Windows (Python + Go + Rust Dynamic Island), macOS, and Android.

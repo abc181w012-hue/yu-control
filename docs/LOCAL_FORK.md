@@ -119,6 +119,46 @@ AISpeech 模型：
 - 桌面快捷方式重启实测：`/v1/config` 返回 `asr.mode=dual`，Brain 日志显示 SenseVoice `903 ms` + AISpeech `5040 ms` 预加载成功，UI/Brain 进程正常
 - 启动发射器 `windows\start_windows.bat` 实测拉起 Brain + UI，日志在 `%LOCALAPPDATA%\MiniSkydive\logs\`
 
+## 2026 架构大升级：Rust 苹果灵动岛桌面端与 Python Brain 深度重构
+
+### 1. Rust 原生灵动岛桌面端（`windows/yu-island`）
+
+替代旧版 Tkinter 悬浮条，采用 **Rust（`1.100.1-x86_64-pc-windows-msvc`）+ Tauri 2.13 + `windows 0.61`** 构建单文件原生客户端 `yu-island.exe`（LTO 优化后约 `4.79 MB`），由 `windows\start_windows.bat` 默认拉起：
+
+- **五态二阶胡克阻尼弹簧灵动岛**（`ui/island.js` + `ui/island.css`）：
+  - `Compact (196x36)`：呼吸态纯黑胶囊 + 状态呼吸点 + 微型声波指示
+  - `Hearing (356x42)`：实时麦克风 RMS 驱动声波律动条 + SenseVoice 流式 partial 字幕滚动
+  - `Working / Thinking (388x44)`：快动作 / 慢反思脉冲光环 + 当前执行步骤摘要 + 一键中止按钮
+  - `Command Deck (520x108..166)`：鼠标移入胶囊或按 `Alt+Space` 弹簧展开，支持直接键入文本指令、开闭麦克风、中止任务、提权重启与打开抽屉
+  - `History & Settings Drawer (540x404..458)`：内嵌任务历史流与完整配置面板（API URL / Model / DPAPI Token / 双引擎 ASR 与语言 / AISpeech 显存即时释放 / 抓屏源 / 本地 TTS）
+- **动态胶囊命中包围盒 100% 鼠标穿透与抓屏自隐身**（`src/win32_island.rs`）：
+  - 主窗口采用固定画布透明分层窗口（`WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED`），后台 60Hz 线程用 `GetCursorPos` 对照前端实时上报的弹簧胶囊矩形动态切换 `WS_EX_TRANSPARENT`：胶囊外像素 100% 物理点击穿透到底层软件，永不抢夺焦点或遮挡其他窗口标题栏。
+  - 主窗口与全屏标注层均调用 `SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)`（`0x11`），对 DXGI/GDI 抓屏天然隐身，既不遮挡 VLM 视觉视野，也杜绝灵动岛自身动画触发虚假屏幕帧差。
+- **全屏鼠标穿透标注层**（`ui/overlay.html`）：独立全屏顶置穿透窗口，负责渲染平滑虚拟 AI 光标、`overlay` 高亮框与底部流式字幕胶囊。
+- **Rust 原生外设与安全底座**：
+  - `src/brain_supervisor.rs`：自动探测/拉起 `.venv` Python Brain，管理生命周期，退出时对自启动实例发送 `POST /v1/shutdown` 优雅回收。
+  - `src/dxgi_capture.rs`：`IDXGIOutputDuplication` GPU 桌面帧捕获 + GDI `CreateDIBSection` 无缝保底，内置 `64x36` 亮度网格帧差过滤与 `>BdI` 13 字节大端二进制媒体头（`kind = 1`）直推 `/v1/session`。
+  - `src/audio_io.rs`：`cpal` WASAPI 默认麦克风采集 + `24kHz` 单声道 `PCM16` 线性重采样（`kind = 2`），配合 COM `IAudioMeterInformation` 系统扬声器硬件峰值回声门控与无窗口 SAPI TTS 播报期间自静音。
+  - `src/win_input.rs`：64 位 Win32 `SendInput` 物理虚拟桌面归一化坐标点击、拖拽、滚轮、Unicode 键入与热键执行，附带前台目标进程 Token Integrity Level UIPI 预检告警。
+  - `src/dpapi_store.rs`：直接调用 `CryptProtectData` / `CryptUnprotectData` 读写 `%LOCALAPPDATA%\MiniSkydive\settings.json` 中的 `dpapi:<base64>` 加密凭据，与旧版配置 100% 双向兼容。
+
+### 2. Python AI Brain 三大核心升级与模块解耦
+
+- **极速 UIA 缓存控件树与原生模式动作**（`src/skydive_agent/actions/windows_uia.py`、`parser.py`、`windows_executor.py`）：
+  - 独立 STA 常驻工作线程 + `IUIAutomationCacheRequest`（树深度 10，批量预取 `ControlType` / `Name` / `AutomationId` / `BoundingRectangle` / 可交互标志），首次冷预热超时 2000ms、热态超时 150ms（实测热态采集仅 `~19.9ms`），支持多屏与活动窗口 `bounds` 坐标偏移换算及越界裁剪。
+  - 新增 `click_element #id` 与 `set_text #id "text"` 原生动作语法：优先走 UIA `InvokePattern` / `ValuePattern` 零光标漂移直达控件，不支持时自动回退至控件中心物理 `SendInput` 点击与粘贴输入，并在会话日志中自动脱敏 `set_text` 文本。
+- **512x512 鼠标局部 1:1 高清 ROI 裁剪**（`src/skydive_agent/agent/frame_ops.py`、`runtime.py`）：在保留全屏缩放帧与 `ScreenFrame.bounds` 元数据的同时，围绕当前指针位置额外裁剪 `512x512` 原始像素级特写帧喂给 VLM，显著提升密集小图标与高分屏细小按钮点击准确率。
+- **AISpeech 2B 显存治理与桌面窗口标题热词注入**（`config.toml`、`src/skydive_agent/audio/asr.py`、`api/server.py`）：
+  - 默认 `aispeech_prewarm = false`（按需懒加载，启动零额外显存占用）+ `aispeech_idle_unload_s = 300.0`（空闲 5 分钟自动卸载模型并执行 `torch.cuda.empty_cache()` 归还 ~4.1GB 显存），同时 `/v1/config` 支持手动触发即时卸载。
+  - 每次英文最终句转写前动态采样当前桌面可见窗口标题并拼入 `aispeech_prompt`，提升专有软件名与项目名识别率。
+- **核心巨石文件解耦**：从 `agent/runtime.py` 与 `api/skydive_session.py` 拆出 `agent/frame_ops.py`、`agent/audio_pipeline.py` 与 `api/session_wire.py`，保持向后兼容重导出，Python 全量测试扩充至 **`188 passed`**（0 warnings），Rust 单元测试 **`5 passed`**（0 warnings）。
+
+### 3. 仓库瘦身与 CI/Release 自动化
+
+- 移除上游重型静态评测包 `skydive-arena/`（~31 MB）、`MiniSkydive_Technical_Report.pdf`（~4.9 MB）与 `assets/demo.gif`（~8.0 MB），工作树体积削减超 85%。
+- `.github/workflows/ci.yml` 引入变更路径检测并集成 `windows/yu-island` 的 `cargo test` 与 `cargo check --release`。
+- 新增 `.github/workflows/release.yml`：推送 `v*` 标签时自动构建 `yu-island.exe` Windows x64 便携发行包并附带 SHA-256 校验发布至 GitHub Releases。
+
 ## 许可证
 
 保留上游 Apache-2.0 `LICENSE` 与版权归属；此前双引擎版本已推送到 `https://github.com/abc181w012-hue/yu-control`（最新提交 `ec08ca9`）。本轮安全/稳定性/语音优化目前在本地，尚未推送。`.env.local`、模型权重与虚拟环境均在 `.gitignore` 中，不会进入仓库。

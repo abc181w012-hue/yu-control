@@ -1,0 +1,86 @@
+name: Release Windows Dynamic Island
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Optional tag for manual artifact build (leave empty to skip GitHub Release upload)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-island:
+    name: Build yu-island Windows x64 Release
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up Rust stable MSVC toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "windows/yu-island -> target"
+
+      - name: Run Rust unit tests & build release binary
+        working-directory: windows/yu-island
+        shell: pwsh
+        run: |
+          cargo test
+          cargo build --release
+          if (!(Test-Path "target\release\yu-island.exe")) {
+            throw "yu-island.exe release binary missing"
+          }
+
+      - name: Stage portable Windows release bundle
+        shell: pwsh
+        run: |
+          $version = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } elseif ("${{ inputs.tag_name }}" -ne "") { "${{ inputs.tag_name }}" } else { "dev-$($env:GITHUB_SHA.Substring(0, 7))" }
+          $stage = Join-Path $env:RUNNER_TEMP "yu-control-$version-windows-x64"
+          if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+          New-Item -ItemType Directory -Path "$stage\windows" -Force | Out-Null
+
+          Copy-Item "windows\yu-island\target\release\yu-island.exe" "$stage\windows\yu-island.exe" -Force
+          Copy-Item "windows\start_windows.bat" "$stage\windows\start_windows.bat" -Force
+          Copy-Item "windows\start_island.bat" "$stage\windows\start_island.bat" -Force
+          Copy-Item "windows\install_windows.bat" "$stage\windows\install_windows.bat" -Force
+          Copy-Item "windows\setup_aispeech.py" "$stage\windows\setup_aispeech.py" -Force
+          Copy-Item "src" "$stage\src" -Recurse -Force
+          Copy-Item "config.toml" "$stage\config.toml" -Force
+          Copy-Item "pyproject.toml" "$stage\pyproject.toml" -Force
+          Copy-Item "LICENSE" "$stage\LICENSE" -Force
+          Copy-Item "README.md" "$stage\README.md" -Force
+          Copy-Item "docs" "$stage\docs" -Recurse -Force
+
+          $zipOut = Join-Path $env:GITHUB_WORKSPACE "yu-control-$version-windows-x64.zip"
+          Compress-Archive -Path "$stage\*" -DestinationPath $zipOut -Force
+          $hash = (Get-FileHash -Path $zipOut -Algorithm SHA256).Hash.ToLower()
+          "$hash  $(Split-Path $zipOut -Leaf)" | Set-Content -Path "$zipOut.sha256" -Encoding ascii
+          "ARCHIVE_ZIP=$zipOut" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "ARCHIVE_SHA=$zipOut.sha256" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Upload workflow build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: yu-control-windows-x64
+          path: |
+            ${{ env.ARCHIVE_ZIP }}
+            ${{ env.ARCHIVE_SHA }}
+
+      - name: Publish GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            ${{ env.ARCHIVE_ZIP }}
+            ${{ env.ARCHIVE_SHA }}
+            windows/yu-island/target/release/yu-island.exe

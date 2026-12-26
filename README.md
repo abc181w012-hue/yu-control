@@ -1,6 +1,6 @@
-# 鱼control（本地独立二开版）
+# 鱼control（本地独立二开版 · Rust 灵动岛桌面端）
 
-> 本目录是基于 `MiG-NJU/MiniSkydive` 完整源码（提交 `1d828838ad9a9900a343149898f28bd771608701`，Apache-2.0）的本地独立成品，工具名 **鱼control**，已接入 DeepSeek Anthropic 兼容端点，语音识别为双引擎（SenseVoice 中文流式 + AISpeech ASR-1206 英文 GPU 复核），并修复 Windows 启动/闪屏稳定性。Windows 启动方式：`windows\start_windows.bat`（`--dry-run` 可先 dry-run）。详情见 [docs/LOCAL_FORK.md](docs/LOCAL_FORK.md)。
+> 本仓库是基于 `MiG-NJU/MiniSkydive`（Apache-2.0）深度重构的独立桌面智能体 **鱼control**。Windows 客户端已由原生 **Rust（Tauri 2 + windows-rs）苹果灵动岛架构**（`windows/yu-island`）全面接管：支持五态二阶阻尼弹簧形变、胶囊外 100% 鼠标点击穿透、`WDA_EXCLUDEFROMCAPTURE` 抓屏自隐身、DXGI 桌面复制推流、WASAPI 24kHz 实时麦克风与 CoreAudio 扬声器峰值回声门控、64 位 `SendInput` + UIPI 权限预检及 DPAPI 凭据加密；后端 Python AI Brain 已接入 DeepSeek Anthropic 兼容端点、SenseVoice + AISpeech 2B 双引擎语音（含懒加载、5 分钟空闲显存自动回收与桌面窗口标题动态热词）、`IUIAutomationCacheRequest` 极速控件树（`click_element` / `set_text`）及 512x512 鼠标 ROI 局部 1:1 放大。Windows 一键启动：`windows\start_windows.bat`。完整架构见 [docs/LOCAL_FORK.md](docs/LOCAL_FORK.md)。
 
 <div align="center">
   <a href="https://miniskydive.github.io"><img src="assets/banner.png" width="100%" alt="MiniSkydive — An Open-Source Exploration of OpenAI's Skydive" /></a>
@@ -9,7 +9,7 @@
   <p><sub>💡 <strong>Platform Note:</strong> <strong>macOS</strong> currently delivers the best &amp; complete native experience; other OS builds (<strong>Windows · Linux · Android</strong>) are preview releases for early testing.</sub></p>
   <p>
     <a href="https://arxiv.org/pdf/2612.35593"><img src="https://img.shields.io/badge/arXiv-2612.35593-b31b1b?style=flat-square&logo=arxiv&logoColor=white" alt="arXiv Paper (2612.35593)" /></a>
-    <a href="skydive-arena"><img src="https://img.shields.io/badge/Benchmark-Skydive--Arena%20(13%20Tasks)-ea580c?style=flat-square&logo=googlechrome&logoColor=white" alt="Skydive-Arena Benchmark" /></a>
+    <a href="https://miniskydive.github.io"><img src="https://img.shields.io/badge/Benchmark-Skydive--Arena%20(13%20Tasks)-ea580c?style=flat-square&logo=googlechrome&logoColor=white" alt="Skydive-Arena Benchmark" /></a>
     <br />
     <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-arm64.dmg"><img src="https://img.shields.io/badge/macOS-.dmg-0ea5e9?style=flat-square&logo=apple&logoColor=white" alt="macOS App (.dmg)" /></a>
     <a href="docs/windows.md"><img src="https://img.shields.io/badge/Windows-.exe-0078d4?style=flat-square&logo=windows11&logoColor=white" alt="Windows App (.exe)" /></a>
@@ -28,7 +28,7 @@
 </div>
 
 <p align="center">
-  [<a href="https://miniskydive.github.io">🌐 Project Homepage</a>] &nbsp;|&nbsp; [<a href="https://arxiv.org/pdf/2612.35593">📄 Paper (arXiv)</a>] &nbsp;|&nbsp; [<a href="skydive-arena">🏟️ Skydive-Arena Benchmark</a>]
+  [<a href="https://miniskydive.github.io">🌐 Project Homepage</a>] &nbsp;|&nbsp; [<a href="https://arxiv.org/pdf/2612.35593">📄 Paper (arXiv)</a>] &nbsp;|&nbsp; [<a href="https://miniskydive.github.io">🏟️ Skydive-Arena Benchmark</a>]
   <br />
   [<a href="https://youtu.be/8TUHeB0NAtU">📽️ Demo Video (English)</a>] &nbsp;|&nbsp; [<a href="https://youtu.be/d3icdHYXgNI">📽️ 演示视频（中文）</a>]
 </p>
@@ -65,18 +65,18 @@ https://github.com/user-attachments/assets/1f8a1316-9ca6-4552-9b19-08eb231611d2
 ## Skydive-Arena Benchmark
 
 <p align="center">
-  <a href="skydive-arena"><img src="assets/skydive-arena-overview.png" alt="Skydive-Arena Overview" width="100%" /></a>
+  <a href="https://miniskydive.github.io"><img src="assets/skydive-arena-overview.png" alt="Skydive-Arena Overview" width="100%" /></a>
 </p>
 
-Existing desktop suites freeze the environment while an agent thinks, whereas streaming dialogue benchmarks exclude GUI control. To bridge this evaluation gap, we introduce [**Skydive-Arena**](skydive-arena) — a controlled real-time desktop benchmark of **13 interactive tasks** across **5 capability categories** (**A: Dynamic Vision**, **B: Audio-Visual Coordination**, **C: Real-Time Collaboration**, **D: Long-Horizon Memory**, and **E: Comprehensive Challenges**). Every task runs under a deterministic **non-blocking world clock** with pre-synthesized bilingual speech/audio streams, a black-box screen/audio + mouse/keyboard interface, manually calibrated multi-level difficulty ladders, and objective **1,000-point programmatic scoring**.
+Existing desktop suites freeze the environment while an agent thinks, whereas streaming dialogue benchmarks exclude GUI control. To bridge this evaluation gap, we introduce [**Skydive-Arena**](https://miniskydive.github.io) — a controlled real-time desktop benchmark of **13 interactive tasks** across **5 capability categories** (**A: Dynamic Vision**, **B: Audio-Visual Coordination**, **C: Real-Time Collaboration**, **D: Long-Horizon Memory**, and **E: Comprehensive Challenges**). Every task runs under a deterministic **non-blocking world clock** with pre-synthesized bilingual speech/audio streams, a black-box screen/audio + mouse/keyboard interface, manually calibrated multi-level difficulty ladders, and objective **1,000-point programmatic scoring**.
 
-- **Play or Evaluate Locally**: All 13 interactive environments (including WebGL 2 + MuJoCo 3D physics and Univer Sheets) run **100% offline** in any desktop browser (`open skydive-arena/index.html?lang=en`), with built-in standardized agent prompts and programmatic JSON score export in [**`skydive-arena/`**](skydive-arena).
+- **Upstream Benchmark Assets**: To keep this repository lightweight (<10 MB working tree), the 31 MB offline benchmark bundle has been pruned from this fork; refer to the upstream [MiniSkydive homepage](https://miniskydive.github.io) for interactive benchmark assets.
 
 <br />
 
 ## Quantitative Results
 
-We evaluate **MiniSkydive** across three core capabilities required for live human–AI desktop collaboration: complex desktop task execution (**OSWorld-Verified**), real-time interactive control ([**Skydive-Arena**](skydive-arena)), and proactive streaming interaction (**OmniInteract**). To isolate system design from model capacity, MiniSkydive, Baseline CUA (turn-based multi-turn pre-action reasoning), Freefall, and Open-Skydive all share the same **DeepSeek-V4.1-Flash** backbone.
+We evaluate **MiniSkydive** across three core capabilities required for live human–AI desktop collaboration: complex desktop task execution (**OSWorld-Verified**), real-time interactive control ([**Skydive-Arena**](https://miniskydive.github.io)), and proactive streaming interaction (**OmniInteract**). To isolate system design from model capacity, MiniSkydive, Baseline CUA (turn-based multi-turn pre-action reasoning), Freefall, and Open-Skydive all share the same **DeepSeek-V4.1-Flash** backbone.
 
 ### 1. Complex Desktop Task Execution (`OSWorld-Verified`)
 
@@ -93,9 +93,9 @@ We evaluate **MiniSkydive** across three core capabilities required for live hum
 | MiniCPM-o 4.5 | Full-Duplex / Omni-Modal | 0.3 | 0.3 | 29.8 |
 | **MiniSkydive (Ours)** | **Training-Free Full-Duplex** | **47.5** | **47.2** | **16.8** |
 
-### 2. Real-Time Interactive Control ([`Skydive-Arena`](skydive-arena))
+### 2. Real-Time Interactive Control ([`Skydive-Arena`](https://miniskydive.github.io))
 
-*Scores out of 1,000 per task; bold indicates best open-source performance (see [`skydive-arena/README.md`](skydive-arena/README.md) for all 13 per-task scores).*
+*Scores out of 1,000 per task; bold indicates best open-source performance.*
 
 | Method | Avg ↑ | A: Vision | B: AV | C: Collab | D: Memory | E: Comp. |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -214,7 +214,7 @@ curl -X POST http://127.0.0.1:8790/v1/config \
 **Option 1 · Native App Installers (macOS `.dmg`, Windows `.exe`, Linux `.run`)**
 
 - **macOS 14+ (Apple Silicon &amp; Intel)**: Download [**`MiniSkydive-macOS-arm64.dmg`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-arm64.dmg) (Apple Silicon) or [**`MiniSkydive-macOS-x86_64.dmg`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-x86_64.dmg) (Intel), drag `MiniSkydive.app` into **Applications**, launch it, and configure your model in **Settings → API &amp; Model** (local `SenseVoice-Small int8` ASR runs out of the box).
-- **Windows 10/11 (x64)**: Download [**`MiniSkydive-Windows-x64-Setup.exe`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Windows-x64-Setup.exe) (or portable [`.zip`](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Windows-x64.zip)), double-click to install &amp; launch, then click **`⚙`** on the Floating Bar to pick **HTTP VLM / OpenAI Realtime / Gemini Live**, enter your API Key, and toggle **Virtual AI Cursor** (see [Windows Guide](docs/windows.md)).
+- **Windows 10/11 (x64 · Rust Dynamic Island)**: Run `windows\start_windows.bat` to launch the native `yu-island.exe` Apple-style Dynamic Island client (`windows/yu-island`, built with Rust + Tauri 2 + `windows-rs`) and supervised local Python Brain. Hover the top-center capsule or press `Alt+Space` to open the Command Deck and Settings Drawer (see [docs/LOCAL_FORK.md](docs/LOCAL_FORK.md) and [Windows Guide](docs/windows.md)).
 - **Linux (x86_64)**: Download [**`MiniSkydive-Linux-x86_64.run`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Linux-x86_64.run) (or portable [`.tar.gz`](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Linux-x86_64.tar.gz)) and run `chmod +x MiniSkydive-Linux-x86_64.run && ./MiniSkydive-Linux-x86_64.run` (see [Linux Guide](docs/linux.md)).
 
 **Option 2 · Build &amp; Run from Source**

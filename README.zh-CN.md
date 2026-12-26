@@ -1,3 +1,7 @@
+# 鱼control（本地独立二开版 · Rust 灵动岛桌面端）
+
+> 本仓库是基于 `MiG-NJU/MiniSkydive`（Apache-2.0）深度重构的独立桌面智能体 **鱼control**。Windows 客户端已由原生 **Rust（Tauri 2 + windows-rs）苹果灵动岛架构**（`windows/yu-island`）接管，具备五态二阶阻尼弹簧动画、胶囊外 100% 鼠标点击穿透、`WDA_EXCLUDEFROMCAPTURE` 抓屏隐身、DXGI 抓屏流、WASAPI 24kHz 实时音频与 CoreAudio 回声门控、Win32 `SendInput` + UIPI 权限预检及 DPAPI 加密配置库；Python AI Brain 支持 DeepSeek Anthropic 端点、SenseVoice + AISpeech 2B 双引擎（懒加载 + 5 分钟空闲显存回收 + 桌面窗口标题热词）、UIA 缓存控件树及 512x512 鼠标 ROI 局部放大。启动入口：`windows\start_windows.bat`，架构详见 [docs/LOCAL_FORK.md](docs/LOCAL_FORK.md)。
+
 <div align="center">
   <a href="https://miniskydive.github.io"><img src="assets/banner.png" width="100%" alt="MiniSkydive — 对 OpenAI Skydive 的开源探索" /></a>
   <p><strong>You Speak, I Act</strong> — 开源的 Skydive 风格桌面 Agent</p>
@@ -5,7 +9,7 @@
   <p><sub>💡 <strong>平台体验说明：</strong>目前仅 <strong>macOS</strong> 原生端支持最佳完整体验，其他系统版本（<strong>Windows · Linux · Android</strong>）目前仅供预览体验。</sub></p>
   <p>
     <a href="https://arxiv.org/pdf/2612.35593"><img src="https://img.shields.io/badge/arXiv-2612.35593-b31b1b?style=flat-square&logo=arxiv&logoColor=white" alt="arXiv 论文 (2612.35593)" /></a>
-    <a href="skydive-arena/README.zh-CN.md"><img src="https://img.shields.io/badge/Benchmark-Skydive--Arena%20(13%20Tasks)-ea580c?style=flat-square&logo=googlechrome&logoColor=white" alt="Skydive-Arena 评测基准" /></a>
+    <a href="https://miniskydive.github.io"><img src="https://img.shields.io/badge/Benchmark-Skydive--Arena%20(13%20Tasks)-ea580c?style=flat-square&logo=googlechrome&logoColor=white" alt="Skydive-Arena 评测基准" /></a>
     <br />
     <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-arm64.dmg"><img src="https://img.shields.io/badge/macOS-.dmg-0ea5e9?style=flat-square&logo=apple&logoColor=white" alt="macOS App (.dmg)" /></a>
     <a href="docs/windows.zh-CN.md"><img src="https://img.shields.io/badge/Windows-.exe-0078d4?style=flat-square&logo=windows11&logoColor=white" alt="Windows App (.exe)" /></a>
@@ -24,7 +28,7 @@
 </div>
 
 <p align="center">
-  [<a href="https://miniskydive.github.io">🌐 项目主页</a>] &nbsp;|&nbsp; [<a href="https://arxiv.org/pdf/2612.35593">📄 论文 (arXiv)</a>] &nbsp;|&nbsp; [<a href="skydive-arena/README.zh-CN.md">🏟️ Skydive-Arena 评测基准</a>]
+  [<a href="https://miniskydive.github.io">🌐 项目主页</a>] &nbsp;|&nbsp; [<a href="https://arxiv.org/pdf/2612.35593">📄 论文 (arXiv)</a>] &nbsp;|&nbsp; [<a href="https://miniskydive.github.io">🏟️ Skydive-Arena 评测基准</a>]
   <br />
   [<a href="https://youtu.be/d3icdHYXgNI">📽️ 演示视频（中文）</a>] &nbsp;|&nbsp; [<a href="https://youtu.be/8TUHeB0NAtU">📽️ Demo Video (English)</a>]
 </p>
@@ -61,18 +65,18 @@ https://github.com/user-attachments/assets/1f8a1316-9ca6-4552-9b19-08eb231611d2
 ## Skydive-Arena 实时交互基准
 
 <p align="center">
-  <a href="skydive-arena/README.zh-CN.md"><img src="assets/skydive-arena-overview.png" alt="Skydive-Arena 概览图" width="100%" /></a>
+  <a href="https://miniskydive.github.io"><img src="assets/skydive-arena-overview.png" alt="Skydive-Arena 概览图" width="100%" /></a>
 </p>
 
-传统离线桌面基准在模型思考时冻结环境状态，而流式语音基准则不包含鼠标键盘 GUI 操控。为填补这一评测空白，我们构建了 [**Skydive-Arena**](skydive-arena/README.zh-CN.md) —— 涵盖 **5 大诊断能力维度**（**A: 动态视觉**、**B: 音视频协同**、**C: 实时协作**、**D: 长程记忆**、**E: 综合挑战**）、共 **13 项实时交互任务** 的受控桌面评测基准。每项任务均由**非阻塞世界时钟（Non-Blocking World Clock）**驱动连续视觉物理运动与预合成中英双语音频流，采用统一黑盒「屏幕+音频输入 / 鼠标+键盘输出」接口、人工校准多级难度阶梯与**千分制客观程序化判分**。
+传统离线桌面基准在模型思考时冻结环境状态，而流式语音基准则不包含鼠标键盘 GUI 操控。为填补这一评测空白，我们构建了 [**Skydive-Arena**](https://miniskydive.github.io) —— 涵盖 **5 大诊断能力维度**（**A: 动态视觉**、**B: 音视频协同**、**C: 实时协作**、**D: 长程记忆**、**E: 综合挑战**）、共 **13 项实时交互任务** 的受控桌面评测基准。每项任务均由**非阻塞世界时钟（Non-Blocking World Clock）**驱动连续视觉物理运动与预合成中英双语音频流，采用统一黑盒「屏幕+音频输入 / 鼠标+键盘输出」接口、人工校准多级难度阶梯与**千分制客观程序化判分**。
 
-- **本地体验与标准化评测**：全部 13 款交互环境（含 WebGL 2 + MuJoCo 三维物理引擎与 Univer 电子表格）支持浏览器 **100% 离线直接打开运行**（`open skydive-arena/index.html`），内置标准化模型提示词生成与千分制 JSON 结算导出（详见 [**`skydive-arena/`**](skydive-arena/README.zh-CN.md)）。
+- **仓库轻量化说明**：为保持本二开仓库体积精简，原 31 MB 离线评测静态包已从工作树移除，完整交互基准请访问上游 [MiniSkydive 项目主页](https://miniskydive.github.io)。
 
 <br />
 
 ## 实验定量对比
 
-我们围绕实时人机桌面协作所需的三大核心能力对 **MiniSkydive** 进行了系统评测：复杂桌面任务执行（**OSWorld-Verified**）、实时交互控制（[**Skydive-Arena**](skydive-arena/README.zh-CN.md)）与主动流式交互（**OmniInteract**）。为公平隔离系统架构与基座模型能力，MiniSkydive、Baseline CUA（标准多轮动作前慢思考基线）、Freefall 与 Open-Skydive 统一共享 **DeepSeek-V4.1-Flash** 基座。
+我们围绕实时人机桌面协作所需的三大核心能力对 **MiniSkydive** 进行了系统评测：复杂桌面任务执行（**OSWorld-Verified**）、实时交互控制（[**Skydive-Arena**](https://miniskydive.github.io)）与主动流式交互（**OmniInteract**）。为公平隔离系统架构与基座模型能力，MiniSkydive、Baseline CUA（标准多轮动作前慢思考基线）、Freefall 与 Open-Skydive 统一共享 **DeepSeek-V4.1-Flash** 基座。
 
 ### 1. 复杂桌面任务执行（`OSWorld-Verified`）
 
@@ -89,9 +93,9 @@ https://github.com/user-attachments/assets/1f8a1316-9ca6-4552-9b19-08eb231611d2
 | MiniCPM-o 4.5 | 全双工 / 全模态模型 | 0.3 | 0.3 | 29.8 |
 | **MiniSkydive (Ours)** | **免训练全双工桌面智能体** | **47.5** | **47.2** | **16.8** |
 
-### 2. 实时交互控制（[`Skydive-Arena`](skydive-arena/README.zh-CN.md)）
+### 2. 实时交互控制（[`Skydive-Arena`](https://miniskydive.github.io)）
 
-*每项任务千分制程序化判分；加粗表示开源方法最优成绩（全部 13 项逐题得分详见 [`skydive-arena/README.zh-CN.md`](skydive-arena/README.zh-CN.md)）。*
+*每项任务千分制程序化判分；加粗表示开源方法最优成绩。*
 
 | 方法 | 平均分 ↑ | A: 动态视觉 | B: 音视频协同 | C: 实时协作 | D: 长程记忆 | E: 综合挑战 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -210,7 +214,7 @@ curl -X POST http://127.0.0.1:8790/v1/config \
 **方式一 · 直接下载桌面端安装包（macOS `.dmg` / Windows `.exe` / Linux `.run`）**
 
 - **macOS 14+（Apple Silicon 与 Intel）**：下载 [**`MiniSkydive-macOS-arm64.dmg`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-arm64.dmg)（Apple 芯片）或 [**`MiniSkydive-macOS-x86_64.dmg`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-x86_64.dmg)（Intel 芯片），将 `MiniSkydive.app` 拖入 **应用程序（Applications）** 打开，在 **Settings → API &amp; Model** 中配置模型即可（语音识别默认内置本地 `SenseVoice-Small int8`）。
-- **Windows 10/11 (x64)**：下载 [**`MiniSkydive-Windows-x64-Setup.exe`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Windows-x64-Setup.exe)（或免安装绿色包 [`.zip`](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Windows-x64.zip)）双击安装启动，点击底部悬浮栏 **`⚙`** 即可一键切换 **HTTP VLM / OpenAI Realtime / Gemini Live**、填入 API Key 并开关**虚拟 AI 鼠标**（详见 [Windows 指南](docs/windows.zh-CN.md)）。
+- **Windows 10/11 (x64 · Rust 灵动岛原生端)**：直接运行 `windows\start_windows.bat` 启动原生 `yu-island.exe` 苹果灵动岛客户端（源码位于 `windows/yu-island`，基于 Rust + Tauri 2 + `windows-rs`）与受监管的本地 Python Brain；鼠标移入屏幕顶部中央胶囊或按 `Alt+Space` 即可展开指令舱与设置抽屉（详见 [docs/LOCAL_FORK.md](docs/LOCAL_FORK.md) 与 [Windows 指南](docs/windows.zh-CN.md)）。
 - **Linux (x86_64)**：下载 [**`MiniSkydive-Linux-x86_64.run`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Linux-x86_64.run)（或便携包 [`.tar.gz`](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-Linux-x86_64.tar.gz)），执行 `chmod +x MiniSkydive-Linux-x86_64.run && ./MiniSkydive-Linux-x86_64.run` 即可一键安装（详见 [Linux 指南](docs/linux.zh-CN.md)）。
 
 **方式二 · 从源码编译运行**

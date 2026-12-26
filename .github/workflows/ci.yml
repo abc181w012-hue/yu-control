@@ -23,8 +23,60 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    name: Detect Changed Subsystems
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      core_linux: ${{ steps.filter.outputs.core_linux }}
+      windows: ${{ steps.filter.outputs.windows }}
+      macos: ${{ steps.filter.outputs.macos }}
+      android: ${{ steps.filter.outputs.android }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Classify changed paths
+        id: filter
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            echo "core_linux=true" >> "$GITHUB_OUTPUT"
+            echo "windows=true" >> "$GITHUB_OUTPUT"
+            echo "macos=true" >> "$GITHUB_OUTPUT"
+            echo "android=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE="${{ github.event.pull_request.base.sha }}"
+          else
+            BASE="${{ github.event.before }}"
+          fi
+
+          if ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+            BASE="HEAD~1"
+          fi
+
+          CHANGED=$(git diff --name-only "$BASE" HEAD 2>/dev/null || echo ".github/workflows/ci.yml")
+
+          match_re() {
+            if echo "$CHANGED" | grep -Eq "$1"; then
+              echo "true"
+            else
+              echo "false"
+            fi
+          }
+
+          echo "core_linux=$(match_re '^(src/|tests/|linux/|pyproject\.toml|\.github/workflows/ci\.yml)')" >> "$GITHUB_OUTPUT"
+          echo "windows=$(match_re '^(windows/|src/|tests/|config\.toml|pyproject\.toml|\.github/workflows/ci\.yml)')" >> "$GITHUB_OUTPUT"
+          echo "macos=$(match_re '^(app/|src/|tests/|pyproject\.toml|\.github/workflows/ci\.yml)')" >> "$GITHUB_OUTPUT"
+          echo "android=$(match_re '^(android/|\.github/workflows/ci\.yml)')" >> "$GITHUB_OUTPUT"
+
   python-linux:
     name: Python & Linux Xvfb Suite
+    needs: changes
+    if: needs.changes.outputs.core_linux == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -72,14 +124,16 @@ jobs:
             if [ "${CORE_LINES:-0}" -eq 0 ]; then
               echo "- **0 lines** modified in core algorithm modules (\`agent/\`, \`context/\`, \`parser.py\`, \`llm/\`)."
             else
-              echo "- **${CORE_LINES} diff lines** touch core algorithm modules — requires maintainer review & live VLM regression check before merge."
+              echo "- **${CORE_LINES} diff lines** touch core algorithm modules; verify VLM and UIA regression before merge."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
   python-windows:
-    name: Windows Companion & Win32 Suite
+    name: Windows Rust Dynamic Island, Go Launcher & Python Suite
+    needs: changes
+    if: needs.changes.outputs.windows == 'true'
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
 
@@ -94,6 +148,14 @@ jobs:
         with:
           go-version: "1.24"
 
+      - name: Set up Rust stable MSVC toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "windows/yu-island -> target"
+
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
@@ -103,7 +165,14 @@ jobs:
       - name: Run full pytest suite on Windows
         run: pytest -q
 
-      - name: Build MiniSkydive.exe & verify Windows Go launcher + port-conflict live boot
+      - name: Test & check Rust Dynamic Island client (yu-island)
+        working-directory: windows/yu-island
+        shell: pwsh
+        run: |
+          cargo test
+          cargo check --release
+
+      - name: Build MiniSkydive.exe & verify Windows Go launcher
         working-directory: windows/launcher
         shell: pwsh
         run: |
@@ -114,6 +183,8 @@ jobs:
 
   macos-app:
     name: macOS Swift App & Python Suite
+    needs: changes
+    if: needs.changes.outputs.macos == 'true'
     runs-on: macos-15
     timeout-minutes: 20
     steps:
@@ -140,6 +211,8 @@ jobs:
 
   android-app:
     name: Android Kotlin Build & Unit Tests
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -184,27 +257,3 @@ jobs:
       - name: Compile Kotlin & run Android unit tests
         working-directory: android
         run: gradle :app:compileDebugKotlin :app:testDebugUnitTest --no-daemon
-
-  arena-smoke:
-    name: SkyDive Arena Offline Smoke Test
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: "pip"
-
-      - name: Install Playwright Chromium
-        run: |
-          python -m pip install --upgrade pip
-          pip install playwright
-          playwright install --with-deps chromium
-
-      - name: Build portable SkyDive-Arena bundle & run 13-game EN/ZH offline smoke test
-        run: |
-          python skydive-arena/build.py
-          python skydive-arena/check.py skydive-arena/index.html SkyDive-Arena.html
