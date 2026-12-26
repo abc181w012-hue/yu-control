@@ -20,6 +20,11 @@ use crate::dxgi_capture::{
     capture_screen_with_fallback, compute_grid_diff, pack_media_packet, DxgiScreenCapturer,
     GRID_H, GRID_W,
 };
+use crate::llm_client::DirectLlmConfig;
+use crate::ort_engine::{
+    resample_pcm24k_bytes_to_16k_i16, RustSenseVoiceAsr, RustSileroVad,
+};
+use crate::rust_brain::run_standalone_rust_goal;
 use crate::win32_island::foreground_window_title;
 use crate::win_input::{execute_wire_command, FrameMapping};
 use crate::win_uia::{capture_foreground_uia_anchors, format_uia_context};
@@ -389,6 +394,92 @@ pub fn spawn_session_worker(app: AppHandle, bridge: Arc<SessionBridge>, dry_run:
         lvl_cb,
     );
 
+    // 1b. Standalone Rust offline voice pipeline (WASAPI -> Silero VAD -> SenseVoice ONNX -> Rust Brain)
+    let (offline_aud_tx, offline_aud_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(64);
+    {
+        let app_v = app.clone();
+        let bridge_v = bridge.clone();
+        thread::Builder::new()
+            .name("yu-rust-voice".into())
+            .spawn(move || {
+                let mut vad = RustSileroVad::new(None, 0.45);
+                let mut asr: Option<RustSenseVoiceAsr> = None;
+                let mut pending_16k: Vec<i16> = Vec::new();
+                let mut utterance: Vec<i16> = Vec::new();
+                let mut in_speech = false;
+                let mut silence_frames = 0usize;
+
+                while let Ok(pcm24k) = offline_aud_rx.recv() {
+                    if bridge_v.stop_workers.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let samples = resample_pcm24k_bytes_to_16k_i16(&pcm24k);
+                    pending_16k.extend_from_slice(&samples);
+
+                    while pending_16k.len() >= 512 {
+                        let frame: Vec<i16> = pending_16k.drain(..512).collect();
+                        let speech = vad.is_speech(&frame);
+                        if speech {
+                            if !in_speech {
+                                in_speech = true;
+                                silence_frames = 0;
+                                utterance.clear();
+                                {
+                                    let mut snap = bridge_v.snapshot.lock().unwrap();
+                                    snap.phase = "hearing".into();
+                                    snap.status_label = "HEARING".into();
+                                }
+                                emit_snapshot(&app_v, &bridge_v);
+                            }
+                            utterance.extend_from_slice(&frame);
+                        } else if in_speech {
+                            utterance.extend_from_slice(&frame);
+                            silence_frames += 1;
+                            if silence_frames >= 20 || utterance.len() >= 16000 * 12 {
+                                in_speech = false;
+                                silence_frames = 0;
+                                vad.reset();
+                                let audio = std::mem::take(&mut utterance);
+                                if audio.len() >= 4800 {
+                                    if asr.is_none() {
+                                        asr = Some(RustSenseVoiceAsr::new(None, None));
+                                    }
+                                    if let Some(engine) = asr.as_mut() {
+                                        if let Ok(text) = engine.transcribe_pcm16(&audio) {
+                                            let clean = text.trim().to_string();
+                                            if !clean.is_empty() {
+                                                {
+                                                    let mut snap = bridge_v.snapshot.lock().unwrap();
+                                                    snap.transcript = clean.clone();
+                                                    snap.transcript_final = true;
+                                                }
+                                                emit_snapshot(&app_v, &bridge_v);
+                                                let settings =
+                                                    load_local_settings(&bridge_v.supervisor.data_dir);
+                                                if let Some(llm_cfg) =
+                                                    DirectLlmConfig::from_settings(&settings)
+                                                {
+                                                    let app_run = app_v.clone();
+                                                    let br_run = bridge_v.clone();
+                                                    tauri::async_runtime::spawn(async move {
+                                                        let _ = run_standalone_rust_goal(
+                                                            app_run, br_run, llm_cfg, clean,
+                                                        )
+                                                        .await;
+                                                    });
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            })
+            .expect("failed to spawn offline Rust voice thread");
+    }
+
     let bridge_mic = bridge.clone();
     tauri::async_runtime::spawn(async move {
         let aud_seq = AtomicU32::new(0);
@@ -396,9 +487,13 @@ pub fn spawn_session_worker(app: AppHandle, bridge: Arc<SessionBridge>, dry_run:
             if !bridge_mic.live_mic_atomic.load(Ordering::Relaxed) {
                 continue;
             }
-            let seq = aud_seq.fetch_add(1, Ordering::Relaxed) + 1;
-            let pkt = pack_media_packet(2, bridge_mic.elapsed_session_secs(), seq, &chunk.pcm24k);
-            let _ = bridge_mic.send_ws_binary(pkt);
+            if bridge_mic.current_snapshot().connected {
+                let seq = aud_seq.fetch_add(1, Ordering::Relaxed) + 1;
+                let pkt = pack_media_packet(2, bridge_mic.elapsed_session_secs(), seq, &chunk.pcm24k);
+                let _ = bridge_mic.send_ws_binary(pkt);
+            } else {
+                let _ = offline_aud_tx.try_send(chunk.pcm24k);
+            }
         }
     });
 

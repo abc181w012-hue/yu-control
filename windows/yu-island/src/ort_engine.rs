@@ -316,7 +316,7 @@ impl RustSileroVad {
             if let (Ok(t_in), Ok(t_state), Ok(t_sr)) = (
                 Tensor::from_array(([1usize, 512], input_f32)),
                 Tensor::from_array(([2usize, 1, 128], self.state.clone())),
-                Tensor::from_array(([1usize], vec![16000i64])),
+                Tensor::from_array(([0usize; 0], vec![16000i64])),
             ) {
                 if let Ok(outputs) = sess.run(ort::inputs![
                     "input" => t_in,
@@ -351,9 +351,150 @@ impl RustSileroVad {
     }
 }
 
+pub fn resample_pcm24k_bytes_to_16k_i16(pcm24k_le: &[u8]) -> Vec<i16> {
+    let n24 = pcm24k_le.len() / 2;
+    if n24 < 2 {
+        return Vec::new();
+    }
+    let mut s24 = Vec::with_capacity(n24);
+    for ch in pcm24k_le.chunks_exact(2) {
+        s24.push(i16::from_le_bytes([ch[0], ch[1]]) as f32);
+    }
+    let n16 = (n24 * 2) / 3;
+    let mut out = Vec::with_capacity(n16);
+    for i in 0..n16 {
+        let pos = (i as f32) * 1.5;
+        let idx = (pos as usize).min(n24 - 1);
+        let next = (idx + 1).min(n24 - 1);
+        let frac = pos - idx as f32;
+        let v = s24[idx] * (1.0 - frac) + s24[next] * frac;
+        out.push(v.clamp(-32768.0, 32767.0) as i16);
+    }
+    out
+}
+
+fn fft_512_mag_sq(frame: &[f32; 512]) -> [f32; 257] {
+    let mut re = *frame;
+    let mut im = [0.0f32; 512];
+    let n = 512usize;
+    let mut j = 0usize;
+    for i in 1..n {
+        let mut bit = n >> 1;
+        while (j & bit) != 0 {
+            j ^= bit;
+            bit >>= 1;
+        }
+        j ^= bit;
+        if i < j {
+            re.swap(i, j);
+            im.swap(i, j);
+        }
+    }
+    let mut len = 2usize;
+    while len <= n {
+        let ang = -2.0 * std::f32::consts::PI / (len as f32);
+        let (wlen_re, wlen_im) = (ang.cos(), ang.sin());
+        for i in (0..n).step_by(len) {
+            let (mut w_re, mut w_im) = (1.0f32, 0.0f32);
+            for k in 0..(len / 2) {
+                let u_re = re[i + k];
+                let u_im = im[i + k];
+                let v_re = re[i + k + len / 2] * w_re - im[i + k + len / 2] * w_im;
+                let v_im = re[i + k + len / 2] * w_im + im[i + k + len / 2] * w_re;
+                re[i + k] = u_re + v_re;
+                im[i + k] = u_im + v_im;
+                re[i + k + len / 2] = u_re - v_re;
+                im[i + k + len / 2] = u_im - v_im;
+                let next_w_re = w_re * wlen_re - w_im * wlen_im;
+                let next_w_im = w_re * wlen_im + w_im * wlen_re;
+                w_re = next_w_re;
+                w_im = next_w_im;
+            }
+        }
+        len <<= 1;
+    }
+    let mut mag = [0.0f32; 257];
+    for k in 0..257 {
+        mag[k] = re[k] * re[k] + im[k] * im[k];
+    }
+    mag
+}
+
+fn build_mel_filterbank_80() -> Vec<[f32; 257]> {
+    let sr = 16000.0f32;
+    let hz_to_mel = |hz: f32| 1127.0 * (1.0 + hz / 700.0).ln();
+    let mel_to_hz = |m: f32| 700.0 * ((m / 1127.0).exp() - 1.0);
+    let m_low = hz_to_mel(20.0);
+    let m_high = hz_to_mel(sr * 0.5);
+    let mut bins = [0.0f32; 82];
+    for i in 0..82 {
+        let m = m_low + (m_high - m_low) * (i as f32) / 81.0;
+        bins[i] = mel_to_hz(m) * 512.0 / sr;
+    }
+    let mut fb = vec![[0.0f32; 257]; 80];
+    for m in 0..80 {
+        let left = bins[m];
+        let center = bins[m + 1];
+        let right = bins[m + 2];
+        for k in 0..257 {
+            let kf = k as f32;
+            if kf > left && kf < center {
+                fb[m][k] = (kf - left) / (center - left).max(1e-6);
+            } else if kf >= center && kf < right {
+                fb[m][k] = (right - kf) / (right - center).max(1e-6);
+            }
+        }
+    }
+    fb
+}
+
+fn compute_fbank_80(pcm16: &[i16], mel_fb: &[[f32; 257]]) -> Vec<[f32; 80]> {
+    let win_len = 400usize;
+    let hop = 160usize;
+    if pcm16.len() < win_len {
+        return Vec::new();
+    }
+    let n_frames = 1 + (pcm16.len() - win_len) / hop;
+    let mut hamming = [0.0f32; 400];
+    for i in 0..win_len {
+        hamming[i] = 0.54 - 0.46 * (2.0 * std::f32::consts::PI * (i as f32) / ((win_len - 1) as f32)).cos();
+    }
+    let mut feats = Vec::with_capacity(n_frames);
+    for f in 0..n_frames {
+        let start = f * hop;
+        let mut buf = [0.0f32; 512];
+        let mut mean = 0.0f32;
+        for i in 0..win_len {
+            mean += pcm16[start + i] as f32;
+        }
+        mean /= win_len as f32;
+        let mut prev = 0.0f32;
+        for i in 0..win_len {
+            let cur = pcm16[start + i] as f32 - mean;
+            let pre = if i == 0 { cur - 0.97 * cur } else { cur - 0.97 * prev };
+            prev = cur;
+            buf[i] = pre * hamming[i];
+        }
+        let mag = fft_512_mag_sq(&buf);
+        let mut mel_row = [0.0f32; 80];
+        for m in 0..80 {
+            let mut e = 0.0f32;
+            for k in 0..257 {
+                e += mag[k] * mel_fb[m][k];
+            }
+            mel_row[m] = e.max(1e-10).ln();
+        }
+        feats.push(mel_row);
+    }
+    feats
+}
+
 pub struct RustSenseVoiceAsr {
     session: Option<Session>,
     tokens: HashMap<usize, String>,
+    neg_mean: Vec<f32>,
+    inv_stddev: Vec<f32>,
+    mel_fb: Vec<[f32; 257]>,
 }
 
 impl RustSenseVoiceAsr {
@@ -370,15 +511,110 @@ impl RustSenseVoiceAsr {
         } else {
             None
         };
-        Self { session, tokens }
+        let mut neg_mean = vec![0.0f32; 560];
+        let mut inv_stddev = vec![1.0f32; 560];
+        if let Some(sess) = &session {
+            if let Ok(meta) = sess.metadata() {
+                if let Some(s) = meta.custom("neg_mean") {
+                    let vals: Vec<f32> = s.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                    if vals.len() == 560 {
+                        neg_mean = vals;
+                    }
+                }
+                if let Some(s) = meta.custom("inv_stddev") {
+                    let vals: Vec<f32> = s.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                    if vals.len() == 560 {
+                        inv_stddev = vals;
+                    }
+                }
+            }
+        }
+        Self {
+            session,
+            tokens,
+            neg_mean,
+            inv_stddev,
+            mel_fb: build_mel_filterbank_80(),
+        }
     }
 
     pub fn is_ready(&self) -> bool {
         self.session.is_some()
     }
 
-    pub fn decode_ctc_ids(&self, ids: &[usize]) -> String {
-        ctc_greedy_decode(ids, &self.tokens)
+    pub fn transcribe_pcm16(&mut self, pcm16_16k: &[i16]) -> Result<String, String> {
+        let sess = self
+            .session
+            .as_mut()
+            .ok_or_else(|| "SenseVoice ONNX session not loaded".to_string())?;
+        let frames = compute_fbank_80(pcm16_16k, &self.mel_fb);
+        if frames.is_empty() {
+            return Ok(String::new());
+        }
+        // LFR window=7, shift=6 matching sherpa-onnx SenseVoice metadata
+        let lfr_m = 7usize;
+        let lfr_n = 6usize;
+        let pad_left = (lfr_m - 1) / 2;
+        let mut padded = Vec::with_capacity(frames.len() + pad_left + lfr_m);
+        for _ in 0..pad_left {
+            padded.push(frames[0]);
+        }
+        padded.extend_from_slice(&frames);
+        let t_lfr = ((padded.len().saturating_sub(lfr_m)) / lfr_n) + 1;
+        let mut lfr_data = vec![0.0f32; t_lfr * 560];
+        for t in 0..t_lfr {
+            let base = t * lfr_n;
+            for w in 0..lfr_m {
+                let src_idx = (base + w).min(padded.len() - 1);
+                let dst_off = t * 560 + w * 80;
+                for d in 0..80 {
+                    let feat_idx = w * 80 + d;
+                    lfr_data[dst_off + d] =
+                        (padded[src_idx][d] + self.neg_mean[feat_idx]) * self.inv_stddev[feat_idx];
+                }
+            }
+        }
+
+        let x_tensor = Tensor::from_array(([1usize, t_lfr, 560], lfr_data))
+            .map_err(|e| format!("SenseVoice x tensor error: {e}"))?;
+        let len_tensor = Tensor::from_array(([1usize], vec![t_lfr as i32]))
+            .map_err(|e| format!("SenseVoice x_length error: {e}"))?;
+        let lang_tensor = Tensor::from_array(([1usize], vec![0i32]))
+            .map_err(|e| format!("SenseVoice language error: {e}"))?;
+        let norm_tensor = Tensor::from_array(([1usize], vec![14i32]))
+            .map_err(|e| format!("SenseVoice text_norm error: {e}"))?;
+
+        let outputs = sess
+            .run(ort::inputs![
+                "x" => x_tensor,
+                "x_length" => len_tensor,
+                "language" => lang_tensor,
+                "text_norm" => norm_tensor
+            ])
+            .map_err(|e| format!("SenseVoice run failed: {e}"))?;
+        let (shape, logits) = outputs[0]
+            .try_extract_tensor::<f32>()
+            .map_err(|e| format!("SenseVoice extract logits failed: {e}"))?;
+        let dims: Vec<usize> = shape.iter().map(|&d| d.max(0) as usize).collect();
+        if dims.len() != 3 || dims[2] == 0 {
+            return Ok(String::new());
+        }
+        let steps = dims[1];
+        let vocab = dims[2];
+        let mut ids = Vec::with_capacity(steps);
+        for t in 0..steps {
+            let row = &logits[t * vocab..(t + 1) * vocab];
+            let mut best_id = 0usize;
+            let mut best_val = f32::NEG_INFINITY;
+            for (i, &v) in row.iter().enumerate() {
+                if v > best_val {
+                    best_val = v;
+                    best_id = i;
+                }
+            }
+            ids.push(best_id);
+        }
+        Ok(ctc_greedy_decode(&ids, &self.tokens))
     }
 }
 
@@ -474,5 +710,20 @@ mod tests {
         table.insert(2, "打".into());
         table.insert(3, "开".into());
         assert_eq!(ctc_greedy_decode(&[0, 1, 2, 2, 0, 3, 3, 0], &table), "打开");
+    }
+
+    #[test]
+    fn ort_silero_vad_and_sensevoice_real_onnx_run_cleanly() {
+        let mut vad = RustSileroVad::new(None, 0.45);
+        let silence = vec![0i16; 512];
+        let prob_sil = vad.speech_probability(&silence);
+        assert!(prob_sil < 0.45);
+
+        let mut asr = super::RustSenseVoiceAsr::new(None, None);
+        if asr.is_ready() {
+            let pcm = vec![0i16; 16000];
+            let txt = asr.transcribe_pcm16(&pcm).unwrap();
+            assert!(txt.len() <= 64);
+        }
     }
 }
