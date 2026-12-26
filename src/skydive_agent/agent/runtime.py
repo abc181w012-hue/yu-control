@@ -8,19 +8,14 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-import io
-import math
 import time
 from typing import Any, Awaitable, Callable
-
-from PIL import Image, ImageDraw
 
 from ..actions.bash_tool import parse_bash_directive, run_safe_bash
 from ..actions.executor import (
     ActionExecutor,
     DryRunExecutor,
     MacOSExecutor,
-    _catmull_rom_smooth,
     capture_macos_screen,
     capture_platform_screen,
     check_macos_permissions,
@@ -36,6 +31,14 @@ from ..context.history_store import HistoryStore, parse_recall_directive
 from ..context.memory import SharedKVCacheMemory32K
 from ..llm.client import DualModeLLM, UnifiedDualModeLLM
 from ..types import ActionCommand, ActionResult, EngineEvent, ReflectionDecision, ScreenFrame, format_ts
+from .audio_pipeline import feed_vad_pcm, flush_vad_audio, run_partial_speech_step
+from .frame_ops import (
+    annotate_pointer_marker,
+    crop_pointer_roi,
+    downscale_frame,
+    sample_motion_frames,
+    visual_diff_ratio,
+)
 from .prompts import build_system_prompt
 from .reflector import PostActionReflector
 
@@ -145,116 +148,21 @@ class SkyDiveRuntime:
         *,
         coord_space: str = "pixel",
     ) -> tuple[ScreenFrame | None, tuple[int, int] | None]:
-        """Draw a crisp red crosshair at the last pointer target and mirror desktop overlay ink strokes
-        so closed-loop verification sees `OverlayPanel` drawings excluded from ScreenCaptureKit."""
-        if frame is None:
-            return None, None
-        pt: tuple[int, int] | None = None
-        for r in reversed(step_results):
-            v = r.command.verb.lower()
-            a = r.command.args
-            if v in ("click", "double_click", "right_click", "move", "scroll") and "x" in a and "y" in a:
-                pt = (int(a["x"]), int(a["y"]))
-                break
-            if v == "drag" and "x2" in a and "y2" in a:
-                pt = (int(a["x2"]), int(a["y2"]))
-                break
-        ink_cmds = [r.command for r in step_results if r.ok and r.command.verb.lower() in ("circle", "ellipse", "stroke")]
-        if pt is None and not ink_cmds:
-            return frame, None
-        try:
-            with Image.open(io.BytesIO(frame.jpeg_bytes)) as raw_im:
-                im = raw_im.convert("RGB")
-                w, h = im.size
-                draw = ImageDraw.Draw(im)
+        return annotate_pointer_marker(frame, step_results, coord_space=coord_space)
 
-                def _map_xy(x: float, y: float) -> tuple[float, float]:
-                    if coord_space == "pixel":
-                        return (max(0.0, min(float(w - 1), float(x))), max(0.0, min(float(h - 1), float(y))))
-                    return (
-                        max(0.0, min(1000.0, float(x))) / 1000.0 * max(1, w - 1),
-                        max(0.0, min(1000.0, float(y))) / 1000.0 * max(1, h - 1),
-                    )
-
-                for cmd in ink_cmds:
-                    cv = cmd.verb.lower()
-                    ca = cmd.args
-                    if cv == "circle":
-                        cx_f, cy_f = _map_xy(float(ca["cx"]), float(ca["cy"]))
-                        rx_f, _ = _map_xy(float(ca["cx"]) + float(ca["r"]), float(ca["cy"]))
-                        rad_f = max(2.0, abs(rx_f - cx_f))
-                        segs = max(16, min(72, int(ca.get("segments", 36))))
-                        pts = [(cx_f + rad_f * math.cos(2.0 * math.pi * i / segs), cy_f + rad_f * math.sin(2.0 * math.pi * i / segs)) for i in range(segs + 1)]
-                        draw.line(pts, fill=(252, 199, 46), width=5)
-                    elif cv == "ellipse":
-                        cx_f, cy_f = _map_xy(float(ca["cx"]), float(ca["cy"]))
-                        rx_f, _ = _map_xy(float(ca["cx"]) + float(ca["rx"]), float(ca["cy"]))
-                        _, ry_f = _map_xy(float(ca["cx"]), float(ca["cy"]) + float(ca["ry"]))
-                        rx_v, ry_v = max(2.0, abs(rx_f - cx_f)), max(2.0, abs(ry_f - cy_f))
-                        ang = math.radians(float(ca.get("angle", 0.0)))
-                        cs, sn = math.cos(ang), math.sin(ang)
-                        segs = max(16, min(72, int(ca.get("segments", 36))))
-                        pts = []
-                        for i in range(segs + 1):
-                            th = 2.0 * math.pi * i / segs
-                            lx, ly = rx_v * math.cos(th), ry_v * math.sin(th)
-                            pts.append((cx_f + lx * cs - ly * sn, cy_f + lx * sn + ly * cs))
-                        col = (46, 209, 122) if (cy_f > h * 0.56 and max(rx_v, ry_v) < min(w, h) * 0.11) else (245, 76, 138)
-                        draw.line(pts, fill=col, width=5)
-                    elif cv == "stroke":
-                        raw_pts = [_map_xy(float(p[0]), float(p[1])) for p in (ca.get("points") or []) if len(p) >= 2]
-                        smooth = _catmull_rom_smooth(raw_pts)
-                        if len(smooth) >= 2:
-                            dx = abs(raw_pts[-1][0] - raw_pts[0][0])
-                            dy = raw_pts[-1][1] - raw_pts[0][1]
-                            col = (46, 209, 122) if dy > max(40.0, dx * 1.1) else (56, 189, 248)
-                            draw.line(smooth, fill=col, width=5)
-
-                if pt is not None:
-                    cx_i, cy_i = int(round(_map_xy(pt[0], pt[1])[0])), int(round(_map_xy(pt[0], pt[1])[1]))
-                    rad = 14
-                    draw.ellipse((cx_i - rad - 1, cy_i - rad - 1, cx_i + rad + 1, cy_i + rad + 1), outline=(255, 255, 255), width=2)
-                    draw.ellipse((cx_i - rad, cy_i - rad, cx_i + rad, cy_i + rad), outline=(255, 32, 32), width=3)
-                    draw.line((cx_i - rad - 7, cy_i, cx_i + rad + 7, cy_i), fill=(255, 32, 32), width=2)
-                    draw.line((cx_i, cy_i - rad - 7, cx_i, cy_i + rad + 7), fill=(255, 32, 32), width=2)
-                    draw.ellipse((cx_i - 3, cy_i - 3, cx_i + 3, cy_i + 3), fill=(255, 32, 32))
-                buf = io.BytesIO()
-                im.save(buf, format="JPEG", quality=65)
-                return ScreenFrame(
-                    jpeg_bytes=buf.getvalue(),
-                    width=w,
-                    height=h,
-                    seq=frame.seq,
-                    ts=frame.ts,
-                    mime_type="image/jpeg",
-                ), pt
-        except Exception:
-            return frame, pt
+    @staticmethod
+    def _crop_pointer_roi(
+        frame: ScreenFrame | None,
+        marker_pt: tuple[int, int] | None,
+        *,
+        roi_size: int = 512,
+        coord_space: str = "pixel",
+    ) -> tuple[ScreenFrame | None, tuple[int, int, int, int] | None]:
+        return crop_pointer_roi(frame, marker_pt, roi_size=roi_size, coord_space=coord_space)
 
     @staticmethod
     def _downscale_frame(frame: ScreenFrame, max_edge: int, jpeg_quality: int = 65) -> ScreenFrame:
-        if max_edge <= 0 or max(frame.width, frame.height) <= max_edge:
-            return frame
-        try:
-            with Image.open(io.BytesIO(frame.jpeg_bytes)) as im:
-                im = im.convert("RGB")
-                w, h = im.size
-                if max(w, h) <= max_edge:
-                    return frame
-                scale = max_edge / float(max(w, h))
-                im = im.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.Resampling.LANCZOS)
-                buf = io.BytesIO()
-                im.save(buf, format="JPEG", quality=jpeg_quality)
-                return ScreenFrame(
-                    jpeg_bytes=buf.getvalue(),
-                    width=im.width,
-                    height=im.height,
-                    seq=frame.seq,
-                    ts=frame.ts,
-                    mime_type="image/jpeg",
-                )
-        except Exception:
-            return frame
+        return downscale_frame(frame, max_edge, jpeg_quality=jpeg_quality)
 
     # ----------------------------------------------------------------- events
     def subscribe(self) -> asyncio.Queue[EngineEvent]:
@@ -460,6 +368,7 @@ class SkyDiveRuntime:
             seq=self._frame_seq,
             ts=frame.ts,
             mime_type=frame.mime_type,
+            bounds=frame.bounds,
         )
         saved = self.history.save_frame(sequenced, label=label)
         self._latest_frame = saved
@@ -529,40 +438,10 @@ class SkyDiveRuntime:
 
     # ----------------------------------------------------------------- intake
     async def feed_audio_pcm(self, pcm16: bytes, sample_rate: int | None = None) -> list[dict[str, Any]]:
-        rate = sample_rate or self.cfg.vad.sample_rate
-        triggered: list[dict[str, Any]] = []
-        for ev in self.vad.feed(pcm16):
-            if ev.kind == "speech_start":
-                await self._emit("vad.speech_start", duration_ms=round(ev.duration_ms, 1), prob=ev.speech_prob)
-            elif ev.kind == "speech_end":
-                await self._emit("vad.speech_end", duration_ms=round(ev.duration_ms, 1))
-                try:
-                    asr_ev = await self.asr.transcribe(ev.pcm, rate)
-                except Exception as exc:
-                    await self._emit("error", stage="asr", message=f"ASR failed ({self.cfg.asr.endpoint}): {exc}")
-                    continue
-                await self._emit("asr.final", text=asr_ev.text, elapsed_ms=round(asr_ev.elapsed_ms, 1))
-                if asr_ev.text.strip():
-                    info = await self.submit_text(asr_ev.text, source="voice", wait=False)
-                    triggered.append({"text": asr_ev.text, **info})
-        return triggered
+        return await feed_vad_pcm(self, pcm16, sample_rate=sample_rate)
 
     async def flush_audio(self, sample_rate: int | None = None) -> list[dict[str, Any]]:
-        rate = sample_rate or self.cfg.vad.sample_rate
-        triggered: list[dict[str, Any]] = []
-        for ev in self.vad.flush():
-            if ev.kind == "speech_end":
-                await self._emit("vad.speech_end", duration_ms=round(ev.duration_ms, 1))
-                try:
-                    asr_ev = await self.asr.transcribe(ev.pcm, rate)
-                except Exception as exc:
-                    await self._emit("error", stage="asr", message=f"ASR failed ({self.cfg.asr.endpoint}): {exc}")
-                    continue
-                await self._emit("asr.final", text=asr_ev.text, elapsed_ms=round(asr_ev.elapsed_ms, 1))
-                if asr_ev.text.strip():
-                    info = await self.submit_text(asr_ev.text, source="voice", wait=False)
-                    triggered.append({"text": asr_ev.text, **info})
-        return triggered
+        return await flush_vad_audio(self, sample_rate=sample_rate)
 
     def set_soft_pause(self, paused: bool) -> None:
         """Pause/resume action dispatch immediately when user starts speaking (barge-in) without losing KV cache."""
@@ -645,74 +524,12 @@ class SkyDiveRuntime:
         wait: bool = False,
         allow_instant_match: bool = True,
     ) -> dict[str, Any]:
-        """Speculatively run 1 safe preparatory action while the user is still speaking.
-
-        1) Zero-LLM instant fast-path for unambiguous overlay clears and app/site opens.
-        2) Otherwise runs a fast LLM speculative step (reusing fresh cached frame to avoid re-upload).
-        3) If an earlier LLM partial is still running, queues the newest partial instead of dropping it.
-        """
-        text = partial_text.strip()
-        if not self.cfg.agent.early_action_on_partial or not text:
-            return {"status": "skipped", "reason": "disabled_or_empty"}
-
-        # 1. Immediate overlay clear or app/site open.
-        instant_cmd = (
-            match_instant_partial_prep(text, target=self._resolved_target())
-            if allow_instant_match
-            else None
+        return await run_partial_speech_step(
+            self,
+            partial_text,
+            wait=wait,
+            allow_instant_match=allow_instant_match,
         )
-        if instant_cmd is not None:
-            sig = instant_cmd.raw.lower()
-            if sig in self._early_instant_history:
-                reason = "already_cleared" if instant_cmd.verb == "clear" else "already_opened"
-                return {"status": "early_noop", "partial": text, "reason": reason}
-            self._early_instant_history.add(sig)
-            self._pending_partial_text = None
-            if self._active_task is not None and not self._active_task.done() and self._state == "early_acting":
-                await self.stop_current(reason="superseded_by_instant_partial")
-            self.history.log_user_input(text, source="voice_partial")
-            await self._emit("action.emit", step=1, raw=instant_cmd.raw, verb=instant_cmd.verb, args=instant_cmd.args)
-            res = await self.executor.execute(instant_cmd, self._latest_frame)
-            await self._emit("action.result", step=1, **res.to_dict())
-            self.history.log_actions(1, instant_cmd.raw, [res])
-            evicted = self.memory.append_user(
-                f"[MODE: FAST_ACTION]\nTrigger: partial_speech (instant action)\n"
-                f"Partial user speech: {text}",
-                frame=None,
-                tag="fast_partial_instant",
-            )
-            if evicted:
-                st = self.memory.stats()
-                self.history.log_eviction(st["evicted_turns"], st["kept_turns"], st["estimated_tokens"])
-            self.memory.append_assistant(instant_cmd.raw, tag="fast_partial_instant_reply")
-            self.last_action_finished_at = time.monotonic()
-            print(f"[EARLY INSTANT] {res.elapsed_ms:.1f}ms -> {instant_cmd.raw}", flush=True)
-            return {"status": "early_acted", "partial": text, "instant": True, "actions": [res.to_dict()]}
-
-        # 2. If an earlier LLM partial is still in-flight, queue the newest partial so it fires right after
-        if self._state == "early_acting" and self._active_task is not None and not self._active_task.done():
-            self._pending_partial_text = text
-            return {"status": "queued", "partial": text}
-
-        if self._prefill_task is not None and not self._prefill_task.done():
-            self._prefill_task.cancel()
-            await asyncio.gather(self._prefill_task, return_exceptions=True)
-            self._prefill_task = None
-        if self._active_task is not None and not self._active_task.done():
-            await self.stop_current(reason="superseded_by_partial_speech")
-
-        self._cancel_event.clear()
-        self._resume_event.set()
-        self._pending_partial_text = None
-        self._current_goal = f"[partial] {text}"
-        self._state = "early_acting"
-        self.history.log_user_input(text, source="voice_partial")
-        self._active_task = asyncio.create_task(
-            self._run_goal(text, source="voice_partial", early_partial=True)
-        )
-        if wait:
-            return await self._active_task
-        return {"status": "early_started", "partial": text}
 
     def _ingest_live_frame(self, frame: ScreenFrame, *, label: str) -> ScreenFrame:
         """Downscale, deduplicate, sequence, and archive a live stream frame consistently."""
@@ -755,43 +572,7 @@ class SkyDiveRuntime:
         frames: list[ScreenFrame],
         max_frames: int = 5,
     ) -> tuple[ScreenFrame | None, list[ScreenFrame]]:
-        """Select up to `max_frames` chronological frames (`primary`, `extras`) for temporal motion grounding.
-
-        Intermediate trajectory frames are compacted to 768px max-edge to minimize token overhead while
-        keeping the final live frame at full resolution for exact pixel coordinate grounding.
-        """
-        if not frames:
-            return None, []
-        if len(frames) == 1 or max_frames <= 1:
-            return frames[-1], []
-        if len(frames) <= max_frames:
-            picked = list(frames)
-        else:
-            indices = [round(i * (len(frames) - 1) / (max_frames - 1)) for i in range(max_frames)]
-            seen: set[int] = set()
-            picked = []
-            for idx in indices:
-                if idx not in seen:
-                    seen.add(idx)
-                    picked.append(frames[idx])
-        # Compact intermediate trajectory frames to 640px max-edge (~4x fewer tokens & bytes)
-        # while keeping the final live frame at full resolution for exact pixel coordinate grounding.
-        compacted: list[ScreenFrame] = []
-        for fr in picked[:-1]:
-            c = cls._downscale_frame(fr, 640, jpeg_quality=50)
-            compacted.append(
-                ScreenFrame(
-                    jpeg_bytes=c.jpeg_bytes,
-                    width=c.width,
-                    height=c.height,
-                    seq=fr.seq,
-                    ts=fr.ts,
-                    mime_type=c.mime_type,
-                    saved_path=fr.saved_path,
-                )
-            )
-        compacted.append(picked[-1])
-        return compacted[0], compacted[1:]
+        return sample_motion_frames(frames, max_frames=max_frames)
 
     def push_live_stream_update(
         self,
@@ -882,22 +663,7 @@ class SkyDiveRuntime:
 
     @staticmethod
     def _visual_diff_ratio(prev_jpg: bytes | None, curr_jpg: bytes) -> float:
-        """True changed-tile fraction (0.0..1.0) masking macOS menu bar & bottom Floating Bar."""
-        if prev_jpg is None:
-            return 1.0
-        if prev_jpg == curr_jpg:
-            return 0.0
-        try:
-            import numpy as np
-            with Image.open(io.BytesIO(prev_jpg)) as im_a, Image.open(io.BytesIO(curr_jpg)) as im_b:
-                a = np.asarray(im_a.convert("L").resize((64, 36), Image.Resampling.BILINEAR), dtype=np.int16)
-                b = np.asarray(im_b.convert("L").resize((64, 36), Image.Resampling.BILINEAR), dtype=np.int16)
-            diff = np.abs(a - b)
-            diff[0, :] = 0  # mask menu-bar clock / network meter
-            diff[int(36 * 0.76):, int(64 * 0.22):int(64 * 0.78)] = 0  # mask floating bar
-            return float(np.count_nonzero(diff >= 15)) / float(35 * 64)
-        except Exception:
-            return 1.0
+        return visual_diff_ratio(prev_jpg, curr_jpg)
 
     # ------------------------------------------------------------ core loop
     async def _run_goal(
@@ -983,6 +749,8 @@ class SkyDiveRuntime:
         active_plan = ""
         recalled_history = ""
         pending_fast_frame: ScreenFrame | None = None
+        pending_roi_frame: ScreenFrame | None = None
+        pending_roi_box: tuple[int, int, int, int] | None = None
         pending_fast_summary = ""
         post_action_stale_note = ""
         recent_signatures: list[str] = []
@@ -1032,13 +800,21 @@ class SkyDiveRuntime:
                         try:
                             from ..actions.windows_uia import uia_context_text
 
-                            hint = uia_context_text(fr.width, fr.height, max_elements=int(getattr(self.cfg.agent, "uia_max_elements", 24)))
+                            hint = uia_context_text(
+                                fr.width,
+                                fr.height,
+                                bounds=fr.bounds,
+                                max_elements=int(getattr(self.cfg.agent, "uia_max_elements", 24)),
+                                max_depth=int(getattr(self.cfg.agent, "uia_max_depth", 10)),
+                                timeout_ms=int(getattr(self.cfg.agent, "uia_timeout_ms", 150)),
+                            )
                         except Exception:
                             hint = ""
                         if hint:
                             note += (
                                 "Windows UI Automation elements (centers mapped to this screenshot; "
-                                "when a control matches the goal, click its center directly instead of guessing):\n"
+                                "prefer `click_element N` or `set_text N \"text\"` for exact native control execution, "
+                                "or click the listed @(X,Y) center):\n"
                                 + hint + "\n"
                             )
                     return note
@@ -1133,13 +909,29 @@ class SkyDiveRuntime:
                         attach_frame = live_frames[0]
                     else:
                         attach_frame = None
+                    roi_note = ""
+                    if (
+                        not had_live_motion
+                        and attach_frame is not None
+                        and pending_roi_frame is not None
+                        and pending_roi_box is not None
+                    ):
+                        attach_extra_frames.append(pending_roi_frame)
+                        rx0, ry0, rx1, ry1 = pending_roi_box
+                        roi_note = (
+                            f"Zoomed 1:1 ROI crop attached (second image, covering main screenshot rect "
+                            f"X={rx0}..{rx1}, Y={ry0}..{ry1} around the last action point; "
+                            f"emit all coordinates in the main {attach_frame.width}x{attach_frame.height} space).\n"
+                        )
+                    pending_roi_frame = None
+                    pending_roi_box = None
                     stream_notes = ""
                     if self._live_stream_notes:
                         stream_notes = "Live stream updates:\n- " + "\n- ".join(self._live_stream_notes) + "\n"
                         self._live_stream_notes.clear()
                     self._live_speech_event.clear()
                     plan_line = f"Active plan from planner: {active_plan}\n" if active_plan else ""
-                    res_frame = attach_extra_frames[-1] if attach_extra_frames else attach_frame
+                    res_frame = attach_frame if (not had_live_motion and attach_frame is not None) else (attach_extra_frames[-1] if attach_extra_frames else attach_frame)
                     fast_user_text = (
                         f"[MODE: FAST_ACTION]\n"
                         f"Timestamp: {format_ts()}\n"
@@ -1147,7 +939,7 @@ class SkyDiveRuntime:
                         f"{_res_note(res_frame)}"
                         f"Step: {step}/{self.cfg.agent.max_steps_per_task} (fast {burst_steps}/{self.cfg.agent.fast_burst_max_steps})\n"
                         f"Previous action: {pending_fast_summary}\n"
-                        f"{motion_note}"
+                        f"{motion_note}{roi_note}"
                         f"{post_action_stale_note}{stream_notes}"
                         f"{plan_line}"
                         "Inspect the latest screenshot and stream updates. If complete, emit `done \"brief summary\"`. "
@@ -1472,6 +1264,15 @@ class SkyDiveRuntime:
                 if not fast_stopped:
                     # Keep running in the ultra-fast no-CoT closed loop until Fast finishes, loops, or hits burst cap!
                     pending_fast_frame = post_frame
+                    if bool(getattr(self.cfg.agent, "roi_zoom_enabled", True)) and post_frame is not None and marker_pt is not None:
+                        pending_roi_frame, pending_roi_box = self._crop_pointer_roi(
+                            post_frame,
+                            marker_pt,
+                            roi_size=int(getattr(self.cfg.agent, "roi_zoom_size", 512) or 512),
+                            coord_space=self.cfg.agent.coord_space,
+                        )
+                    else:
+                        pending_roi_frame, pending_roi_box = None, None
                     summary = "; ".join(
                         f"{r.command.raw} -> {'OK' if r.ok else f'ERR({r.error})'}" for r in step_results
                     )
