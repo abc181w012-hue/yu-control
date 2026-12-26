@@ -1,0 +1,880 @@
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use futures_util::{SinkExt, StreamExt};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use tauri::{AppHandle, Emitter};
+use tokio::sync::mpsc;
+use tokio_tungstenite::{connect_async, tungstenite::Message};
+
+use crate::audio_io::{
+    spawn_speaker_peak_monitor, spawn_wasapi_mic_worker, MicChunk, TtsSpeaker,
+};
+use crate::brain_supervisor::BrainSupervisor;
+use crate::dpapi_store::{load_local_settings, save_local_settings};
+use crate::dxgi_capture::{
+    capture_screen_with_fallback, compute_grid_diff, pack_media_packet, DxgiScreenCapturer,
+    GRID_H, GRID_W,
+};
+use crate::win_input::{execute_wire_command, FrameMapping};
+
+pub enum WsOutPacket {
+    Text(String),
+    Binary(Vec<u8>),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskEntry {
+    pub task_id: String,
+    pub title: String,
+    pub state: String,
+    pub outcome: String,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct IslandSnapshot {
+    pub connected: bool,
+    pub session_id: String,
+    pub phase: String,
+    pub status_label: String,
+    pub live_mic: bool,
+    pub tts_enabled: bool,
+    pub transcript: String,
+    pub transcript_final: bool,
+    pub bubble_text: String,
+    pub active_task: String,
+    pub tasks: Vec<TaskEntry>,
+    pub is_admin: bool,
+    pub capture_stealth: bool,
+    pub capture_backend: String,
+    pub screen_w: i32,
+    pub screen_h: i32,
+}
+
+pub struct CaptureConfigState {
+    pub mode: String,
+    pub display: u32,
+    pub max_edge: u32,
+    pub jpeg_quality: u8,
+}
+
+pub struct SessionBridge {
+    pub supervisor: Arc<BrainSupervisor>,
+    pub http: reqwest::Client,
+    pub snapshot: Mutex<IslandSnapshot>,
+    pub capture_cfg: Mutex<CaptureConfigState>,
+    pub latest_mapping: Mutex<Option<FrameMapping>>,
+    pub live_mic_atomic: Arc<AtomicBool>,
+    pub task_busy_atomic: Arc<AtomicBool>,
+    pub tts: Arc<TtsSpeaker>,
+    pub stop_workers: Arc<AtomicBool>,
+    ws_tx: Mutex<Option<mpsc::UnboundedSender<WsOutPacket>>>,
+    fresh_req_tx: Mutex<Option<std::sync::mpsc::Sender<String>>>,
+    session_t0: Mutex<Instant>,
+}
+
+impl SessionBridge {
+    pub fn new(
+        supervisor: Arc<BrainSupervisor>,
+        is_admin: bool,
+        screen_w: i32,
+        screen_h: i32,
+    ) -> Self {
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .expect("failed to build loopback HTTP client");
+
+        let saved = load_local_settings(&supervisor.data_dir);
+        let tts_init = saved
+            .get("tts_enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let stealth_init = saved
+            .get("capture_stealth")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let cap_mode_init = saved
+            .get("capture_mode")
+            .and_then(Value::as_str)
+            .unwrap_or("primary")
+            .to_string();
+        let cap_disp_init = saved
+            .get("capture_display")
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as u32;
+
+        let snap = IslandSnapshot {
+            connected: false,
+            session_id: String::new(),
+            phase: "connecting".into(),
+            status_label: "BOOTING".into(),
+            live_mic: true,
+            tts_enabled: tts_init,
+            transcript: String::new(),
+            transcript_final: false,
+            bubble_text: String::new(),
+            active_task: String::new(),
+            tasks: Vec::new(),
+            is_admin,
+            capture_stealth: stealth_init,
+            capture_backend: "dxgi".into(),
+            screen_w,
+            screen_h,
+        };
+
+        Self {
+            supervisor,
+            http,
+            snapshot: Mutex::new(snap),
+            capture_cfg: Mutex::new(CaptureConfigState {
+                mode: cap_mode_init,
+                display: cap_disp_init,
+                max_edge: 1280,
+                jpeg_quality: 62,
+            }),
+            latest_mapping: Mutex::new(None),
+            live_mic_atomic: Arc::new(AtomicBool::new(true)),
+            task_busy_atomic: Arc::new(AtomicBool::new(false)),
+            tts: Arc::new(TtsSpeaker::new(tts_init)),
+            stop_workers: Arc::new(AtomicBool::new(false)),
+            ws_tx: Mutex::new(None),
+            fresh_req_tx: Mutex::new(None),
+            session_t0: Mutex::new(Instant::now()),
+        }
+    }
+
+    pub fn current_snapshot(&self) -> IslandSnapshot {
+        self.snapshot.lock().unwrap().clone()
+    }
+
+    pub fn elapsed_session_secs(&self) -> f64 {
+        self.session_t0.lock().unwrap().elapsed().as_secs_f64()
+    }
+
+    pub fn send_ws_json(&self, payload: Value) -> Result<(), String> {
+        let guard = self.ws_tx.lock().unwrap();
+        if let Some(tx) = guard.as_ref() {
+            tx.send(WsOutPacket::Text(payload.to_string()))
+                .map_err(|_| "Brain session WebSocket closed".to_string())
+        } else {
+            Err("Brain session not connected yet".to_string())
+        }
+    }
+
+    pub fn send_ws_binary(&self, bytes: Vec<u8>) -> Result<(), String> {
+        let guard = self.ws_tx.lock().unwrap();
+        if let Some(tx) = guard.as_ref() {
+            tx.send(WsOutPacket::Binary(bytes))
+                .map_err(|_| "Brain session WebSocket closed".to_string())
+        } else {
+            Err("Brain session not connected yet".to_string())
+        }
+    }
+
+    pub fn submit_text(&self, text: &str) -> Result<(), String> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+        self.tts.stop();
+        self.task_busy_atomic.store(true, Ordering::Relaxed);
+        {
+            let mut snap = self.snapshot.lock().unwrap();
+            snap.phase = "working".into();
+            snap.status_label = "WORKING".into();
+            snap.active_task = trimmed.to_string();
+        }
+        self.send_ws_json(json!({
+            "type": "input.text.append",
+            "data": { "text": trimmed }
+        }))
+    }
+
+    pub fn set_live_mic(&self, enabled: bool) -> Result<(), String> {
+        self.live_mic_atomic.store(enabled, Ordering::Relaxed);
+        if !enabled {
+            self.tts.stop();
+        }
+        {
+            let mut snap = self.snapshot.lock().unwrap();
+            snap.live_mic = enabled;
+            if !enabled && (snap.phase == "idle" || snap.phase == "hearing") {
+                snap.phase = "paused".into();
+                snap.status_label = "PAUSED".into();
+            } else if enabled && snap.phase == "paused" {
+                snap.phase = "idle".into();
+                snap.status_label = "LISTENING".into();
+            }
+        }
+        let etype = if enabled { "live.start" } else { "live.stop" };
+        self.send_ws_json(json!({ "type": etype, "data": {} }))
+    }
+
+    pub fn set_tts_enabled(&self, enabled: bool) {
+        self.tts.enabled.store(enabled, Ordering::Relaxed);
+        if !enabled {
+            self.tts.stop();
+        }
+        {
+            let mut snap = self.snapshot.lock().unwrap();
+            snap.tts_enabled = enabled;
+        }
+        let mut patch = Map::new();
+        patch.insert("tts_enabled".into(), Value::Bool(enabled));
+        let _ = save_local_settings(&self.supervisor.data_dir, &patch);
+    }
+
+    pub fn stop_active(&self) -> Result<(), String> {
+        self.tts.stop();
+        self.task_busy_atomic.store(false, Ordering::Relaxed);
+        {
+            let mut snap = self.snapshot.lock().unwrap();
+            snap.active_task.clear();
+            snap.phase = if snap.live_mic { "idle".into() } else { "paused".into() };
+            snap.status_label = if snap.live_mic { "LISTENING".into() } else { "PAUSED".into() };
+        }
+        self.send_ws_json(json!({
+            "type": "computer.input.nack",
+            "data": { "scope": "user_stop" }
+        }))
+    }
+
+    pub async fn sync_saved_settings_to_brain(&self) {
+        let saved = load_local_settings(&self.supervisor.data_dir);
+        if saved.is_empty() {
+            return;
+        }
+        let mut llm = Map::new();
+        if let Some(v) = saved.get("url").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            llm.insert("base_url".into(), Value::String(v.to_string()));
+        }
+        if let Some(v) = saved.get("model").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            llm.insert("model".into(), Value::String(v.to_string()));
+        }
+        if let Some(v) = saved.get("token").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            llm.insert("api_key".into(), Value::String(v.to_string()));
+        }
+
+        let mut asr = Map::new();
+        if let Some(v) = saved.get("asr_mode").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            asr.insert("mode".into(), Value::String(v.to_string()));
+        }
+        if let Some(v) = saved.get("asr_language").and_then(Value::as_str) {
+            asr.insert("language".into(), Value::String(v.to_string()));
+        }
+        if let Some(v) = saved.get("asr_api_key").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            asr.insert("api_key".into(), Value::String(v.to_string()));
+        }
+
+        let mut cap = Map::new();
+        if let Some(v) = saved.get("capture_mode").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            cap.insert("mode".into(), Value::String(v.to_string()));
+        }
+
+        if llm.is_empty() && asr.is_empty() && cap.is_empty() {
+            return;
+        }
+        let body = json!({ "llm": llm, "asr": asr, "capture": cap });
+        let _ = self
+            .http
+            .post(self.supervisor.config_url())
+            .json(&body)
+            .send()
+            .await;
+    }
+}
+
+pub fn spawn_session_worker(app: AppHandle, bridge: Arc<SessionBridge>, dry_run: bool) {
+    // 1. Start WASAPI 24kHz live microphone + CoreAudio speaker echo gate worker
+    let spk_peak = spawn_speaker_peak_monitor(bridge.stop_workers.clone());
+    let (mic_tx, mut mic_rx) = mpsc::unbounded_channel::<MicChunk>();
+    let app_lvl = app.clone();
+    let lvl_cb = Arc::new(move |lvl: f32| {
+        let _ = app_lvl.emit_to("island", "island://mic-level", json!({ "level": lvl }));
+    });
+    spawn_wasapi_mic_worker(
+        bridge.live_mic_atomic.clone(),
+        bridge.tts.busy.clone(),
+        spk_peak,
+        bridge.stop_workers.clone(),
+        mic_tx,
+        lvl_cb,
+    );
+
+    let bridge_mic = bridge.clone();
+    tauri::async_runtime::spawn(async move {
+        let aud_seq = AtomicU32::new(0);
+        while let Some(chunk) = mic_rx.recv().await {
+            if !bridge_mic.live_mic_atomic.load(Ordering::Relaxed) {
+                continue;
+            }
+            let seq = aud_seq.fetch_add(1, Ordering::Relaxed) + 1;
+            let pkt = pack_media_packet(2, bridge_mic.elapsed_session_secs(), seq, &chunk.pcm24k);
+            let _ = bridge_mic.send_ws_binary(pkt);
+        }
+    });
+
+    // 2. Start dedicated DXGI Desktop Duplication (GDI fallback) screen stream worker
+    let (fresh_tx, fresh_rx) = std::sync::mpsc::channel::<String>();
+    *bridge.fresh_req_tx.lock().unwrap() = Some(fresh_tx);
+    spawn_dxgi_stream_thread(app.clone(), bridge.clone(), fresh_rx);
+
+    // 3. Main Brain supervisor & /v1/session WebSocket loop
+    tauri::async_runtime::spawn(async move {
+        if let Err(err) = bridge
+            .supervisor
+            .ensure_brain_running(&bridge.http, dry_run)
+            .await
+        {
+            {
+                let mut snap = bridge.snapshot.lock().unwrap();
+                snap.connected = false;
+                snap.phase = "offline".into();
+                snap.status_label = "OFFLINE".into();
+                snap.bubble_text = err;
+            }
+            emit_snapshot(&app, &bridge);
+        } else {
+            bridge.sync_saved_settings_to_brain().await;
+        }
+
+        let ws_url = bridge.supervisor.ws_url();
+        let mut task_ring: VecDeque<TaskEntry> = VecDeque::with_capacity(32);
+
+        loop {
+            match connect_async(&ws_url).await {
+                Ok((ws_stream, _)) => {
+                    *bridge.session_t0.lock().unwrap() = Instant::now();
+                    let (mut write, mut read) = ws_stream.split();
+                    let (tx, mut rx) = mpsc::unbounded_channel::<WsOutPacket>();
+                    {
+                        *bridge.ws_tx.lock().unwrap() = Some(tx.clone());
+                    }
+
+                    let live_pref = bridge.live_mic_atomic.load(Ordering::Relaxed);
+                    let hello = json!({
+                        "type": "session.create",
+                        "data": {
+                            "mode": if dry_run { "dry-run" } else { "drive" },
+                            "modes": ["drive", "dry-run"],
+                            "live": live_pref,
+                            "capabilities": ["virtual_cursor"]
+                        }
+                    });
+                    let _ = tx.send(WsOutPacket::Text(hello.to_string()));
+
+                    let writer = tokio::spawn(async move {
+                        while let Some(pkt) = rx.recv().await {
+                            let ws_msg = match pkt {
+                                WsOutPacket::Text(s) => Message::Text(s.into()),
+                                WsOutPacket::Binary(b) => Message::Binary(b.into()),
+                            };
+                            if write.send(ws_msg).await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+
+                    while let Some(frame_res) = read.next().await {
+                        let Ok(msg) = frame_res else { break };
+                        let Message::Text(raw_txt) = msg else { continue };
+                        let Ok(parsed) = serde_json::from_str::<Value>(&raw_txt) else {
+                            continue;
+                        };
+                        let etype = parsed.get("type").and_then(Value::as_str).unwrap_or("");
+                        let data = parsed.get("data").cloned().unwrap_or_else(|| json!({}));
+
+                        handle_brain_event(&app, &bridge, &mut task_ring, etype, &data, &tx).await;
+                    }
+
+                    {
+                        *bridge.ws_tx.lock().unwrap() = None;
+                        bridge.task_busy_atomic.store(false, Ordering::Relaxed);
+                        let mut snap = bridge.snapshot.lock().unwrap();
+                        snap.connected = false;
+                        snap.phase = "offline".into();
+                        snap.status_label = "RECONNECTING".into();
+                        snap.active_task.clear();
+                    }
+                    writer.abort();
+                    emit_snapshot(&app, &bridge);
+                }
+                Err(_) => {
+                    let mut snap = bridge.snapshot.lock().unwrap();
+                    snap.connected = false;
+                    snap.phase = "offline".into();
+                    snap.status_label = "OFFLINE".into();
+                    drop(snap);
+                    emit_snapshot(&app, &bridge);
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(1400)).await;
+        }
+    });
+}
+
+fn spawn_dxgi_stream_thread(
+    app: AppHandle,
+    bridge: Arc<SessionBridge>,
+    fresh_rx: std::sync::mpsc::Receiver<String>,
+) {
+    thread::Builder::new()
+        .name("yu-dxgi-stream".into())
+        .spawn(move || {
+            let mut dxgi_slot: Option<DxgiScreenCapturer> = None;
+            let mut prev_grid: Option<[i16; GRID_W * GRID_H]> = None;
+            let mut seq: u32 = 0;
+            let mut last_sent_at = Instant::now() - Duration::from_secs(10);
+            let mut last_backend_reported = String::new();
+
+            while !bridge.stop_workers.load(Ordering::Relaxed) {
+                let connected = bridge.snapshot.lock().unwrap().connected;
+                if !connected {
+                    prev_grid = None;
+                    thread::sleep(Duration::from_millis(250));
+                    continue;
+                }
+
+                // Handle urgent post-action fresh_frame requests immediately
+                while let Ok(req_id) = fresh_rx.try_recv() {
+                    let (mode, disp, edge, qual) = {
+                        let c = bridge.capture_cfg.lock().unwrap();
+                        (c.mode.clone(), c.display, c.max_edge, c.jpeg_quality)
+                    };
+                    match capture_screen_with_fallback(&mut dxgi_slot, &mode, disp, edge, qual) {
+                        Ok(fr) => {
+                            seq = seq.wrapping_add(1).max(1);
+                            prev_grid = Some(fr.gray_grid);
+                            last_sent_at = Instant::now();
+                            *bridge.latest_mapping.lock().unwrap() = Some(fr.mapping);
+                            let bin = pack_media_packet(
+                                1,
+                                bridge.elapsed_session_secs(),
+                                seq,
+                                &fr.jpeg_bytes,
+                            );
+                            let _ = bridge.send_ws_binary(bin);
+                            let _ = bridge.send_ws_json(json!({
+                                "type": "media.frame.result",
+                                "data": { "request_id": req_id, "ok": true, "seq": seq }
+                            }));
+                        }
+                        Err(_) => {
+                            let _ = bridge.send_ws_json(json!({
+                                "type": "media.frame.result",
+                                "data": { "request_id": req_id, "ok": false }
+                            }));
+                        }
+                    }
+                }
+
+                let busy = bridge.task_busy_atomic.load(Ordering::Relaxed);
+                let interval = if busy {
+                    Duration::from_millis(140)
+                } else {
+                    Duration::from_millis(550)
+                };
+
+                let (mode, disp, edge, qual) = {
+                    let c = bridge.capture_cfg.lock().unwrap();
+                    (c.mode.clone(), c.display, c.max_edge, c.jpeg_quality)
+                };
+
+                if let Ok(fr) = capture_screen_with_fallback(&mut dxgi_slot, &mode, disp, edge, qual)
+                {
+                    if fr.backend != last_backend_reported {
+                        last_backend_reported = fr.backend.to_string();
+                        bridge.snapshot.lock().unwrap().capture_backend =
+                            last_backend_reported.clone();
+                        emit_snapshot(&app, &bridge);
+                    }
+
+                    let (ratio, rect) = compute_grid_diff(
+                        prev_grid.as_ref(),
+                        &fr.gray_grid,
+                        fr.mapping.frame_w,
+                        fr.mapping.frame_h,
+                    );
+                    let min_ratio = if busy { 0.012 } else { 0.028 };
+                    let heartbeat_due = last_sent_at.elapsed() >= Duration::from_millis(4500);
+
+                    if prev_grid.is_none() || ratio >= min_ratio || heartbeat_due {
+                        seq = seq.wrapping_add(1).max(1);
+                        prev_grid = Some(fr.gray_grid);
+                        last_sent_at = Instant::now();
+                        *bridge.latest_mapping.lock().unwrap() = Some(fr.mapping);
+
+                        let bin = pack_media_packet(
+                            1,
+                            bridge.elapsed_session_secs(),
+                            seq,
+                            &fr.jpeg_bytes,
+                        );
+                        if bridge.send_ws_binary(bin).is_ok() {
+                            let _ = bridge.send_ws_json(json!({
+                                "type": "media.frame.meta",
+                                "data": {
+                                    "seq": seq,
+                                    "width": fr.mapping.frame_w,
+                                    "height": fr.mapping.frame_h,
+                                    "display": disp,
+                                    "change_ratio": (ratio * 10000.0).round() / 10000.0,
+                                    "change_rect": rect
+                                }
+                            }));
+                        }
+                    }
+                }
+
+                thread::sleep(interval);
+            }
+        })
+        .ok();
+}
+
+fn emit_snapshot(app: &AppHandle, bridge: &SessionBridge) {
+    let snap = bridge.current_snapshot();
+    let _ = app.emit_to("island", "island://state", snap);
+}
+
+fn map_label_to_phase(label: &str, live_mic: bool) -> (&'static str, String) {
+    let low = label.trim().to_ascii_lowercase();
+    if low.contains("hear") || low.contains("speak") {
+        ("hearing", "HEARING".into())
+    } else if low.contains("think") || low.contains("plan") || low.contains("reflect") {
+        ("thinking", "THINKING".into())
+    } else if low.contains("work") || low.contains("act") || low.contains("run") {
+        ("working", "WORKING".into())
+    } else if low.contains("pause") || (!live_mic && (low.contains("idle") || low.contains("listen"))) {
+        ("paused", "PAUSED".into())
+    } else {
+        ("idle", if live_mic { "LISTENING".into() } else { "IDLE".into() })
+    }
+}
+
+async fn handle_brain_event(
+    app: &AppHandle,
+    bridge: &Arc<SessionBridge>,
+    task_ring: &mut VecDeque<TaskEntry>,
+    etype: &str,
+    d: &Value,
+    tx: &mpsc::UnboundedSender<WsOutPacket>,
+) {
+    match etype {
+        "session.created" => {
+            bridge.task_busy_atomic.store(false, Ordering::Relaxed);
+            let mut snap = bridge.snapshot.lock().unwrap();
+            snap.connected = true;
+            snap.session_id = d
+                .get("session")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            snap.active_task.clear();
+            let (ph, lbl) = if snap.live_mic {
+                ("idle", "LISTENING".to_string())
+            } else {
+                ("paused", "PAUSED".to_string())
+            };
+            snap.phase = ph.into();
+            snap.status_label = lbl;
+            drop(snap);
+            emit_snapshot(app, bridge);
+        }
+        "live.state" => {
+            let on = d.get("on").and_then(Value::as_bool).unwrap_or(false);
+            bridge.live_mic_atomic.store(on, Ordering::Relaxed);
+            if !on {
+                bridge.tts.stop();
+            }
+            let mut snap = bridge.snapshot.lock().unwrap();
+            snap.live_mic = on;
+            if !on && (snap.phase == "idle" || snap.phase == "hearing") {
+                snap.phase = "paused".into();
+                snap.status_label = "PAUSED".into();
+            } else if on && snap.phase == "paused" {
+                snap.phase = "idle".into();
+                snap.status_label = "LISTENING".into();
+            }
+            drop(snap);
+            emit_snapshot(app, bridge);
+        }
+        "computer.label.updated" => {
+            let raw_lbl = d
+                .get("detail")
+                .and_then(Value::as_str)
+                .or_else(|| d.get("label").and_then(Value::as_str))
+                .unwrap_or("Listening");
+            let mut snap = bridge.snapshot.lock().unwrap();
+            let (ph, norm_lbl) = map_label_to_phase(raw_lbl, snap.live_mic);
+            bridge
+                .task_busy_atomic
+                .store(ph == "working" || ph == "thinking", Ordering::Relaxed);
+            snap.phase = ph.into();
+            snap.status_label = norm_lbl;
+            drop(snap);
+            emit_snapshot(app, bridge);
+        }
+        "live.activity" => {
+            let active = d.get("active").and_then(Value::as_bool).unwrap_or(false);
+            if active {
+                bridge.tts.stop();
+            }
+            let mut snap = bridge.snapshot.lock().unwrap();
+            if active {
+                snap.phase = "hearing".into();
+                snap.status_label = "HEARING".into();
+            } else if snap.phase == "hearing" {
+                snap.phase = if snap.live_mic { "idle".into() } else { "paused".into() };
+                snap.status_label = if snap.live_mic { "LISTENING".into() } else { "PAUSED".into() };
+            }
+            drop(snap);
+            emit_snapshot(app, bridge);
+        }
+        "live.transcript" => {
+            let txt = d.get("text").and_then(Value::as_str).unwrap_or("").trim();
+            let is_final = d.get("final").and_then(Value::as_bool).unwrap_or(false);
+            if !txt.is_empty() {
+                let mut snap = bridge.snapshot.lock().unwrap();
+                snap.transcript = txt.to_string();
+                snap.transcript_final = is_final;
+                if !is_final {
+                    snap.phase = "hearing".into();
+                    snap.status_label = "HEARING".into();
+                }
+                drop(snap);
+                emit_snapshot(app, bridge);
+            }
+        }
+        "say" => {
+            let txt = d.get("text").and_then(Value::as_str).unwrap_or("").trim();
+            if !txt.is_empty() {
+                {
+                    let mut snap = bridge.snapshot.lock().unwrap();
+                    snap.bubble_text = txt.to_string();
+                }
+                if !txt.starts_with("Opening ") {
+                    bridge.tts.speak(txt);
+                }
+                let _ = app.emit_to("island", "island://bubble", json!({ "text": txt, "kind": "reply" }));
+                emit_snapshot(app, bridge);
+            }
+        }
+        "error" => {
+            let msg = d.get("message").and_then(Value::as_str).unwrap_or("").trim();
+            if !msg.is_empty() {
+                {
+                    let mut snap = bridge.snapshot.lock().unwrap();
+                    snap.bubble_text = msg.to_string();
+                }
+                let _ = app.emit_to("island", "island://bubble", json!({ "text": msg, "kind": "error" }));
+                emit_snapshot(app, bridge);
+            }
+        }
+        "task.updated" | "task.outcome" => {
+            let tid = d
+                .get("task_id")
+                .and_then(|v| {
+                    v.as_str()
+                        .map(String::from)
+                        .or_else(|| v.as_i64().map(|n| n.to_string()))
+                })
+                .unwrap_or_default();
+            if !tid.is_empty() {
+                let title = d.get("title").and_then(Value::as_str).unwrap_or("").to_string();
+                let state = d.get("state").and_then(Value::as_str).unwrap_or("active").to_string();
+                let outcome = d.get("outcome").and_then(Value::as_str).unwrap_or("").to_string();
+                let note = d
+                    .get("notes")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| arr.last())
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+
+                if let Some(existing) = task_ring.iter_mut().find(|t| t.task_id == tid) {
+                    if !title.is_empty() {
+                        existing.title = title;
+                    }
+                    existing.state = state.clone();
+                    if !outcome.is_empty() {
+                        existing.outcome = outcome;
+                    }
+                    if !note.is_empty() {
+                        existing.note = note;
+                    }
+                } else {
+                    if task_ring.len() >= 30 {
+                        task_ring.pop_back();
+                    }
+                    task_ring.push_front(TaskEntry {
+                        task_id: tid,
+                        title,
+                        state: state.clone(),
+                        outcome,
+                        note,
+                    });
+                }
+
+                let mut snap = bridge.snapshot.lock().unwrap();
+                snap.tasks = task_ring.iter().cloned().collect();
+                if let Some(active) = task_ring.iter().find(|t| t.state == "active") {
+                    bridge.task_busy_atomic.store(true, Ordering::Relaxed);
+                    snap.active_task = active.title.clone();
+                    snap.phase = "working".into();
+                    snap.status_label = "WORKING".into();
+                } else {
+                    bridge.task_busy_atomic.store(false, Ordering::Relaxed);
+                    snap.active_task.clear();
+                }
+                drop(snap);
+                emit_snapshot(app, bridge);
+            }
+        }
+        "ink.draw" => {
+            let _ = app.emit_to("overlay", "overlay://ink", d.clone());
+        }
+        "cursor.move" => {
+            let _ = app.emit_to("overlay", "overlay://cursor", d.clone());
+        }
+        "touch.ripple" => {
+            let _ = app.emit_to("overlay", "overlay://ripple", d.clone());
+        }
+        "media.frame.request" => {
+            let req_id = d
+                .get("request_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let sent = if let Some(ftx) = bridge.fresh_req_tx.lock().unwrap().as_ref() {
+                ftx.send(req_id.clone()).is_ok()
+            } else {
+                false
+            };
+            if !sent {
+                let _ = tx.send(WsOutPacket::Text(
+                    json!({
+                        "type": "media.frame.result",
+                        "data": { "request_id": req_id, "ok": false }
+                    })
+                    .to_string(),
+                ));
+            }
+        }
+        "computer.commands" => {
+            let mapping = *bridge.latest_mapping.lock().unwrap();
+            let mut results = Vec::new();
+            if let Some(cmds) = d.get("cmds").and_then(Value::as_array) {
+                for item in cmds {
+                    let cid = item
+                        .get("cmd_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let line = item
+                        .get("line")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let is_dry = item.get("mode").and_then(Value::as_str) == Some("dry-run");
+
+                    if let (Some(tgt), Some(map)) = (item.get("target"), mapping) {
+                        if let (Some(tx_px), Some(ty_px)) = (
+                            tgt.get("x").and_then(Value::as_f64),
+                            tgt.get("y").and_then(Value::as_f64),
+                        ) {
+                            let nx = (tx_px / (map.frame_w.max(1) as f64)).clamp(0.0, 1.0);
+                            let ny = (ty_px / (map.frame_h.max(1) as f64)).clamp(0.0, 1.0);
+                            let verb_head = line.split_whitespace().next().unwrap_or("move");
+                            let _ = app.emit_to(
+                                "overlay",
+                                "overlay://cursor",
+                                json!({ "nx": nx, "ny": ny, "verb": verb_head }),
+                            );
+                        }
+                    }
+
+                    let t0 = Instant::now();
+                    let exec_res =
+                        tokio::task::spawn_blocking(move || execute_wire_command(&line, mapping, is_dry))
+                            .await
+                            .unwrap_or_else(|e| Err(format!("join error: {e}")));
+                    let exec_ms = (t0.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
+
+                    match exec_res {
+                        Ok(()) => {
+                            results.push(json!({
+                                "cmd_id": cid,
+                                "ok": true,
+                                "error": Value::Null,
+                                "exec_ms": exec_ms
+                            }));
+                        }
+                        Err(err_msg) => {
+                            if err_msg.contains("Windows UIPI") {
+                                let _ = app.emit_to(
+                                    "island",
+                                    "island://bubble",
+                                    json!({
+                                        "text": "目标窗口为管理员权限 (Windows UIPI 拦截)，可在设置面板点击「管理员重启」接管。",
+                                        "kind": "error"
+                                    }),
+                                );
+                            }
+                            results.push(json!({
+                                "cmd_id": cid,
+                                "ok": false,
+                                "error": err_msg,
+                                "exec_ms": exec_ms
+                            }));
+                        }
+                    }
+                }
+            }
+            let _ = tx.send(WsOutPacket::Text(
+                json!({
+                    "type": "computer.command.results",
+                    "data": { "results": results }
+                })
+                .to_string(),
+            ));
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::map_label_to_phase;
+
+    #[test]
+    fn phase_mapping_tracks_mic_and_activity_labels() {
+        assert_eq!(
+            map_label_to_phase("Listening", true),
+            ("idle", "LISTENING".to_string())
+        );
+        assert_eq!(
+            map_label_to_phase("Listening", false),
+            ("paused", "PAUSED".to_string())
+        );
+        assert_eq!(
+            map_label_to_phase("Hearing", true),
+            ("hearing", "HEARING".to_string())
+        );
+        assert_eq!(
+            map_label_to_phase("Thinking", true),
+            ("thinking", "THINKING".to_string())
+        );
+        assert_eq!(
+            map_label_to_phase("Action", true),
+            ("working", "WORKING".to_string())
+        );
+    }
+}

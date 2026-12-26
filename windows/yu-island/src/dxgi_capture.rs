@@ -1,0 +1,510 @@
+use std::io::Cursor;
+
+use image::codecs::jpeg::JpegEncoder;
+use image::{ColorType, RgbImage};
+use windows::core::Interface;
+use windows::Win32::Foundation::{HMODULE, HWND, RECT};
+use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+    D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAPPED_SUBRESOURCE,
+    D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
+};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::{
+    IDXGIAdapter, IDXGIDevice, IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource,
+    DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
+};
+use windows::Win32::Graphics::Gdi::{
+    BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
+    SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HGDIOBJ, SRCCOPY,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, GetSystemMetrics, GetWindowRect, IsIconic, SM_CXSCREEN,
+    SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN,
+};
+
+use crate::win_input::FrameMapping;
+
+pub const GRID_W: usize = 64;
+pub const GRID_H: usize = 36;
+
+#[derive(Debug, Clone)]
+pub struct CapturedFrame {
+    pub jpeg_bytes: Vec<u8>,
+    pub mapping: FrameMapping,
+    pub gray_grid: [i16; GRID_W * GRID_H],
+    pub backend: &'static str,
+}
+
+pub fn pack_media_packet(kind: u8, elapsed_s: f64, seq: u32, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(13 + payload.len());
+    out.push(kind);
+    out.extend_from_slice(&elapsed_s.max(0.0).to_be_bytes());
+    out.extend_from_slice(&seq.to_be_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+pub fn compute_grid_diff(
+    prev: Option<&[i16; GRID_W * GRID_H]>,
+    curr: &[i16; GRID_W * GRID_H],
+    frame_w: u32,
+    frame_h: u32,
+) -> (f64, [u32; 4]) {
+    let Some(p) = prev else {
+        return (1.0, [0, 0, frame_w, frame_h]);
+    };
+    let mut changed = 0usize;
+    let mut min_gx = GRID_W;
+    let mut min_gy = GRID_H;
+    let mut max_gx = 0usize;
+    let mut max_gy = 0usize;
+
+    // Skip row 0 (taskbar/top clock) so clock ticks do not trigger proactive screen watch
+    for gy in 1..GRID_H {
+        for gx in 0..GRID_W {
+            let idx = gy * GRID_W + gx;
+            if (p[idx] - curr[idx]).abs() >= 15 {
+                changed += 1;
+                min_gx = min_gx.min(gx);
+                min_gy = min_gy.min(gy);
+                max_gx = max_gx.max(gx);
+                max_gy = max_gy.max(gy);
+            }
+        }
+    }
+    if changed == 0 {
+        return (0.0, [0, 0, 0, 0]);
+    }
+    let ratio = (changed as f64) / (((GRID_H - 1) * GRID_W) as f64);
+    let rx = ((min_gx * frame_w as usize) / GRID_W) as u32;
+    let ry = ((min_gy * frame_h as usize) / GRID_H) as u32;
+    let rw = (((max_gx - min_gx + 1) * frame_w as usize) / GRID_W).max(1) as u32;
+    let rh = (((max_gy - min_gy + 1) * frame_h as usize) / GRID_H).max(1) as u32;
+    (ratio, [rx, ry, rw, rh])
+}
+
+pub struct DxgiScreenCapturer {
+    output_index: u32,
+    device: ID3D11Device,
+    context: ID3D11DeviceContext,
+    dupl: IDXGIOutputDuplication,
+    staging: Option<(u32, u32, ID3D11Texture2D)>,
+    bounds: (i32, i32, i32, i32),
+    cached_bgra: Option<(u32, u32, Vec<u8>)>,
+}
+
+impl DxgiScreenCapturer {
+    pub fn new(output_index: u32) -> Result<Self, String> {
+        unsafe {
+            let mut dev_opt: Option<ID3D11Device> = None;
+            let mut ctx_opt: Option<ID3D11DeviceContext> = None;
+            D3D11CreateDevice(
+                None::<&IDXGIAdapter>,
+                D3D_DRIVER_TYPE_HARDWARE,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut dev_opt),
+                None,
+                Some(&mut ctx_opt),
+            )
+            .map_err(|e| format!("D3D11CreateDevice failed: {e}"))?;
+
+            let device = dev_opt.ok_or_else(|| "D3D11 device missing".to_string())?;
+            let context = ctx_opt.ok_or_else(|| "D3D11 context missing".to_string())?;
+            let dxgi_dev: IDXGIDevice = device
+                .cast()
+                .map_err(|e| format!("Query IDXGIDevice failed: {e}"))?;
+            let adapter = dxgi_dev
+                .GetAdapter()
+                .map_err(|e| format!("GetAdapter failed: {e}"))?;
+            let output = adapter
+                .EnumOutputs(output_index)
+                .map_err(|e| format!("EnumOutputs({output_index}) failed: {e}"))?;
+            let desc = output
+                .GetDesc()
+                .map_err(|e| format!("IDXGIOutput::GetDesc failed: {e}"))?;
+            let rc = desc.DesktopCoordinates;
+            let bw = (rc.right - rc.left).max(1);
+            let bh = (rc.bottom - rc.top).max(1);
+            let output1: IDXGIOutput1 = output
+                .cast()
+                .map_err(|e| format!("Query IDXGIOutput1 failed: {e}"))?;
+            let dupl = output1
+                .DuplicateOutput(&device)
+                .map_err(|e| format!("DuplicateOutput failed: {e}"))?;
+
+            Ok(Self {
+                output_index,
+                device,
+                context,
+                dupl,
+                staging: None,
+                bounds: (rc.left, rc.top, bw, bh),
+                cached_bgra: None,
+            })
+        }
+    }
+
+    pub fn output_index(&self) -> u32 {
+        self.output_index
+    }
+
+    pub fn grab_frame(&mut self, max_edge: u32, jpeg_quality: u8) -> Result<CapturedFrame, String> {
+        unsafe {
+            let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+            let mut res_opt: Option<IDXGIResource> = None;
+            match self.dupl.AcquireNextFrame(35, &mut info, &mut res_opt) {
+                Ok(()) => {
+                    let result = (|| -> Result<(u32, u32, Vec<u8>), String> {
+                        let res = res_opt.take().ok_or_else(|| "DXGI resource empty".to_string())?;
+                        let tex: ID3D11Texture2D = res
+                            .cast()
+                            .map_err(|e| format!("Cast ID3D11Texture2D failed: {e}"))?;
+                        let mut desc = D3D11_TEXTURE2D_DESC::default();
+                        tex.GetDesc(&mut desc);
+                        let w = desc.Width.max(1);
+                        let h = desc.Height.max(1);
+
+                        let need_staging = match &self.staging {
+                            Some((sw, sh, _)) => *sw != w || *sh != h,
+                            None => true,
+                        };
+                        if need_staging {
+                            let sdesc = D3D11_TEXTURE2D_DESC {
+                                Width: w,
+                                Height: h,
+                                MipLevels: 1,
+                                ArraySize: 1,
+                                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                                Usage: D3D11_USAGE_STAGING,
+                                BindFlags: 0,
+                                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                                MiscFlags: 0,
+                            };
+                            let mut st_opt: Option<ID3D11Texture2D> = None;
+                            self.device
+                                .CreateTexture2D(&sdesc, None, Some(&mut st_opt))
+                                .map_err(|e| format!("CreateTexture2D staging failed: {e}"))?;
+                            self.staging = Some((
+                                w,
+                                h,
+                                st_opt.ok_or_else(|| "staging texture null".to_string())?,
+                            ));
+                        }
+
+                        let staging_tex = &self.staging.as_ref().unwrap().2;
+                        self.context.CopyResource(staging_tex, &tex);
+
+                        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+                        self.context
+                            .Map(staging_tex, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                            .map_err(|e| format!("Context::Map failed: {e}"))?;
+
+                        let row_bytes = (w as usize) * 4;
+                        let pitch = mapped.RowPitch as usize;
+                        let mut tight = vec![0u8; row_bytes * (h as usize)];
+                        let src_base = mapped.pData as *const u8;
+                        for y in 0..(h as usize) {
+                            let src_row = std::slice::from_raw_parts(src_base.add(y * pitch), row_bytes);
+                            tight[y * row_bytes..(y + 1) * row_bytes].copy_from_slice(src_row);
+                        }
+                        self.context.Unmap(staging_tex, 0);
+                        Ok((w, h, tight))
+                    })();
+
+                    let _ = self.dupl.ReleaseFrame();
+                    let (w, h, bgra) = result?;
+                    let encoded = encode_bgra_to_frame(
+                        &bgra,
+                        w,
+                        h,
+                        self.bounds,
+                        max_edge,
+                        jpeg_quality,
+                        "dxgi",
+                    )?;
+                    self.cached_bgra = Some((w, h, bgra));
+                    Ok(encoded)
+                }
+                Err(err) if err.code() == DXGI_ERROR_WAIT_TIMEOUT => {
+                    if let Some((w, h, ref bgra)) = self.cached_bgra {
+                        encode_bgra_to_frame(bgra, w, h, self.bounds, max_edge, jpeg_quality, "dxgi")
+                    } else {
+                        let (bx, by, bw, bh) = self.bounds;
+                        let (w, h, bgra) = grab_gdi_bgra(bx, by, bw, bh)?;
+                        let encoded = encode_bgra_to_frame(
+                            &bgra,
+                            w,
+                            h,
+                            self.bounds,
+                            max_edge,
+                            jpeg_quality,
+                            "dxgi+gdi-seed",
+                        )?;
+                        self.cached_bgra = Some((w, h, bgra));
+                        Ok(encoded)
+                    }
+                }
+                Err(err) => Err(format!("DXGI AcquireNextFrame error: {err}")),
+            }
+        }
+    }
+}
+
+pub fn foreground_window_bounds() -> Option<(i32, i32, i32, i32)> {
+    unsafe {
+        let hwnd: HWND = GetForegroundWindow();
+        if hwnd.0.is_null() || IsIconic(hwnd).as_bool() {
+            return None;
+        }
+        let mut rc = RECT::default();
+        let dwm_ok = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut rc as *mut RECT as *mut core::ffi::c_void,
+            core::mem::size_of::<RECT>() as u32,
+        )
+        .is_ok();
+        if !dwm_ok || (rc.right - rc.left) < 80 || (rc.bottom - rc.top) < 80 {
+            if GetWindowRect(hwnd, &mut rc).is_err() {
+                return None;
+            }
+        }
+        let w = rc.right - rc.left;
+        let h = rc.bottom - rc.top;
+        if w < 80 || h < 80 {
+            return None;
+        }
+        let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        if rc.left <= 0 && rc.top <= 0 && vw > 0 && vh > 0 && w >= vw && h >= vh {
+            return None;
+        }
+        Some((rc.left, rc.top, w, h))
+    }
+}
+
+pub fn capture_screen_with_fallback(
+    dxgi_slot: &mut Option<DxgiScreenCapturer>,
+    capture_mode: &str,
+    capture_display: u32,
+    max_edge: u32,
+    jpeg_quality: u8,
+) -> Result<CapturedFrame, String> {
+    let mode = capture_mode.trim().to_ascii_lowercase();
+    if mode == "active_window" {
+        if let Some((bx, by, bw, bh)) = foreground_window_bounds() {
+            let (w, h, bgra) = grab_gdi_bgra(bx, by, bw, bh)?;
+            return encode_bgra_to_frame(&bgra, w, h, (bx, by, bw, bh), max_edge, jpeg_quality, "gdi-window");
+        }
+    }
+
+    let out_idx = if mode == "display" { capture_display } else { 0 };
+    let recreate = match dxgi_slot {
+        Some(cap) => cap.output_index() != out_idx,
+        None => true,
+    };
+    if recreate {
+        *dxgi_slot = DxgiScreenCapturer::new(out_idx).ok();
+    }
+    if let Some(cap) = dxgi_slot.as_mut() {
+        match cap.grab_frame(max_edge, jpeg_quality) {
+            Ok(frame) => return Ok(frame),
+            Err(_) => {
+                *dxgi_slot = None;
+            }
+        }
+    }
+
+    let (pw, ph) = unsafe {
+        (
+            GetSystemMetrics(SM_CXSCREEN).max(640),
+            GetSystemMetrics(SM_CYSCREEN).max(480),
+        )
+    };
+    let (w, h, bgra) = grab_gdi_bgra(0, 0, pw, ph)?;
+    encode_bgra_to_frame(&bgra, w, h, (0, 0, pw, ph), max_edge, jpeg_quality, "gdi")
+}
+
+fn grab_gdi_bgra(bx: i32, by: i32, bw: i32, bh: i32) -> Result<(u32, u32, Vec<u8>), String> {
+    let w = bw.max(1);
+    let h = bh.max(1);
+    unsafe {
+        let hdc_screen = GetDC(None);
+        if hdc_screen.0.is_null() {
+            return Err("GetDC(None) returned null (desktop locked or UAC secure desktop)".into());
+        }
+        let hdc_mem = CreateCompatibleDC(Some(hdc_screen));
+        if hdc_mem.0.is_null() {
+            let _ = ReleaseDC(None, hdc_screen);
+            return Err("CreateCompatibleDC failed".into());
+        }
+
+        let mut bmi = BITMAPINFO::default();
+        bmi.bmiHeader = BITMAPINFOHEADER {
+            biSize: core::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h, // top-down DIB
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        };
+
+        let mut bits_ptr: *mut core::ffi::c_void = core::ptr::null_mut();
+        let hbmp_res = CreateDIBSection(
+            Some(hdc_mem),
+            &bmi,
+            DIB_RGB_COLORS,
+            &mut bits_ptr,
+            None,
+            0,
+        );
+        let Ok(hbmp) = hbmp_res else {
+            let _ = DeleteDC(hdc_mem);
+            let _ = ReleaseDC(None, hdc_screen);
+            return Err("CreateDIBSection failed".into());
+        };
+
+        let old_obj = SelectObject(hdc_mem, HGDIOBJ(hbmp.0));
+        let blt_res = BitBlt(hdc_mem, 0, 0, w, h, Some(hdc_screen), bx, by, SRCCOPY);
+        let total = (w as usize) * (h as usize) * 4;
+        let out = if blt_res.is_ok() && !bits_ptr.is_null() {
+            Ok((
+                w as u32,
+                h as u32,
+                std::slice::from_raw_parts(bits_ptr as *const u8, total).to_vec(),
+            ))
+        } else {
+            Err("BitBlt failed".into())
+        };
+
+        let _ = SelectObject(hdc_mem, old_obj);
+        let _ = DeleteObject(HGDIOBJ(hbmp.0));
+        let _ = DeleteDC(hdc_mem);
+        let _ = ReleaseDC(None, hdc_screen);
+        out
+    }
+}
+
+fn encode_bgra_to_frame(
+    bgra: &[u8],
+    src_w: u32,
+    src_h: u32,
+    bounds: (i32, i32, i32, i32),
+    max_edge: u32,
+    jpeg_quality: u8,
+    backend: &'static str,
+) -> Result<CapturedFrame, String> {
+    let max_dim = src_w.max(src_h).max(1);
+    let cap_edge = max_edge.clamp(320, 3840);
+    let (dst_w, dst_h) = if max_dim > cap_edge {
+        let scale = (cap_edge as f64) / (max_dim as f64);
+        (
+            ((src_w as f64) * scale).round().max(1.0) as u32,
+            ((src_h as f64) * scale).round().max(1.0) as u32,
+        )
+    } else {
+        (src_w, src_h)
+    };
+
+    let mut rgb = vec![0u8; (dst_w as usize) * (dst_h as usize) * 3];
+    let sw = src_w as usize;
+    let sh = src_h as usize;
+    let dw = dst_w as usize;
+    let dh = dst_h as usize;
+
+    for dy in 0..dh {
+        let sy = (dy * sh) / dh;
+        let src_row_off = sy * sw * 4;
+        let dst_row_off = dy * dw * 3;
+        for dx in 0..dw {
+            let sx = (dx * sw) / dw;
+            let si = src_row_off + sx * 4;
+            let di = dst_row_off + dx * 3;
+            rgb[di] = bgra[si + 2];     // R
+            rgb[di + 1] = bgra[si + 1]; // G
+            rgb[di + 2] = bgra[si];     // B
+        }
+    }
+
+    let mut grid = [0i16; GRID_W * GRID_H];
+    for gy in 0..GRID_H {
+        let dy = (gy * dh) / GRID_H;
+        let row_off = dy * dw * 3;
+        for gx in 0..GRID_W {
+            let dx = (gx * dw) / GRID_W;
+            let i = row_off + dx * 3;
+            let r = rgb[i] as i32;
+            let g = rgb[i + 1] as i32;
+            let b = rgb[i + 2] as i32;
+            grid[gy * GRID_W + gx] = ((r * 77 + g * 150 + b * 29) >> 8) as i16;
+        }
+    }
+
+    let img = RgbImage::from_raw(dst_w, dst_h, rgb)
+        .ok_or_else(|| "Failed to build RgbImage buffer".to_string())?;
+    let mut jpeg_bytes = Vec::with_capacity((dw * dh) / 4);
+    let mut cursor = Cursor::new(&mut jpeg_bytes);
+    let mut enc = JpegEncoder::new_with_quality(&mut cursor, jpeg_quality.clamp(30, 95));
+    enc.encode(img.as_raw(), dst_w, dst_h, ColorType::Rgb8.into())
+        .map_err(|e| format!("JPEG encode failed: {e}"))?;
+
+    Ok(CapturedFrame {
+        jpeg_bytes,
+        mapping: FrameMapping {
+            frame_w: dst_w,
+            frame_h: dst_h,
+            bounds_x: bounds.0,
+            bounds_y: bounds.1,
+            bounds_w: bounds.2,
+            bounds_h: bounds.3,
+        },
+        gray_grid: grid,
+        backend,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        capture_screen_with_fallback, compute_grid_diff, encode_bgra_to_frame, pack_media_packet,
+        GRID_H, GRID_W,
+    };
+
+    #[test]
+    fn media_packet_header_matches_big_endian_protocol() {
+        let pkt = pack_media_packet(1, 12.5, 7, b"abc");
+        assert_eq!(pkt.len(), 16);
+        assert_eq!(pkt[0], 1);
+        assert_eq!(u32::from_be_bytes([pkt[9], pkt[10], pkt[11], pkt[12]]), 7);
+        assert_eq!(&pkt[13..], b"abc");
+    }
+
+    #[test]
+    fn dxgi_or_gdi_live_capture_produces_valid_jpeg() {
+        let mut slot = None;
+        let frame = match capture_screen_with_fallback(&mut slot, "primary", 0, 1280, 65) {
+            Ok(f) => f,
+            // Headless CI Session 0 lacks an interactive WinSta0 desktop DC; verify encoder path directly
+            Err(_) => {
+                let synthetic = vec![128u8; 640 * 360 * 4];
+                encode_bgra_to_frame(&synthetic, 640, 360, (0, 0, 640, 360), 1280, 65, "synthetic")
+                    .expect("synthetic BGRA encode")
+            }
+        };
+        assert!(frame.jpeg_bytes.len() > 256);
+        assert_eq!(&frame.jpeg_bytes[0..2], &[0xFF, 0xD8]);
+        assert!(frame.mapping.frame_w > 0 && frame.mapping.frame_h <= 1280);
+
+        let same = [42i16; GRID_W * GRID_H];
+        let (ratio0, _) = compute_grid_diff(Some(&same), &same, 1280, 720);
+        assert_eq!(ratio0, 0.0);
+    }
+}

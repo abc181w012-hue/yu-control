@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>yu-control Click-Through Overlay</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: transparent !important;
+      overflow: hidden;
+      pointer-events: none;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    .live-caption {
+      position: fixed;
+      left: 50%;
+      bottom: 58px;
+      transform: translateX(-50%);
+      max-width: 72vw;
+      padding: 10px 20px;
+      border-radius: 999px;
+      background: rgba(6, 6, 10, 0.86);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+      color: #f5f5f7;
+      font: 500 15px/1.4 -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+      text-align: center;
+      opacity: 0;
+      transition: opacity 220ms ease;
+    }
+    .live-caption.visible {
+      opacity: 1;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="inkCanvas"></canvas>
+  <div id="captionBar" class="live-caption"></div>
+
+  <script>
+    (() => {
+      const listen = window.__TAURI__ && window.__TAURI__.event
+        ? window.__TAURI__.event.listen
+        : async () => () => {};
+
+      const canvas = document.getElementById("inkCanvas");
+      const ctx = canvas.getContext("2d");
+      const captionBar = document.getElementById("captionBar");
+
+      const COLOR_MAP = {
+        coral: "#ff6961",
+        rose: "#ff375f",
+        red: "#ff453a",
+        crimson: "#e11d48",
+        amber: "#ff9f0a",
+        gold: "#ffd60a",
+        yellow: "#ffd60a",
+        orange: "#ff9f0a",
+        sky: "#64d2ff",
+        cyan: "#32ade6",
+        blue: "#0a84ff",
+        indigo: "#5e5ce6",
+        violet: "#bf5af2",
+        purple: "#bf5af2",
+        mint: "#63e6e2",
+        emerald: "#30d158",
+        green: "#30d158",
+        white: "#ffffff",
+        ink: "#f5f5f7",
+        black: "#111114",
+      };
+
+      function resolveColor(c) {
+        if (!c) return "#64d2ff";
+        const k = String(c).trim().toLowerCase();
+        return COLOR_MAP[k] || c;
+      }
+
+      let vw = window.innerWidth;
+      let vh = window.innerHeight;
+      function resize() {
+        const dpr = window.devicePixelRatio || 1;
+        vw = window.innerWidth;
+        vh = window.innerHeight;
+        canvas.width = Math.round(vw * dpr);
+        canvas.height = Math.round(vh * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+      window.addEventListener("resize", resize);
+      resize();
+
+      const items = [];
+      const ripples = [];
+      const cursor = { x: vw / 2, y: vh / 2, tx: vw / 2, ty: vh / 2, visibleUntil: 0 };
+      let captionTimer = null;
+
+      function mapPoints(params) {
+        if (Array.isArray(params.norm_points) && params.norm_points.length) {
+          return params.norm_points.map((p) => [p[0] * vw, p[1] * vh]);
+        }
+        const fw = Number(params.frame_w) || vw;
+        const fh = Number(params.frame_h) || vh;
+        return (params.points || []).map((p) => [(p[0] / fw) * vw, (p[1] / fh) * vh]);
+      }
+
+      listen("overlay://ink", (ev) => {
+        const d = ev.payload || {};
+        const shape = String(d.shape || "").toLowerCase();
+        const params = d.params || {};
+        if (shape === "clear") {
+          items.length = 0;
+          captionBar.classList.remove("visible");
+          return;
+        }
+        const ttl = Math.max(800, Number(d.ttl_ms) || 8000);
+        const now = performance.now();
+        if (shape === "caption") {
+          captionBar.textContent = params.text || "";
+          captionBar.classList.add("visible");
+          if (captionTimer) clearTimeout(captionTimer);
+          captionTimer = setTimeout(() => captionBar.classList.remove("visible"), ttl);
+          return;
+        }
+        if (shape === "label") {
+          const lx = typeof params.nx === "number" ? params.nx * vw : ((params.x || 0) / (params.frame_w || vw)) * vw;
+          const ly = typeof params.ny === "number" ? params.ny * vh : ((params.y || 0) / (params.frame_h || vh)) * vh;
+          items.push({
+            kind: "label",
+            x: lx,
+            y: ly,
+            text: String(params.text || ""),
+            bg: params.bg !== false,
+            color: resolveColor(d.color || "white"),
+            expiresAt: now + ttl,
+          });
+          return;
+        }
+        const pts = mapPoints(params);
+        if (pts.length >= 2) {
+          items.push({
+            kind: shape === "marker" ? "marker" : "pen",
+            points: pts,
+            color: resolveColor(d.color),
+            width: Number(params.width) || (shape === "marker" ? 18 : 4.5),
+            expiresAt: now + ttl,
+          });
+        }
+      });
+
+      listen("overlay://cursor", (ev) => {
+        const d = ev.payload || {};
+        if (typeof d.nx === "number" && typeof d.ny === "number") {
+          cursor.tx = d.nx * vw;
+          cursor.ty = d.ny * vh;
+          cursor.visibleUntil = performance.now() + 3200;
+          if (String(d.verb || "").includes("click")) {
+            ripples.push({ x: cursor.tx, y: cursor.ty, born: performance.now() });
+          }
+        }
+      });
+
+      listen("overlay://ripple", (ev) => {
+        const d = ev.payload || {};
+        if (typeof d.nx === "number" && typeof d.ny === "number") {
+          ripples.push({ x: d.nx * vw, y: d.ny * vh, born: performance.now() });
+        }
+      });
+
+      function render(now) {
+        ctx.clearRect(0, 0, vw, vh);
+
+        for (let i = items.length - 1; i >= 0; i--) {
+          const it = items[i];
+          const rem = it.expiresAt - now;
+          if (rem <= 0) {
+            items.splice(i, 1);
+            continue;
+          }
+          const alpha = rem < 450 ? rem / 450 : 1;
+          ctx.save();
+          if (it.kind === "pen" || it.kind === "marker") {
+            ctx.globalAlpha = alpha * (it.kind === "marker" ? 0.34 : 0.96);
+            ctx.strokeStyle = it.color;
+            ctx.lineWidth = it.width;
+            ctx.lineCap = "round";
+            ctx.lineJoin = "round";
+            ctx.beginPath();
+            ctx.moveTo(it.points[0][0], it.points[0][1]);
+            for (let k = 1; k < it.points.length; k++) {
+              ctx.lineTo(it.points[k][0], it.points[k][1]);
+            }
+            ctx.stroke();
+          } else if (it.kind === "label") {
+            ctx.globalAlpha = alpha;
+            ctx.font = '600 13.5px -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", sans-serif';
+            const m = ctx.measureText(it.text);
+            const pw = m.width + 18;
+            const ph = 26;
+            if (it.bg) {
+              ctx.fillStyle = "rgba(8, 8, 12, 0.86)";
+              ctx.beginPath();
+              ctx.roundRect(it.x, it.y - ph / 2, pw, ph, 8);
+              ctx.fill();
+            }
+            ctx.fillStyle = it.color;
+            ctx.textBaseline = "middle";
+            ctx.fillText(it.text, it.x + 9, it.y);
+          }
+          ctx.restore();
+        }
+
+        for (let i = ripples.length - 1; i >= 0; i--) {
+          const rp = ripples[i];
+          const age = (now - rp.born) / 520;
+          if (age >= 1) {
+            ripples.splice(i, 1);
+            continue;
+          }
+          ctx.save();
+          ctx.globalAlpha = (1 - age) * 0.85;
+          ctx.strokeStyle = "#64d2ff";
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.arc(rp.x, rp.y, 6 + age * 28, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        if (now < cursor.visibleUntil) {
+          cursor.x += (cursor.tx - cursor.x) * 0.28;
+          cursor.y += (cursor.ty - cursor.y) * 0.28;
+          const fade = Math.min(1, (cursor.visibleUntil - now) / 400);
+          ctx.save();
+          ctx.globalAlpha = fade;
+          ctx.shadowColor = "rgba(94, 92, 230, 0.65)";
+          ctx.shadowBlur = 12;
+          ctx.fillStyle = "#64d2ff";
+          ctx.beginPath();
+          ctx.arc(cursor.x, cursor.y, 6.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = "#ffffff";
+          ctx.lineWidth = 2;
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        requestAnimationFrame(render);
+      }
+      requestAnimationFrame(render);
+    })();
+  </script>
+</body>
+</html>

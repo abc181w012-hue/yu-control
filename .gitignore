@@ -35,3 +35,8 @@ android/keystore/
 
 # Local scratch / diagnostics
 .scratch/
+*.bak
+
+# Rust Dynamic Island build artifacts
+windows/yu-island/target/
+windows/yu-island/gen/

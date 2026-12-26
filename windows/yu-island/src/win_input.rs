@@ -1,0 +1,473 @@
+use std::thread;
+use std::time::Duration;
+
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, POINT};
+use windows::Win32::Security::{
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel,
+    TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
+    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL,
+    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
+    MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK,
+    MOUSEEVENTF_WHEEL, MOUSEINPUT, VIRTUAL_KEY,
+};
+use windows::Win32::UI::Shell::IsUserAnAdmin;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, GetWindowThreadProcessId, WindowFromPoint, WHEEL_DELTA,
+};
+
+use crate::win32_island::virtual_screen_physical_bounds;
+
+const SYNTHETIC_TAG: usize = 0x534B_5944;
+
+#[derive(Debug, Clone, Copy)]
+pub struct FrameMapping {
+    pub frame_w: u32,
+    pub frame_h: u32,
+    pub bounds_x: i32,
+    pub bounds_y: i32,
+    pub bounds_w: i32,
+    pub bounds_h: i32,
+}
+
+impl FrameMapping {
+    pub fn map_to_screen(&self, fx: f64, fy: f64) -> (i32, i32) {
+        let fw = (self.frame_w.max(1)) as f64;
+        let fh = (self.frame_h.max(1)) as f64;
+        let bw = (self.bounds_w.max(1)) as f64;
+        let bh = (self.bounds_h.max(1)) as f64;
+        let rx = if fw <= 1.0 { 0.0 } else { (fx.clamp(0.0, fw - 1.0)) / (fw - 1.0) };
+        let ry = if fh <= 1.0 { 0.0 } else { (fy.clamp(0.0, fh - 1.0)) / (fh - 1.0) };
+        let sx = self.bounds_x + (rx * (bw - 1.0).max(0.0)).round() as i32;
+        let sy = self.bounds_y + (ry * (bh - 1.0).max(0.0)).round() as i32;
+        (sx, sy)
+    }
+}
+
+fn process_integrity_rid(proc_handle: HANDLE) -> Option<u32> {
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(proc_handle, TOKEN_QUERY, &mut token).is_err() {
+            return None;
+        }
+        let mut needed: u32 = 0;
+        let _ = GetTokenInformation(token, TokenIntegrityLevel, None, 0, &mut needed);
+        if needed == 0 || needed > 4096 {
+            let _ = CloseHandle(token);
+            return None;
+        }
+        let mut buf = vec![0u8; needed as usize];
+        let ok = GetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            Some(buf.as_mut_ptr() as *mut core::ffi::c_void),
+            needed,
+            &mut needed,
+        );
+        let _ = CloseHandle(token);
+        if ok.is_err() {
+            return None;
+        }
+        let tml = &*(buf.as_ptr() as *const TOKEN_MANDATORY_LABEL);
+        let sid = tml.Label.Sid;
+        if sid.is_invalid() {
+            return None;
+        }
+        let count_ptr = GetSidSubAuthorityCount(sid);
+        if count_ptr.is_null() || *count_ptr == 0 {
+            return None;
+        }
+        let last_idx = (*count_ptr as u32) - 1;
+        let sub_ptr = GetSidSubAuthority(sid, last_idx);
+        if sub_ptr.is_null() {
+            return None;
+        }
+        Some(*sub_ptr)
+    }
+}
+
+fn guard_uipi_target(target_pt: Option<(i32, i32)>) -> Result<(), String> {
+    unsafe {
+        if IsUserAnAdmin().as_bool() {
+            return Ok(());
+        }
+        let self_rid = process_integrity_rid(GetCurrentProcess()).unwrap_or(0x2000);
+        if self_rid >= 0x3000 {
+            return Ok(());
+        }
+        let hwnd: HWND = match target_pt {
+            Some((x, y)) => WindowFromPoint(POINT { x, y }),
+            None => GetForegroundWindow(),
+        };
+        if hwnd.0.is_null() {
+            return Ok(());
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 || pid == std::process::id() {
+            return Ok(());
+        }
+        let Ok(proc_h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return Err("Windows UIPI: target window is running elevated as Administrator".into());
+        };
+        let target_rid = process_integrity_rid(proc_h);
+        let _ = CloseHandle(proc_h);
+        if let Some(trid) = target_rid {
+            if trid > self_rid {
+                return Err(format!(
+                    "Windows UIPI blocked input: target window integrity (0x{trid:X}) exceeds client (0x{self_rid:X})"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn normalize_virtual_abs(px: i32, py: i32) -> (i32, i32) {
+    let (vx, vy, vw, vh) = virtual_screen_physical_bounds();
+    let span_w = (vw - 1).max(1) as f64;
+    let span_h = (vh - 1).max(1) as f64;
+    let rel_x = ((px - vx) as f64).clamp(0.0, span_w);
+    let rel_y = ((py - vy) as f64).clamp(0.0, span_h);
+    let ax = ((rel_x * 65535.0) / span_w).round() as i32;
+    let ay = ((rel_y * 65535.0) / span_h).round() as i32;
+    (ax.clamp(0, 65535), ay.clamp(0, 65535))
+}
+
+fn send_inputs(items: &[INPUT]) -> Result<(), String> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let sent = unsafe { SendInput(items, core::mem::size_of::<INPUT>() as i32) };
+    if sent == 0 {
+        return Err("Win32 SendInput returned 0 (UIPI or secure desktop)".into());
+    }
+    Ok(())
+}
+
+fn make_mouse_input(flags: windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: i32) -> INPUT {
+    INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx,
+                dy,
+                mouseData: data as u32,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: SYNTHETIC_TAG,
+            },
+        },
+    }
+}
+
+fn is_extended_vk(vk: u16) -> bool {
+    matches!(
+        vk,
+        0x21..=0x28 | 0x2D | 0x2E | 0x5B | 0x5C | 0x6F | 0xA3 | 0xA5
+    )
+}
+
+fn make_vk_input(vk: u16, key_up: bool) -> INPUT {
+    let mut flags = if key_up {
+        KEYEVENTF_KEYUP
+    } else {
+        windows::Win32::UI::Input::KeyboardAndMouse::KEYBD_EVENT_FLAGS(0)
+    };
+    if is_extended_vk(vk) {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(vk),
+                wScan: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: SYNTHETIC_TAG,
+            },
+        },
+    }
+}
+
+fn make_unicode_inputs(text: &str) -> Vec<INPUT> {
+    let mut out = Vec::with_capacity(text.len() * 2);
+    for ch in text.chars() {
+        if ch == '\r' {
+            continue;
+        }
+        if ch == '\n' {
+            out.push(make_vk_input(0x0D, false));
+            out.push(make_vk_input(0x0D, true));
+            continue;
+        }
+        if ch == '\t' {
+            out.push(make_vk_input(0x09, false));
+            out.push(make_vk_input(0x09, true));
+            continue;
+        }
+        let mut utf16 = [0u16; 2];
+        for &unit in ch.encode_utf16(&mut utf16).iter() {
+            out.push(INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: VIRTUAL_KEY(0),
+                        wScan: unit,
+                        dwFlags: KEYEVENTF_UNICODE,
+                        time: 0,
+                        dwExtraInfo: SYNTHETIC_TAG,
+                    },
+                },
+            });
+            out.push(INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: VIRTUAL_KEY(0),
+                        wScan: unit,
+                        dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                        time: 0,
+                        dwExtraInfo: SYNTHETIC_TAG,
+                    },
+                },
+            });
+        }
+    }
+    out
+}
+
+fn move_abs(px: i32, py: i32) -> Result<(), String> {
+    let (ax, ay) = normalize_virtual_abs(px, py);
+    send_inputs(&[make_mouse_input(
+        MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+        ax,
+        ay,
+        0,
+    )])
+}
+
+fn scroll_pixels_to_ticks(delta: i32) -> i32 {
+    let n = delta.abs();
+    if n == 0 {
+        0
+    } else if n <= 20 {
+        n.clamp(1, 20)
+    } else {
+        (n / 60).clamp(1, 20)
+    }
+}
+
+fn resolve_vk(name: &str, in_combo: bool) -> Option<u16> {
+    let k = name.trim().to_ascii_lowercase();
+    if k.len() == 1 {
+        let b = k.as_bytes()[0];
+        if b.is_ascii_lowercase() {
+            return Some((b - b'a' + b'A') as u16);
+        }
+        if b.is_ascii_digit() {
+            return Some(b as u16);
+        }
+    }
+    match k.as_str() {
+        "cmd" | "command" => Some(if in_combo { 0x11 } else { 0x5B }),
+        "win" | "super" | "meta" | "windows" => Some(0x5B),
+        "ctrl" | "control" => Some(0x11),
+        "alt" | "option" => Some(0x12),
+        "shift" => Some(0x10),
+        "enter" | "return" => Some(0x0D),
+        "tab" => Some(0x09),
+        "space" | "spacebar" => Some(0x20),
+        "esc" | "escape" => Some(0x1B),
+        "backspace" => Some(0x08),
+        "delete" | "del" => Some(0x2E),
+        "insert" | "ins" => Some(0x2D),
+        "home" => Some(0x24),
+        "end" => Some(0x23),
+        "pageup" | "pgup" => Some(0x21),
+        "pagedown" | "pgdn" => Some(0x22),
+        "left" => Some(0x25),
+        "up" => Some(0x26),
+        "right" => Some(0x27),
+        "down" => Some(0x28),
+        "f1" => Some(0x70),
+        "f2" => Some(0x71),
+        "f3" => Some(0x72),
+        "f4" => Some(0x73),
+        "f5" => Some(0x74),
+        "f6" => Some(0x75),
+        "f7" => Some(0x76),
+        "f8" => Some(0x77),
+        "f9" => Some(0x78),
+        "f10" => Some(0x79),
+        "f11" => Some(0x7A),
+        "f12" => Some(0x7B),
+        "-" | "minus" => Some(0xBD),
+        "=" | "equal" | "plus" => Some(0xBB),
+        "[" => Some(0xDB),
+        "]" => Some(0xDD),
+        "\\" => Some(0xDC),
+        ";" => Some(0xBA),
+        "'" => Some(0xDE),
+        "," => Some(0xBC),
+        "." => Some(0xBE),
+        "/" => Some(0xBF),
+        "`" => Some(0xC0),
+        _ => None,
+    }
+}
+
+fn unquote_wire_arg(raw: &str) -> String {
+    let t = raw.trim();
+    if t.starts_with('"') && t.ends_with('"') && t.len() >= 2 {
+        if let Ok(s) = serde_json::from_str::<String>(t) {
+            return s;
+        }
+    }
+    t.trim_matches('"').trim_matches('\'').to_string()
+}
+
+pub fn execute_wire_command(line: &str, mapping: Option<FrameMapping>, dry_run: bool) -> Result<(), String> {
+    let s = line.trim();
+    if s.is_empty() || dry_run {
+        return Ok(());
+    }
+    let (verb_raw, rest_raw) = match s.split_once(char::is_whitespace) {
+        Some((v, r)) => (v.to_ascii_lowercase(), r.trim()),
+        None => (s.to_ascii_lowercase(), ""),
+    };
+
+    if verb_raw == "done" || verb_raw == "noop" {
+        return Ok(());
+    }
+    if verb_raw == "wait" {
+        let ms: u64 = rest_raw.parse::<f64>().unwrap_or(200.0).round().clamp(0.0, 2000.0) as u64;
+        thread::sleep(Duration::from_millis(ms));
+        return Ok(());
+    }
+    if verb_raw == "type" {
+        guard_uipi_target(None)?;
+        let txt = unquote_wire_arg(rest_raw);
+        let events = make_unicode_inputs(&txt);
+        for chunk in events.chunks(64) {
+            send_inputs(chunk)?;
+            if chunk.len() == 64 {
+                thread::sleep(Duration::from_millis(8));
+            }
+        }
+        return Ok(());
+    }
+    if verb_raw == "press" || verb_raw == "hotkey" {
+        guard_uipi_target(None)?;
+        let keys: Vec<&str> = rest_raw.split('+').map(str::trim).filter(|k| !k.is_empty()).collect();
+        if keys.is_empty() {
+            return Ok(());
+        }
+        let in_combo = keys.len() >= 2;
+        let vks: Vec<u16> = keys.iter().filter_map(|k| resolve_vk(k, in_combo)).collect();
+        if vks.is_empty() && keys.len() == 1 {
+            return send_inputs(&make_unicode_inputs(keys[0]));
+        }
+        let mut pressed = Vec::with_capacity(vks.len());
+        for &vk in &vks {
+            send_inputs(&[make_vk_input(vk, false)])?;
+            pressed.push(vk);
+            thread::sleep(Duration::from_millis(6));
+        }
+        for &vk in pressed.iter().rev() {
+            let _ = send_inputs(&[make_vk_input(vk, true)]);
+        }
+        return Ok(());
+    }
+
+    // Pointer commands require an active frame-to-screen mapping
+    let Some(map) = mapping else {
+        return Err("no_frame_mapping".into());
+    };
+    let parts: Vec<&str> = rest_raw.split_whitespace().collect();
+
+    match verb_raw.as_str() {
+        "move" if parts.len() >= 2 => {
+            let fx: f64 = parts[0].parse().map_err(|_| "invalid x")?;
+            let fy: f64 = parts[1].parse().map_err(|_| "invalid y")?;
+            let (px, py) = map.map_to_screen(fx, fy);
+            move_abs(px, py)
+        }
+        "click" | "double" | "double_click" | "right_click" if parts.len() >= 2 => {
+            let fx: f64 = parts[0].parse().map_err(|_| "invalid x")?;
+            let fy: f64 = parts[1].parse().map_err(|_| "invalid y")?;
+            let (px, py) = map.map_to_screen(fx, fy);
+            guard_uipi_target(Some((px, py)))?;
+            move_abs(px, py)?;
+            thread::sleep(Duration::from_millis(10));
+
+            let btn = if verb_raw == "right_click" {
+                "right"
+            } else if parts.len() >= 3 {
+                parts[2]
+            } else {
+                "left"
+            };
+            let (down_f, up_f) = match btn {
+                "right" => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+                "middle" => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+                _ => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+            };
+            send_inputs(&[make_mouse_input(down_f, 0, 0, 0), make_mouse_input(up_f, 0, 0, 0)])?;
+            if verb_raw == "double" || verb_raw == "double_click" {
+                thread::sleep(Duration::from_millis(35));
+                send_inputs(&[make_mouse_input(down_f, 0, 0, 0), make_mouse_input(up_f, 0, 0, 0)])?;
+            }
+            Ok(())
+        }
+        "drag" if parts.len() >= 4 => {
+            let x1: f64 = parts[0].parse().map_err(|_| "invalid x1")?;
+            let y1: f64 = parts[1].parse().map_err(|_| "invalid y1")?;
+            let x2: f64 = parts[2].parse().map_err(|_| "invalid x2")?;
+            let y2: f64 = parts[3].parse().map_err(|_| "invalid y2")?;
+            let (px1, py1) = map.map_to_screen(x1, y1);
+            let (px2, py2) = map.map_to_screen(x2, y2);
+            guard_uipi_target(Some((px1, py1)))?;
+            move_abs(px1, py1)?;
+            thread::sleep(Duration::from_millis(15));
+            send_inputs(&[make_mouse_input(MOUSEEVENTF_LEFTDOWN, 0, 0, 0)])?;
+            let steps = 14;
+            for i in 1..=steps {
+                let t = (i as f64) / (steps as f64);
+                let ix = (px1 as f64 + ((px2 - px1) as f64) * t).round() as i32;
+                let iy = (py1 as f64 + ((py2 - py1) as f64) * t).round() as i32;
+                let _ = move_abs(ix, iy);
+                thread::sleep(Duration::from_millis(10));
+            }
+            send_inputs(&[make_mouse_input(MOUSEEVENTF_LEFTUP, 0, 0, 0)])
+        }
+        "scroll" if parts.len() >= 4 => {
+            let fx: f64 = parts[0].parse().map_err(|_| "invalid x")?;
+            let fy: f64 = parts[1].parse().map_err(|_| "invalid y")?;
+            let dx: i32 = parts[2].parse::<f64>().unwrap_or(0.0).round() as i32;
+            let dy: i32 = parts[3].parse::<f64>().unwrap_or(0.0).round() as i32;
+            let (px, py) = map.map_to_screen(fx, fy);
+            guard_uipi_target(Some((px, py)))?;
+            move_abs(px, py)?;
+            let mut evs = Vec::new();
+            if dy != 0 {
+                let ticks = scroll_pixels_to_ticks(dy);
+                let signed = if dy > 0 { -ticks } else { ticks };
+                evs.push(make_mouse_input(MOUSEEVENTF_WHEEL, 0, 0, signed * (WHEEL_DELTA as i32)));
+            }
+            if dx != 0 {
+                let ticks = scroll_pixels_to_ticks(dx);
+                let signed = if dx > 0 { ticks } else { -ticks };
+                evs.push(make_mouse_input(MOUSEEVENTF_HWHEEL, 0, 0, signed * (WHEEL_DELTA as i32)));
+            }
+            send_inputs(&evs)
+        }
+        _ => Err("no_frame_mapping".into()),
+    }
+}
