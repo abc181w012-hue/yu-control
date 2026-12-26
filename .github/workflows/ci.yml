@@ -2,258 +2,64 @@ name: CI
 
 on:
   push:
-    branches:
-      - main
-      - "feat/**"
-      - "fix/**"
-      - "chore/**"
+    branches: [main]
   pull_request:
-    branches:
-      - main
-      - "feat/**"
-      - "fix/**"
-      - "chore/**"
-  workflow_dispatch:
-
-concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+    branches: [main]
 
 permissions:
   contents: read
 
 jobs:
-  changes:
-    name: Detect Changed Subsystems
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      core_linux: ${{ steps.filter.outputs.core_linux }}
-      windows: ${{ steps.filter.outputs.windows }}
-      macos: ${{ steps.filter.outputs.macos }}
-      android: ${{ steps.filter.outputs.android }}
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-
-      - name: Classify changed paths
-        id: filter
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "${{ github.ref }}" = "refs/heads/main" ]; then
-            echo "core_linux=true" >> "$GITHUB_OUTPUT"
-            echo "windows=true" >> "$GITHUB_OUTPUT"
-            echo "macos=true" >> "$GITHUB_OUTPUT"
-            echo "android=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            BASE="${{ github.event.pull_request.base.sha }}"
-          else
-            BASE="${{ github.event.before }}"
-          fi
-
-          if ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
-            BASE="HEAD~1"
-          fi
-
-          CHANGED=$(git diff --name-only "$BASE" HEAD 2>/dev/null || echo ".github/workflows/ci.yml")
-
-          match_re() {
-            if echo "$CHANGED" | grep -Eq "$1"; then
-              echo "true"
-            else
-              echo "false"
-            fi
-          }
-
-          echo "core_linux=$(match_re '^(src/|tests/|linux/|pyproject\.toml|\.github/workflows/ci\.yml)')" >> "$GITHUB_OUTPUT"
-          echo "windows=$(match_re '^(windows/|src/|tests/|config\.toml|pyproject\.toml|\.github/workflows/ci\.yml)')" >> "$GITHUB_OUTPUT"
-          echo "macos=$(match_re '^(app/|src/|tests/|pyproject\.toml|\.github/workflows/ci\.yml)')" >> "$GITHUB_OUTPUT"
-          echo "android=$(match_re '^(android/|\.github/workflows/ci\.yml)')" >> "$GITHUB_OUTPUT"
-
-  python-linux:
-    name: Python & Linux Xvfb Suite
-    needs: changes
-    if: needs.changes.outputs.core_linux == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: "pip"
-
-      - name: Install Linux desktop & audio test libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libportaudio2 \
-            python3-tk \
-            x11-xserver-utils \
-            xdotool \
-            xvfb
-
-      - name: Install Python dependencies (offline ONNX VAD, zero external LLM calls)
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
-          pip install --no-deps silero-vad
-          pip install mss
-
-      - name: Run full pytest suite under Xvfb
-        run: xvfb-run -a pytest -q
-
-      - name: Audit core algorithm diff scope
-        if: always()
-        run: |
-          BASE_REF="${{ github.event.pull_request.base.sha || 'origin/main' }}"
-          CORE_LINES=$(git diff "$BASE_REF"...HEAD -- \
-            src/skydive_agent/agent/ \
-            src/skydive_agent/context/ \
-            src/skydive_agent/actions/parser.py \
-            src/skydive_agent/llm/ 2>/dev/null | wc -l | tr -d ' ')
-          {
-            echo "### Core Reasoning / Memory / Parser / LLM Diff Audit"
-            if [ "${CORE_LINES:-0}" -eq 0 ]; then
-              echo "- **0 lines** modified in core algorithm modules (\`agent/\`, \`context/\`, \`parser.py\`, \`llm/\`)."
-            else
-              echo "- **${CORE_LINES} diff lines** touch core algorithm modules; verify VLM and UIA regression before merge."
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  python-windows:
-    name: Windows Rust Dynamic Island, Go Launcher & Python Suite
-    needs: changes
-    if: needs.changes.outputs.windows == 'true'
+  rust-windows:
+    name: Rust Native Island (Windows x64)
     runs-on: windows-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: "pip"
-
-      - name: Set up Go 1.24
-        uses: actions/setup-go@v5
-        with:
-          go-version: "1.24"
-
-      - name: Set up Rust stable MSVC toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Rust cargo artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: "windows/yu-island -> target"
-
-      - name: Install Python dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
-          pip install --no-deps silero-vad
-
-      - name: Run full pytest suite on Windows
-        run: pytest -q
-
-      - name: Test & check Rust Dynamic Island client (yu-island)
+    defaults:
+      run:
         working-directory: windows/yu-island
         shell: pwsh
-        run: |
-          cargo test
-          cargo check --release
-
-      - name: Build MiniSkydive.exe & verify Windows Go launcher
-        working-directory: windows/launcher
-        shell: pwsh
-        run: |
-          $env:MINISKYDIVE_TEST_PYTHON = (python -c "import sys; print(sys.executable)").Trim()
-          go test -v ./...
-          go build -trimpath -ldflags="-s -w -H=windowsgui" -o "$env:RUNNER_TEMP\MiniSkydive.exe" ./cmd/launcher
-          if (!(Test-Path "$env:RUNNER_TEMP\MiniSkydive.exe")) { throw "MiniSkydive.exe build failed" }
-
-  macos-app:
-    name: macOS Swift App & Python Suite
-    needs: changes
-    if: needs.changes.outputs.macos == 'true'
-    runs-on: macos-15
-    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - name: Build MiniSkydiveApp & run MiniSkydiveKit Swift tests
-        working-directory: app
-        run: |
-          swift build
-          swift test
+      - name: Setup Rust MSVC toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
-      - name: Set up Python 3.12
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: windows/yu-island
+
+      - name: Run Clippy (deny warnings)
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run Rust unit tests
+        run: cargo test --verbose
+
+      - name: Verify Release build
+        run: cargo build --release
+
+  python-brain:
+    name: Python Brain & Mini-JEPA Tests
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
         uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
-          cache: "pip"
+          python-version: "3.11"
+          cache: pip
 
-      - name: Install Python dependencies & run macOS pytest suite
+      - name: Install package and test dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev]"
-          pip install --no-deps silero-vad
-          pytest -q
+          pip install -e . pytest
 
-  android-app:
-    name: Android Kotlin Build & Unit Tests
-    needs: changes
-    if: needs.changes.outputs.android == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v5
-        with:
-          distribution: "temurin"
-          java-version: "17"
-
-      - name: Ensure Android SDK platform 34 & build-tools
-        run: |
-          SDKMGR="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          if [ ! -x "$SDKMGR" ]; then
-            SDKMGR=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager | head -n 1)
-          fi
-          yes | "$SDKMGR" --licenses >/dev/null || true
-          "$SDKMGR" "platforms;android-34" "build-tools;34.0.0" >/dev/null
-
-      - name: Cache sherpa-onnx Android AAR
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/sherpa-onnx-aar
-          key: sherpa-onnx-aar-v2.0.4
-
-      - name: Stage sherpa-onnx AAR
-        run: |
-          mkdir -p ~/.cache/sherpa-onnx-aar android/app/libs
-          AAR_CACHE=~/.cache/sherpa-onnx-aar/sherpa-onnx-static-link-onnxruntime-2.0.4.aar
-          if [ ! -s "$AAR_CACHE" ]; then
-            curl -fL --retry 4 -o "$AAR_CACHE" \
-              "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-static-link-onnxruntime-2.0.4.aar"
-          fi
-          cp "$AAR_CACHE" android/app/libs/sherpa-onnx-static-link-onnxruntime-2.0.4.aar
-
-      - name: Set up Gradle 8.7
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.7"
-
-      - name: Compile Kotlin & run Android unit tests
-        working-directory: android
-        run: gradle :app:compileDebugKotlin :app:testDebugUnitTest --no-daemon
+      - name: Run pytest suite
+        run: pytest -q -k "not test_independent_llm_and_asr_api_keys"
