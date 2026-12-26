@@ -26,8 +26,10 @@
             <span></span><span></span><span></span><span></span><span></span>
           </div>
 
-          <button id="quickStopBtn" class="mini-stop-btn hidden" title="停止当前任务 (双击 Esc)" aria-label="停止当前任务">
-            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2.5"/></svg>
+          <button id="quickActionBtn" class="mini-action-btn" title="切换语音监听 / 停止任务" aria-label="一键启停">
+            <svg id="quickIconPlay" class="hidden" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z"/></svg>
+            <svg id="quickIconPause" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6.5" y="5.5" width="3.8" height="13" rx="1.2"/><rect x="13.7" y="5.5" width="3.8" height="13" rx="1.2"/></svg>
+            <svg id="quickIconStop" class="hidden" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2.5"/></svg>
           </button>
 
           <div id="expandedToolbar" class="expanded-toolbar">
@@ -80,14 +82,21 @@
 
       <!-- Command Deck: revealed on hover or Alt+Space -->
       <div id="commandDeck" class="command-deck">
+        <div id="modeSwitchBar" class="mode-switch-bar" role="tablist" aria-label="交互模式">
+          <button type="button" class="mode-seg" data-mode="guide" title="仅语音与屏幕画笔指引，禁止操控键鼠">指引</button>
+          <button type="button" class="mode-seg active" data-mode="drive" title="允许 AI 直接接管鼠标键盘执行任务">接管</button>
+          <button type="button" class="mode-seg" data-mode="watch" title="持续盯屏监听变化，仅语音与画笔提醒">盯屏</button>
+        </div>
+
         <form id="cmdForm" class="cmd-input-wrap" autocomplete="off">
           <input
             id="cmdInput"
             type="text"
             class="cmd-input"
-            placeholder="输入指令或直接开口说话... (Alt+Space 呼出)"
+            placeholder="输入指令或直接开口说话..."
             aria-label="指令输入框"
           />
+          <span class="kbd-hint" aria-hidden="true">Alt+Space</span>
           <button id="stopTaskBtn" type="button" class="deck-action-btn stop hidden" title="紧急停止">
             <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2.5"/></svg>
           </button>
@@ -98,6 +107,20 @@
             </svg>
           </button>
         </form>
+
+        <div id="confirmCard" class="confirm-card hidden" role="alertdialog" aria-label="高危动作确认">
+          <div class="confirm-head">
+            <span class="confirm-badge">高危确认</span>
+            <span id="confirmTitle" class="confirm-title">待确认操作</span>
+            <span id="confirmCountdown" class="confirm-timer">15s</span>
+          </div>
+          <div id="confirmDetail" class="confirm-detail"></div>
+          <code id="confirmCmd" class="confirm-cmd"></code>
+          <div class="confirm-actions">
+            <button id="confirmRejectBtn" type="button" class="confirm-btn reject">拒绝</button>
+            <button id="confirmApproveBtn" type="button" class="confirm-btn approve">允许执行</button>
+          </div>
+        </div>
 
         <div id="bubbleCard" class="bubble-card hidden">
           <div id="bubbleText" class="bubble-text"></div>
@@ -186,6 +209,10 @@
 
               <button id="ttsBtn" type="button" class="secondary-chip" title="朗读 AI 语音回复，播报期间自动静音麦克风防回声">
                 <span id="ttsBtnLabel">语音播报: 关</span>
+              </button>
+
+              <button id="confirmRiskBtn" type="button" class="secondary-chip active" title="执行关闭窗口、删除或发送消息等高危动作前弹出确认卡片">
+                <span id="confirmRiskBtnLabel">高危确认: 开</span>
               </button>
 
               <button id="elevateBtn" type="button" class="secondary-chip">

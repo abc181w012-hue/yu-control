@@ -8,28 +8,35 @@ use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter};
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HWND, POINT, RECT};
-use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMWCP_DONOTROUND, DWMWA_NCRENDERING_POLICY,
-    DWMWA_WINDOW_CORNER_PREFERENCE,
+use windows::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, POINT, RECT,
 };
+use windows::Win32::Graphics::Dwm::{
+    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWCP_DONOTROUND, DWMWA_BORDER_COLOR,
+    DWMWA_CAPTION_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE,
+};
+use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_NOREPEAT,
 };
 use windows::Win32::UI::Shell::{IsUserAnAdmin, ShellExecuteW};
+use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
-    SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    GWL_EXSTYLE, HWND_TOPMOST, MSG, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN,
-    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SW_SHOW, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
-    WM_HOTKEY, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT,
+    FindWindowW, GetCursorPos, GetForegroundWindow, GetMessageW, GetSystemMetrics,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, SetForegroundWindow,
+    SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE,
+    HWND_TOPMOST, MSG, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SW_SHOW, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_HOTKEY, WS_BORDER,
+    WS_CAPTION, WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_STATICEDGE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
+    WS_THICKFRAME,
 };
 
 pub const ISLAND_STAGE_WIDTH: i32 = 600;
-pub const ISLAND_STAGE_HEIGHT: i32 = 480;
+pub const ISLAND_STAGE_HEIGHT: i32 = 520;
 
 pub struct IslandHitBox {
     pub width_logical: AtomicI32,
@@ -56,8 +63,59 @@ fn to_hwnd(raw: isize) -> HWND {
     HWND(raw as *mut core::ffi::c_void)
 }
 
+pub struct SingleInstanceGuard {
+    handle: HANDLE,
+}
+
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        if !self.handle.is_invalid() {
+            unsafe {
+                let _ = CloseHandle(self.handle);
+            }
+        }
+    }
+}
+
+pub fn acquire_single_instance() -> Option<SingleInstanceGuard> {
+    unsafe {
+        let handle = match CreateMutexW(None, false, w!("Local\\YuControlDynamicIslandSingleInstance")) {
+            Ok(h) => h,
+            Err(_) => return None,
+        };
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let _ = CloseHandle(handle);
+            if let Ok(existing) = FindWindowW(None, w!("yu-control")) {
+                if !existing.0.is_null() {
+                    let _ = ShowWindow(existing, SW_SHOW);
+                    let _ = SetForegroundWindow(existing);
+                }
+            }
+            return None;
+        }
+        Some(SingleInstanceGuard { handle })
+    }
+}
+
 pub fn is_elevated_admin() -> bool {
     unsafe { IsUserAnAdmin().as_bool() }
+}
+
+pub fn foreground_window_title() -> String {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.0.is_null() {
+            return String::new();
+        }
+        let mut buf = [0u16; 256];
+        let len = GetWindowTextW(hwnd, &mut buf);
+        if len <= 0 {
+            return String::new();
+        }
+        String::from_utf16_lossy(&buf[..len as usize])
+            .trim()
+            .to_string()
+    }
 }
 
 pub fn primary_screen_physical_size() -> (i32, i32) {
@@ -97,14 +155,19 @@ pub fn window_dpi_scale(raw_hwnd: isize) -> f64 {
 pub fn configure_floating_window(raw_hwnd: isize, permanent_click_through: bool, stealth: bool) {
     let hwnd = to_hwnd(raw_hwnd);
     unsafe {
-        // Disable outer DWM frame shadow so only the black Dynamic Island capsule itself is visible.
-        let ncrp: i32 = DWMNCRP_DISABLED.0;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_NCRENDERING_POLICY,
-            &ncrp as *const i32 as *const core::ffi::c_void,
-            core::mem::size_of::<i32>() as u32,
-        );
+        // 剥离标准窗口标题栏与边框样式并切为 WS_POPUP，避免系统画出外框或标题栏
+        let cur_style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        let strip_style = (WS_CAPTION.0
+            | WS_THICKFRAME.0
+            | WS_BORDER.0
+            | WS_DLGFRAME.0
+            | WS_SYSMENU.0
+            | WS_MINIMIZEBOX.0
+            | WS_MAXIMIZEBOX.0) as isize;
+        let next_style = (cur_style & !strip_style) | (WS_POPUP.0 as isize);
+        let _ = SetWindowLongPtrW(hwnd, GWL_STYLE, next_style);
+
+        // 禁用 Windows 11 默认系统圆角、1px 边框色与标题栏色，并全窗延伸 DWM 透明帧消除顶部 1px 分界线
         let corner: i32 = DWMWCP_DONOTROUND.0;
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -112,16 +175,41 @@ pub fn configure_floating_window(raw_hwnd: isize, permanent_click_through: bool,
             &corner as *const i32 as *const core::ffi::c_void,
             core::mem::size_of::<i32>() as u32,
         );
+        let color_none: u32 = DWMWA_COLOR_NONE;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            &color_none as *const u32 as *const core::ffi::c_void,
+            core::mem::size_of::<u32>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CAPTION_COLOR,
+            &color_none as *const u32 as *const core::ffi::c_void,
+            core::mem::size_of::<u32>() as u32,
+        );
+        let margins = MARGINS {
+            cxLeftWidth: -1,
+            cxRightWidth: -1,
+            cyTopHeight: -1,
+            cyBottomHeight: -1,
+        };
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
 
         let cur = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        let mut next = (cur & !(WS_EX_APPWINDOW.0 as isize))
+        let strip_ex = (WS_EX_APPWINDOW.0
+            | WS_EX_WINDOWEDGE.0
+            | WS_EX_CLIENTEDGE.0
+            | WS_EX_DLGMODALFRAME.0
+            | WS_EX_STATICEDGE.0) as isize;
+        let mut next = (cur & !strip_ex)
             | (WS_EX_TOOLWINDOW.0 as isize)
             | (WS_EX_TOPMOST.0 as isize)
             | (WS_EX_LAYERED.0 as isize);
         if permanent_click_through {
             next |= (WS_EX_TRANSPARENT.0 as isize) | (WS_EX_NOACTIVATE.0 as isize);
         } else {
-            // Start click-through outside capsule; 60Hz hit-test loop toggles WS_EX_TRANSPARENT dynamically.
+            // 胶囊外区域保持点击穿透，由 60Hz hit-test 线程动态切换 WS_EX_TRANSPARENT
             next |= WS_EX_TRANSPARENT.0 as isize;
         }
         let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);

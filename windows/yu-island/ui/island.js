@@ -9,7 +9,10 @@
   const liveTicker = document.getElementById("liveTicker");
   const waveformEl = document.getElementById("waveform");
   const waveBars = Array.from(waveformEl.querySelectorAll("span"));
-  const quickStopBtn = document.getElementById("quickStopBtn");
+  const quickActionBtn = document.getElementById("quickActionBtn");
+  const quickIconPlay = document.getElementById("quickIconPlay");
+  const quickIconPause = document.getElementById("quickIconPause");
+  const quickIconStop = document.getElementById("quickIconStop");
   const stopTaskBtn = document.getElementById("stopTaskBtn");
   const micToggleBtn = document.getElementById("micToggleBtn");
   const micIconOn = document.getElementById("micIconOn");
@@ -20,6 +23,14 @@
   const quitBtn = document.getElementById("quitBtn");
   const cmdForm = document.getElementById("cmdForm");
   const cmdInput = document.getElementById("cmdInput");
+  const modeButtons = Array.from(document.querySelectorAll(".mode-seg"));
+  const confirmCard = document.getElementById("confirmCard");
+  const confirmTitle = document.getElementById("confirmTitle");
+  const confirmCountdown = document.getElementById("confirmCountdown");
+  const confirmDetail = document.getElementById("confirmDetail");
+  const confirmCmd = document.getElementById("confirmCmd");
+  const confirmRejectBtn = document.getElementById("confirmRejectBtn");
+  const confirmApproveBtn = document.getElementById("confirmApproveBtn");
   const bubbleCard = document.getElementById("bubbleCard");
   const bubbleText = document.getElementById("bubbleText");
   const dismissBubbleBtn = document.getElementById("dismissBubbleBtn");
@@ -40,6 +51,8 @@
   const stealthBtnLabel = document.getElementById("stealthBtnLabel");
   const ttsBtn = document.getElementById("ttsBtn");
   const ttsBtnLabel = document.getElementById("ttsBtnLabel");
+  const confirmRiskBtn = document.getElementById("confirmRiskBtn");
+  const confirmRiskBtnLabel = document.getElementById("confirmRiskBtnLabel");
   const elevateBtn = document.getElementById("elevateBtn");
   const saveCfgBtn = document.getElementById("saveCfgBtn");
   const cfgSaveHint = document.getElementById("cfgSaveHint");
@@ -54,20 +67,30 @@
     working: "执行中",
   };
 
+  const MODE_LABELS = {
+    guide: "指引",
+    drive: "接管",
+    watch: "盯屏",
+  };
+
   const uiState = {
     phase: "connecting",
     connected: false,
     liveMic: true,
+    interactionMode: "drive",
     transcript: "",
     activeTask: "",
     bubble: "",
     bubbleKind: "reply",
+    bubblePeek: false,
     hoverInside: false,
     hotkeyPinned: false,
     inputFocused: false,
     drawer: "none", // "none" | "history" | "settings"
     captureStealth: true,
     ttsEnabled: false,
+    confirmHighRisk: true,
+    pendingConfirm: null,
     micLevel: 0.0,
     captureBackend: "dxgi",
     isAdmin: false,
@@ -77,7 +100,7 @@
 
   // Second-order damped Hooke spring preserving velocity across mid-flight target changes
   const spring = {
-    w: 196, vw: 0, tw: 196,
+    w: 216, vw: 0, tw: 216,
     h: 36,  vh: 0, th: 36,
     r: 18,  vr: 0, tr: 18,
     stiffness: 380,
@@ -88,6 +111,8 @@
   let lastSentH = 0;
   let lastSentPin = false;
   let collapseTimer = null;
+  let bubbleTimer = null;
+  let confirmTickTimer = null;
 
   function isExpanded() {
     return (
@@ -102,34 +127,75 @@
     return uiState.hotkeyPinned || uiState.inputFocused || uiState.drawer !== "none";
   }
 
+  function estimateBubbleHeight() {
+    if (bubbleCard.classList.contains("hidden")) return 0;
+    const measured = bubbleCard.offsetHeight;
+    if (measured > 24) {
+      return Math.min(measured, 168);
+    }
+    const len = (bubbleText.textContent || "").length;
+    const lines = Math.max(1, Math.min(6, Math.ceil(len / 28)));
+    return 22 + lines * 19;
+  }
+
   function computeTargetGeometry() {
+    const hasConfirm = Boolean(uiState.pendingConfirm) && !confirmCard.classList.contains("hidden");
+    const confirmExtra = hasConfirm ? 132 : 0;
+    const hasBubble = !bubbleCard.classList.contains("hidden");
+    const bubbleExtra = hasBubble ? estimateBubbleHeight() + 10 : 0;
+
     if (isExpanded()) {
-      const hasBubble = !bubbleCard.classList.contains("hidden");
       if (uiState.drawer === "settings") {
-        return { w: 540, h: hasBubble ? 458 : 404, r: 28 };
+        return { w: 540, h: Math.min(504, 444 + bubbleExtra + confirmExtra), r: 26 };
       }
       if (uiState.drawer === "history") {
-        return { w: 528, h: hasBubble ? 344 : 292, r: 28 };
+        return { w: 528, h: Math.min(504, 332 + bubbleExtra + confirmExtra), r: 26 };
       }
-      return { w: 520, h: hasBubble ? 166 : 108, r: 26 };
+      return { w: 520, h: Math.min(440, 146 + bubbleExtra + confirmExtra), r: 24 };
+    }
+    if (hasConfirm) {
+      return { w: 452, h: Math.min(340, 56 + confirmExtra + bubbleExtra), r: 22 };
+    }
+    if (uiState.bubblePeek && hasBubble) {
+      return { w: 440, h: Math.min(230, 56 + bubbleExtra), r: 22 };
     }
     if (uiState.phase === "hearing") {
-      return { w: 356, h: 42, r: 21 };
+      return { w: 360, h: 40, r: 20 };
     }
     if (uiState.phase === "working" || uiState.phase === "thinking") {
-      return { w: 388, h: 44, r: 22 };
+      return { w: 392, h: 42, r: 21 };
     }
-    return { w: 196, h: 36, r: 18 };
+    return { w: 216, h: 36, r: 18 };
   }
 
   function syncVisualClasses() {
     const expanded = isExpanded();
-    islandEl.className = `island-capsule phase-${uiState.phase}${expanded ? " is-expanded" : ""}`;
-    phaseBadge.textContent = PHASE_LABELS[uiState.phase] || "就绪";
+    const confirming = Boolean(uiState.pendingConfirm) && !confirmCard.classList.contains("hidden");
+    const peeking = !expanded && !confirming && uiState.bubblePeek && !bubbleCard.classList.contains("hidden");
+    islandEl.className = `island-capsule phase-${uiState.phase}${expanded ? " is-expanded" : ""}${confirming ? " is-confirming" : ""}${peeking ? " is-peeking" : ""}`;
+    const baseLabel = PHASE_LABELS[uiState.phase] || "就绪";
+    phaseBadge.textContent =
+      uiState.interactionMode === "drive"
+        ? baseLabel
+        : `${MODE_LABELS[uiState.interactionMode] || "指引"} · ${baseLabel}`;
+    for (const btn of modeButtons) {
+      btn.classList.toggle("active", btn.dataset.mode === uiState.interactionMode);
+    }
 
     const busy = uiState.phase === "working" || uiState.phase === "thinking";
-    quickStopBtn.classList.toggle("hidden", !busy || expanded);
     stopTaskBtn.classList.toggle("hidden", !busy);
+
+    // 收起态一键启停按钮：执行中显示急停，空闲监听显示暂停，已暂停显示启动
+    quickActionBtn.classList.toggle("is-stop", busy);
+    quickActionBtn.classList.toggle("is-paused", !busy && !uiState.liveMic);
+    quickIconStop.classList.toggle("hidden", !busy);
+    quickIconPause.classList.toggle("hidden", busy || !uiState.liveMic);
+    quickIconPlay.classList.toggle("hidden", busy || uiState.liveMic);
+    quickActionBtn.title = busy
+      ? "停止当前任务 (双击 Esc)"
+      : uiState.liveMic
+      ? "暂停语音监听"
+      : "恢复语音监听";
 
     micToggleBtn.classList.toggle("active", uiState.liveMic);
     micIconOn.classList.toggle("hidden", !uiState.liveMic);
@@ -161,6 +227,9 @@
     uiState.connected = Boolean(snap.connected);
     uiState.phase = snap.phase || "idle";
     uiState.liveMic = Boolean(snap.live_mic);
+    if (snap.interaction_mode) {
+      uiState.interactionMode = snap.interaction_mode;
+    }
     if (typeof snap.transcript === "string") {
       uiState.transcript = snap.transcript;
     }
@@ -168,6 +237,7 @@
     uiState.isAdmin = Boolean(snap.is_admin);
     uiState.captureStealth = snap.capture_stealth !== false;
     uiState.ttsEnabled = Boolean(snap.tts_enabled);
+    uiState.confirmHighRisk = snap.confirm_high_risk !== false;
     if (snap.capture_backend) {
       uiState.captureBackend = snap.capture_backend;
     }
@@ -185,16 +255,46 @@
     stealthBtnLabel.textContent = uiState.captureStealth ? "截屏隐身: 开" : "截屏隐身: 关";
     ttsBtn.classList.toggle("active", uiState.ttsEnabled);
     ttsBtnLabel.textContent = uiState.ttsEnabled ? "语音播报: 开" : "语音播报: 关";
+    confirmRiskBtn.classList.toggle("active", uiState.confirmHighRisk);
+    confirmRiskBtnLabel.textContent = uiState.confirmHighRisk ? "高危确认: 开" : "高危确认: 关";
+    if (typeof snap.bubble_text === "string") {
+      const incoming = snap.bubble_text.trim();
+      if (incoming && incoming !== uiState.bubble) {
+        showBubble(incoming, uiState.phase === "offline" ? "error" : "reply");
+        return;
+      }
+    }
     syncVisualClasses();
+  }
+
+  function scheduleBubbleAutoHide(ms) {
+    if (bubbleTimer) {
+      clearTimeout(bubbleTimer);
+      bubbleTimer = null;
+    }
+    bubbleTimer = setTimeout(() => {
+      bubbleTimer = null;
+      if (uiState.hoverInside) return;
+      uiState.bubblePeek = false;
+      syncVisualClasses();
+    }, ms);
   }
 
   function showBubble(text, kind = "reply") {
     const clean = (text || "").trim();
     if (!clean) return;
+    uiState.bubble = clean;
+    uiState.bubbleKind = kind;
+    uiState.bubblePeek = true;
     bubbleText.textContent = clean;
     bubbleCard.classList.remove("hidden");
     bubbleCard.classList.toggle("error", kind === "error");
     syncVisualClasses();
+    // 文本渲染后下一帧再校正一次高度，避免长回复被截断
+    requestAnimationFrame(() => syncVisualClasses());
+    if (!uiState.hoverInside) {
+      scheduleBubbleAutoHide(kind === "error" ? 10000 : 8000);
+    }
   }
 
   function renderTasks() {
@@ -296,9 +396,19 @@
     }
   });
 
-  quickStopBtn.addEventListener("click", (e) => {
+  quickActionBtn.addEventListener("click", async (e) => {
     e.stopPropagation();
-    invoke("stop_active_task");
+    const busy = uiState.phase === "working" || uiState.phase === "thinking";
+    if (busy) {
+      invoke("stop_active_task");
+      return;
+    }
+    const next = !uiState.liveMic;
+    uiState.liveMic = next;
+    syncVisualClasses();
+    try {
+      await invoke("toggle_live_mic", { enabled: next });
+    } catch (_) {}
   });
 
   stopTaskBtn.addEventListener("click", () => {
@@ -319,6 +429,11 @@
   });
 
   dismissBubbleBtn.addEventListener("click", () => {
+    if (bubbleTimer) {
+      clearTimeout(bubbleTimer);
+      bubbleTimer = null;
+    }
+    uiState.bubblePeek = false;
     bubbleCard.classList.add("hidden");
     syncVisualClasses();
   });
@@ -357,12 +472,67 @@
     stealthBtnLabel.textContent = uiState.captureStealth ? "截屏隐身: 开" : "截屏隐身: 关";
   });
 
+  function clearConfirmCard() {
+    if (confirmTickTimer) {
+      clearInterval(confirmTickTimer);
+      confirmTickTimer = null;
+    }
+    uiState.pendingConfirm = null;
+    confirmCard.classList.add("hidden");
+    syncVisualClasses();
+  }
+
+  function showConfirmCard(req) {
+    if (!req || !req.confirm_id) return;
+    if (confirmTickTimer) {
+      clearInterval(confirmTickTimer);
+      confirmTickTimer = null;
+    }
+    const timeoutSecs = Math.max(3, Number(req.timeout_secs) || 15);
+    const deadline = Date.now() + timeoutSecs * 1000;
+    uiState.pendingConfirm = { id: req.confirm_id, deadline };
+    confirmTitle.textContent = req.title || "待确认高危操作";
+    confirmDetail.textContent = req.detail || "";
+    confirmCmd.textContent = req.command || "";
+    confirmCountdown.textContent = `${timeoutSecs}s`;
+    confirmCard.classList.remove("hidden");
+    syncVisualClasses();
+    confirmTickTimer = setInterval(() => {
+      const rem = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      confirmCountdown.textContent = `${rem}s`;
+      if (rem <= 0) {
+        clearConfirmCard();
+      }
+    }, 250);
+  }
+
+  async function submitConfirmDecision(approved) {
+    const cur = uiState.pendingConfirm;
+    if (!cur) return;
+    const cid = cur.id;
+    clearConfirmCard();
+    try {
+      await invoke("resolve_high_risk_confirm", { confirmId: cid, approved });
+    } catch (_) {}
+  }
+
+  confirmApproveBtn.addEventListener("click", () => submitConfirmDecision(true));
+  confirmRejectBtn.addEventListener("click", () => submitConfirmDecision(false));
+
   ttsBtn.addEventListener("click", async () => {
     const next = !uiState.ttsEnabled;
     const res = await invoke("set_tts_voice", { enabled: next });
     uiState.ttsEnabled = Boolean(res);
     ttsBtn.classList.toggle("active", uiState.ttsEnabled);
     ttsBtnLabel.textContent = uiState.ttsEnabled ? "语音播报: 开" : "语音播报: 关";
+  });
+
+  confirmRiskBtn.addEventListener("click", async () => {
+    const next = !uiState.confirmHighRisk;
+    const res = await invoke("set_high_risk_confirm", { enabled: next });
+    uiState.confirmHighRisk = Boolean(res);
+    confirmRiskBtn.classList.toggle("active", uiState.confirmHighRisk);
+    confirmRiskBtnLabel.textContent = uiState.confirmHighRisk ? "高危确认: 开" : "高危确认: 关";
   });
 
   elevateBtn.addEventListener("click", async () => {
@@ -408,6 +578,17 @@
     invoke("quit_island");
   });
 
+  for (const btn of modeButtons) {
+    btn.addEventListener("click", async () => {
+      const nextMode = btn.dataset.mode || "drive";
+      uiState.interactionMode = nextMode;
+      syncVisualClasses();
+      try {
+        await invoke("set_interaction_mode", { mode: nextMode });
+      } catch (_) {}
+    });
+  }
+
   // Tauri native events from Win32 hit-test & SessionBridge
   listen("island://hover", (ev) => {
     const inside = Boolean(ev.payload && ev.payload.inside);
@@ -416,12 +597,19 @@
       collapseTimer = null;
     }
     if (inside) {
+      if (bubbleTimer) {
+        clearTimeout(bubbleTimer);
+        bubbleTimer = null;
+      }
       uiState.hoverInside = true;
       syncVisualClasses();
     } else {
       // Slight 110ms grace delay prevents accidental edge flicker while moving across capsule rim
       collapseTimer = setTimeout(() => {
         uiState.hoverInside = false;
+        if (uiState.bubblePeek && !bubbleCard.classList.contains("hidden")) {
+          scheduleBubbleAutoHide(3500);
+        }
         syncVisualClasses();
       }, 110);
     }
@@ -456,6 +644,16 @@
     if (ev.payload && ev.payload.text) {
       showBubble(ev.payload.text, ev.payload.kind || "reply");
     }
+  });
+
+  listen("island://confirm-request", (ev) => {
+    if (ev.payload) {
+      showConfirmCard(ev.payload);
+    }
+  });
+
+  listen("island://confirm-clear", () => {
+    clearConfirmCard();
   });
 
   listen("island://mic-level", (ev) => {

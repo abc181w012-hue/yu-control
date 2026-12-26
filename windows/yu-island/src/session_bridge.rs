@@ -1,5 +1,5 @@
-use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -8,7 +8,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tauri::{AppHandle, Emitter};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 use crate::audio_io::{
@@ -20,7 +20,9 @@ use crate::dxgi_capture::{
     capture_screen_with_fallback, compute_grid_diff, pack_media_packet, DxgiScreenCapturer,
     GRID_H, GRID_W,
 };
+use crate::win32_island::foreground_window_title;
 use crate::win_input::{execute_wire_command, FrameMapping};
+use crate::winrt_ocr::{extract_som_markers_from_jpeg, format_som_context};
 
 pub enum WsOutPacket {
     Text(String),
@@ -44,6 +46,8 @@ pub struct IslandSnapshot {
     pub status_label: String,
     pub live_mic: bool,
     pub tts_enabled: bool,
+    pub interaction_mode: String,
+    pub confirm_high_risk: bool,
     pub transcript: String,
     pub transcript_final: bool,
     pub bubble_text: String,
@@ -75,6 +79,8 @@ pub struct SessionBridge {
     pub stop_workers: Arc<AtomicBool>,
     ws_tx: Mutex<Option<mpsc::UnboundedSender<WsOutPacket>>>,
     fresh_req_tx: Mutex<Option<std::sync::mpsc::Sender<String>>>,
+    pending_confirms: Mutex<HashMap<String, oneshot::Sender<bool>>>,
+    confirm_seq: AtomicU64,
     session_t0: Mutex<Instant>,
 }
 
@@ -109,6 +115,21 @@ impl SessionBridge {
             .get("capture_display")
             .and_then(Value::as_u64)
             .unwrap_or(0) as u32;
+        let mode_init = match saved
+            .get("interaction_mode")
+            .and_then(Value::as_str)
+            .unwrap_or("drive")
+        {
+            "guide" => "guide",
+            "watch" => "watch",
+            _ => "drive",
+        }
+        .to_string();
+
+        let confirm_init = saved
+            .get("confirm_high_risk")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
 
         let snap = IslandSnapshot {
             connected: false,
@@ -117,6 +138,8 @@ impl SessionBridge {
             status_label: "BOOTING".into(),
             live_mic: true,
             tts_enabled: tts_init,
+            interaction_mode: mode_init,
+            confirm_high_risk: confirm_init,
             transcript: String::new(),
             transcript_final: false,
             bubble_text: String::new(),
@@ -146,6 +169,8 @@ impl SessionBridge {
             stop_workers: Arc::new(AtomicBool::new(false)),
             ws_tx: Mutex::new(None),
             fresh_req_tx: Mutex::new(None),
+            pending_confirms: Mutex::new(HashMap::new()),
+            confirm_seq: AtomicU64::new(1),
             session_t0: Mutex::new(Instant::now()),
         }
     }
@@ -231,7 +256,62 @@ impl SessionBridge {
         let _ = save_local_settings(&self.supervisor.data_dir, &patch);
     }
 
+    pub fn set_interaction_mode(&self, mode: &str) -> String {
+        let normalized = match mode.trim().to_ascii_lowercase().as_str() {
+            "guide" => "guide",
+            "watch" => "watch",
+            _ => "drive",
+        };
+        {
+            let mut snap = self.snapshot.lock().unwrap();
+            snap.interaction_mode = normalized.to_string();
+        }
+        let mut patch = Map::new();
+        patch.insert(
+            "interaction_mode".into(),
+            Value::String(normalized.to_string()),
+        );
+        let _ = save_local_settings(&self.supervisor.data_dir, &patch);
+        let _ = self.send_ws_json(json!({
+            "type": "client.state",
+            "data": {
+                "interaction_mode": normalized,
+                "drive_consent": normalized == "drive"
+            }
+        }));
+        normalized.to_string()
+    }
+
+    pub fn set_confirm_high_risk(&self, enabled: bool) -> bool {
+        {
+            let mut snap = self.snapshot.lock().unwrap();
+            snap.confirm_high_risk = enabled;
+        }
+        let mut patch = Map::new();
+        patch.insert("confirm_high_risk".into(), Value::Bool(enabled));
+        let _ = save_local_settings(&self.supervisor.data_dir, &patch);
+        enabled
+    }
+
+    pub fn resolve_confirm(&self, confirm_id: &str, approved: bool) -> bool {
+        let sender = self.pending_confirms.lock().unwrap().remove(confirm_id);
+        if let Some(tx) = sender {
+            let _ = tx.send(approved);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn reject_all_pending_confirms(&self) {
+        let mut guard = self.pending_confirms.lock().unwrap();
+        for (_, tx) in guard.drain() {
+            let _ = tx.send(false);
+        }
+    }
+
     pub fn stop_active(&self) -> Result<(), String> {
+        self.reject_all_pending_confirms();
         self.tts.stop();
         self.task_busy_atomic.store(false, Ordering::Relaxed);
         {
@@ -359,10 +439,13 @@ pub fn spawn_session_worker(app: AppHandle, bridge: Arc<SessionBridge>, dry_run:
                     }
 
                     let live_pref = bridge.live_mic_atomic.load(Ordering::Relaxed);
+                    let cur_mode = bridge.current_snapshot().interaction_mode;
+                    let eff_mode = if dry_run { "guide".to_string() } else { cur_mode };
                     let hello = json!({
                         "type": "session.create",
                         "data": {
-                            "mode": if dry_run { "dry-run" } else { "drive" },
+                            "mode": if eff_mode == "drive" { "drive" } else { "dry-run" },
+                            "interaction_mode": eff_mode,
                             "modes": ["drive", "dry-run"],
                             "live": live_pref,
                             "capabilities": ["virtual_cursor"]
@@ -433,6 +516,7 @@ fn spawn_dxgi_stream_thread(
             let mut seq: u32 = 0;
             let mut last_sent_at = Instant::now() - Duration::from_secs(10);
             let mut last_backend_reported = String::new();
+            let ocr_busy = Arc::new(AtomicBool::new(false));
 
             while !bridge.stop_workers.load(Ordering::Relaxed) {
                 let connected = bridge.snapshot.lock().unwrap().connected;
@@ -461,6 +545,23 @@ fn spawn_dxgi_stream_thread(
                                 &fr.jpeg_bytes,
                             );
                             let _ = bridge.send_ws_binary(bin);
+                            if ocr_busy
+                                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+                                .is_ok()
+                            {
+                                let ocr_flag = ocr_busy.clone();
+                                let ocr_bridge = bridge.clone();
+                                let jpg = fr.jpeg_bytes.clone();
+                                thread::spawn(move || {
+                                    let markers = extract_som_markers_from_jpeg(&jpg, 42);
+                                    let som_text = format_som_context(&markers);
+                                    let _ = ocr_bridge.send_ws_json(json!({
+                                        "type": "client.state",
+                                        "data": { "ocr_markers": som_text }
+                                    }));
+                                    ocr_flag.store(false, Ordering::Release);
+                                });
+                            }
                             let _ = bridge.send_ws_json(json!({
                                 "type": "media.frame.result",
                                 "data": { "request_id": req_id, "ok": true, "seq": seq }
@@ -770,6 +871,8 @@ async fn handle_brain_event(
         }
         "computer.commands" => {
             let mapping = *bridge.latest_mapping.lock().unwrap();
+            let cur_mode = bridge.current_snapshot().interaction_mode;
+            let force_dry = cur_mode != "drive";
             let mut results = Vec::new();
             if let Some(cmds) = d.get("cmds").and_then(Value::as_array) {
                 for item in cmds {
@@ -783,7 +886,7 @@ async fn handle_brain_event(
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_string();
-                    let is_dry = item.get("mode").and_then(Value::as_str) == Some("dry-run");
+                    let is_dry = force_dry || item.get("mode").and_then(Value::as_str) == Some("dry-run");
 
                     if let (Some(tgt), Some(map)) = (item.get("target"), mapping) {
                         if let (Some(tx_px), Some(ty_px)) = (
@@ -802,10 +905,59 @@ async fn handle_brain_event(
                     }
 
                     let t0 = Instant::now();
-                    let exec_res =
+                    let mut blocked_reason: Option<String> = None;
+                    if !is_dry && bridge.current_snapshot().confirm_high_risk {
+                        let fg_title = foreground_window_title();
+                        if let Some((risk_title, risk_detail)) = assess_command_risk(&line, &fg_title) {
+                            let seq = bridge.confirm_seq.fetch_add(1, Ordering::Relaxed);
+                            let confirm_id = format!("cfm_{seq}");
+                            let (c_tx, c_rx) = oneshot::channel::<bool>();
+                            bridge
+                                .pending_confirms
+                                .lock()
+                                .unwrap()
+                                .insert(confirm_id.clone(), c_tx);
+
+                            let _ = app.emit_to(
+                                "island",
+                                "island://confirm-request",
+                                json!({
+                                    "confirm_id": confirm_id,
+                                    "title": risk_title,
+                                    "detail": risk_detail,
+                                    "command": line,
+                                    "window_title": fg_title,
+                                    "timeout_secs": 15
+                                }),
+                            );
+
+                            let approved = match tokio::time::timeout(Duration::from_secs(15), c_rx).await {
+                                Ok(Ok(val)) => val,
+                                _ => {
+                                    bridge.pending_confirms.lock().unwrap().remove(&confirm_id);
+                                    false
+                                }
+                            };
+                            let _ = app.emit_to(
+                                "island",
+                                "island://confirm-clear",
+                                json!({ "confirm_id": confirm_id }),
+                            );
+                            if !approved {
+                                blocked_reason = Some(format!(
+                                    "高危操作已取消（{risk_title}）：用户拒绝或确认超时"
+                                ));
+                            }
+                        }
+                    }
+
+                    let exec_res = if let Some(reason) = blocked_reason {
+                        Err(reason)
+                    } else {
                         tokio::task::spawn_blocking(move || execute_wire_command(&line, mapping, is_dry))
                             .await
-                            .unwrap_or_else(|e| Err(format!("join error: {e}")));
+                            .unwrap_or_else(|e| Err(format!("join error: {e}")))
+                    };
                     let exec_ms = (t0.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
 
                     match exec_res {
@@ -850,9 +1002,86 @@ async fn handle_brain_event(
     }
 }
 
+pub fn assess_command_risk(line: &str, fg_title: &str) -> Option<(&'static str, String)> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let fg_lower = fg_title.to_ascii_lowercase();
+
+    if lower.starts_with("hotkey ") {
+        let combo = lower.trim_start_matches("hotkey ").trim();
+        let has = |k: &str| combo.split(['+', ' ', '-']).any(|p| p == k);
+        if has("alt") && has("f4") {
+            return Some(("关闭当前窗口", format!("即将执行快捷键 {trimmed}")));
+        }
+        if has("shift") && (has("delete") || has("del")) {
+            return Some(("永久删除项目", format!("即将执行快捷键 {trimmed}")));
+        }
+        if (has("win") || has("super") || has("meta")) && has("l") {
+            return Some(("锁定电脑屏幕", format!("即将执行快捷键 {trimmed}")));
+        }
+        if has("ctrl") && has("w") {
+            return Some(("关闭当前标签或文档", format!("即将执行快捷键 {trimmed}")));
+        }
+        if is_chat_or_pay_window(fg_title, &fg_lower)
+            && ((has("ctrl") && (has("enter") || has("return"))) || (has("alt") && has("s")))
+        {
+            return Some((
+                "发送消息或确认提交",
+                format!("目标窗口「{fg_title}」即将执行 {trimmed}"),
+            ));
+        }
+    }
+
+    if lower.starts_with("press ") {
+        let key = lower.trim_start_matches("press ").trim();
+        if (key == "delete" || key == "del") && is_explorer_window(fg_title, &fg_lower) {
+            return Some((
+                "删除文件或文件夹",
+                format!("目标窗口「{fg_title}」即将按下删除键"),
+            ));
+        }
+        if (key == "enter" || key == "return") && is_chat_or_pay_window(fg_title, &fg_lower) {
+            return Some((
+                "聊天或支付窗口回车提交",
+                format!("目标窗口「{fg_title}」即将按下回车发送"),
+            ));
+        }
+    }
+
+    if lower.starts_with("type ") {
+        let dangerous_patterns = [
+            "rm -rf",
+            "del /s",
+            "rmdir /s",
+            "rd /s",
+            "remove-item",
+            "format ",
+            "shutdown ",
+        ];
+        if dangerous_patterns.iter().any(|pat| lower.contains(pat)) {
+            return Some(("高危系统删除或关机文本", format!("即将输入敏感命令：{trimmed}")));
+        }
+    }
+
+    None
+}
+
+fn is_chat_or_pay_window(title: &str, lower: &str) -> bool {
+    let zh_keys = ["微信", "钉钉", "飞书", "企业微信", "支付宝", "付款", "支付", "收银台"];
+    let en_keys = ["wechat", "qq", "telegram", "discord", "slack", "dingtalk", "feishu", "alipay", "checkout"];
+    zh_keys.iter().any(|k| title.contains(k)) || en_keys.iter().any(|k| lower.contains(k))
+}
+
+fn is_explorer_window(title: &str, lower: &str) -> bool {
+    title.contains("文件资源管理器") || lower.contains("explorer")
+}
+
 #[cfg(test)]
 mod tests {
-    use super::map_label_to_phase;
+    use super::{assess_command_risk, map_label_to_phase};
 
     #[test]
     fn phase_mapping_tracks_mic_and_activity_labels() {
@@ -876,5 +1105,14 @@ mod tests {
             map_label_to_phase("Action", true),
             ("working", "WORKING".to_string())
         );
+    }
+
+    #[test]
+    fn risk_gate_catches_dangerous_actions_and_allows_normal_clicks() {
+        assert!(assess_command_risk("hotkey alt+f4", "记事本").is_some());
+        assert!(assess_command_risk("press return", "微信").is_some());
+        assert!(assess_command_risk("type rm -rf /tmp/test", "Windows PowerShell").is_some());
+        assert!(assess_command_risk("click 500 320", "微信").is_none());
+        assert!(assess_command_risk("press return", "记事本").is_none());
     }
 }

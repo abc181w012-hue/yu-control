@@ -4,9 +4,12 @@ mod audio_io;
 mod brain_supervisor;
 mod dpapi_store;
 mod dxgi_capture;
+mod llm_client;
+mod macro_engine;
 mod session_bridge;
 mod win32_island;
 mod win_input;
+mod winrt_ocr;
 
 use std::env;
 use std::sync::atomic::Ordering;
@@ -21,14 +24,18 @@ use tauri::{
 };
 
 use brain_supervisor::BrainSupervisor;
-use dpapi_store::save_local_settings;
-use session_bridge::{spawn_session_worker, IslandSnapshot, SessionBridge};
+use dpapi_store::{load_local_settings, save_local_settings};
+use llm_client::{direct_chat_reply, DirectLlmConfig};
+use macro_engine::{default_macros_path, match_local_macro, record_macro_failure};
+use session_bridge::{assess_command_risk, spawn_session_worker, IslandSnapshot, SessionBridge};
 use win32_island::{
-    configure_floating_window, focus_island_window, is_elevated_admin,
-    primary_screen_physical_size, relaunch_self_as_admin, set_window_capture_stealth,
-    spawn_hit_test_and_hotkey_workers, virtual_screen_physical_bounds, window_dpi_scale,
-    IslandHitBox, ISLAND_STAGE_HEIGHT, ISLAND_STAGE_WIDTH,
+    acquire_single_instance, configure_floating_window, focus_island_window,
+    foreground_window_title, is_elevated_admin, primary_screen_physical_size,
+    relaunch_self_as_admin, set_window_capture_stealth, spawn_hit_test_and_hotkey_workers,
+    virtual_screen_physical_bounds, window_dpi_scale, IslandHitBox, ISLAND_STAGE_HEIGHT,
+    ISLAND_STAGE_WIDTH,
 };
+use win_input::execute_wire_command;
 
 struct AppContext {
     bridge: Arc<SessionBridge>,
@@ -69,14 +76,82 @@ fn update_capsule_bounds(
 }
 
 #[tauri::command]
-fn send_user_text(
+async fn send_user_text(
     text: String,
     app: AppHandle,
     state: tauri::State<'_, AppContext>,
 ) -> Result<(), String> {
-    state.bridge.submit_text(&text)?;
-    let _ = app.emit_to("island", "island://state", state.bridge.current_snapshot());
-    Ok(())
+    let clean = text.trim().to_string();
+    if clean.is_empty() {
+        return Ok(());
+    }
+
+    // 1. 纯 Rust 本地 Macro 快路径（仅 drive 模式且无高危动作时直接毫秒级回放）
+    let snap = state.bridge.current_snapshot();
+    if snap.interaction_mode == "drive" {
+        let macros_path = default_macros_path();
+        if let Some(entry) = match_local_macro(&macros_path, &clean, 2) {
+            let fg_title = foreground_window_title();
+            let has_risk = snap.confirm_high_risk
+                && entry
+                    .actions
+                    .iter()
+                    .any(|cmd| assess_command_risk(cmd, &fg_title).is_some());
+            if !has_risk {
+                let mapping = *state.bridge.latest_mapping.lock().unwrap();
+                let actions = entry.actions.clone();
+                let replay_ok = tokio::task::spawn_blocking(move || {
+                    for line in actions {
+                        if execute_wire_command(&line, mapping, false).is_err() {
+                            return false;
+                        }
+                    }
+                    true
+                })
+                .await
+                .unwrap_or(false);
+
+                if replay_ok {
+                    let _ = app.emit_to(
+                        "island",
+                        "island://bubble",
+                        json!({
+                            "text": format!("已通过本地快捷技能执行：{}", entry.raw_goal),
+                            "kind": "reply"
+                        }),
+                    );
+                    let _ = app.emit_to("island", "island://state", state.bridge.current_snapshot());
+                    return Ok(());
+                }
+                record_macro_failure(&macros_path, &entry.goal_key);
+            }
+        }
+    }
+
+    // 2. 常规 Brain WebSocket 路径；若 Brain 离线且已配置 API Key 则走 Rust 直连 LLM 兜底
+    match state.bridge.submit_text(&clean) {
+        Ok(()) => {
+            let _ = app.emit_to("island", "island://state", state.bridge.current_snapshot());
+            Ok(())
+        }
+        Err(ws_err) => {
+            let settings = load_local_settings(&state.bridge.supervisor.data_dir);
+            if let Some(llm_cfg) = DirectLlmConfig::from_settings(&settings) {
+                let direct_http = reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_secs(30))
+                    .build()
+                    .map_err(|e| format!("HTTP client error: {e}"))?;
+                let reply = direct_chat_reply(&direct_http, &llm_cfg, &clean).await?;
+                let _ = app.emit_to(
+                    "island",
+                    "island://bubble",
+                    json!({ "text": reply, "kind": "reply" }),
+                );
+                return Ok(());
+            }
+            Err(ws_err)
+        }
+    }
 }
 
 #[tauri::command]
@@ -99,6 +174,37 @@ fn set_tts_voice(
     state.bridge.set_tts_enabled(enabled);
     let _ = app.emit_to("island", "island://state", state.bridge.current_snapshot());
     enabled
+}
+
+#[tauri::command]
+fn set_interaction_mode(
+    mode: String,
+    app: AppHandle,
+    state: tauri::State<'_, AppContext>,
+) -> String {
+    let applied = state.bridge.set_interaction_mode(&mode);
+    let _ = app.emit_to("island", "island://state", state.bridge.current_snapshot());
+    applied
+}
+
+#[tauri::command]
+fn set_high_risk_confirm(
+    enabled: bool,
+    app: AppHandle,
+    state: tauri::State<'_, AppContext>,
+) -> bool {
+    let applied = state.bridge.set_confirm_high_risk(enabled);
+    let _ = app.emit_to("island", "island://state", state.bridge.current_snapshot());
+    applied
+}
+
+#[tauri::command]
+fn resolve_high_risk_confirm(
+    confirm_id: String,
+    approved: bool,
+    state: tauri::State<'_, AppContext>,
+) -> bool {
+    state.bridge.resolve_confirm(&confirm_id, approved)
 }
 
 #[tauri::command]
@@ -248,6 +354,14 @@ fn main() {
             "1" | "true" | "yes" | "on"
         );
     let adopt_requested = args.iter().any(|a| a == "--adopt-backend");
+    let _single_instance_guard = if adopt_requested {
+        None
+    } else {
+        match acquire_single_instance() {
+            Some(guard) => Some(guard),
+            None => return,
+        }
+    };
     let port: u16 = env::var("PORT_BRAIN")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -322,6 +436,7 @@ fn main() {
                 let app_esc = app.handle().clone();
                 let on_esc = Arc::new(move || {
                     let _ = bridge_esc.stop_active();
+                    let _ = app_esc.emit_to("island", "island://confirm-clear", json!({}));
                     let _ = app_esc.emit_to("island", "island://state", bridge_esc.current_snapshot());
                 });
                 spawn_hit_test_and_hotkey_workers(
@@ -347,6 +462,9 @@ fn main() {
             send_user_text,
             toggle_live_mic,
             set_tts_voice,
+            set_interaction_mode,
+            set_high_risk_confirm,
+            resolve_high_risk_confirm,
             stop_active_task,
             clear_screen_ink,
             set_capture_stealth,
