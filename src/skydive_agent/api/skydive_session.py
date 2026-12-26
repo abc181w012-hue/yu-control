@@ -143,7 +143,15 @@ class SkydiveAppSession:
             frame_provider=self._provide_latest_frame,
             fresh_frame_provider=self._capture_fresh_frame,
         )
+        self.runtime.pipeline.perception.extra_context_provider = self._provide_ocr_context
         self.runtime.on_event(self._on_runtime_event)
+
+    def _provide_ocr_context(self, _frame: ScreenFrame) -> str:
+        raw = self.client_state.get("ocr_markers")
+        if not isinstance(raw, str):
+            return ""
+        text = raw.strip()
+        return text[:3200] if text else ""
 
     def _now(self) -> float:
         return round(time.monotonic() - self._t0, 6)
@@ -912,6 +920,24 @@ class SkydiveAppSession:
 
         if etype == "client.state":
             self.client_state.update(d)
+            if "interaction_mode" in d:
+                imode = str(d.get("interaction_mode") or "drive").strip().lower()
+                if imode not in ("drive", "guide", "watch"):
+                    imode = "drive"
+                if imode == "drive":
+                    self.drive_consent = True
+                    self.mode = "drive"
+                    self.runtime.set_mode(dry_run=False)
+                else:
+                    self.drive_consent = False
+                    if self.mode == "drive" and not self.runtime.is_idle:
+                        await self.runtime.stop_current(reason=f"mode_switched_{imode}")
+                    self.mode = "dry-run"
+                    self.runtime.set_mode(
+                        dry_run=True,
+                        auto_capture_screen=True if imode == "watch" else None,
+                    )
+                return
             if "drive_consent" in d:
                 self.drive_consent = d["drive_consent"] is True
                 if not self.drive_consent and self.mode == "drive":

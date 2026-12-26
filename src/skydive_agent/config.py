@@ -181,6 +181,17 @@ class AgentConfig:
     uia_timeout_ms: int = 150
     roi_zoom_enabled: bool = True
     roi_zoom_size: int = 512
+    latent_verify_enabled: bool = True
+    latent_verify_skip_reflector: bool = False
+    latent_model_path: str = ""
+    latent_provider: str = "cpu"  # cpu (0 VRAM) | cuda | dml
+    latent_idle_unload_s: float = 60.0
+    latent_change_threshold: float = 0.06
+    macro_replay_enabled: bool = True
+    macro_min_success_count: int = 2
+    macro_store_path: str = ""
+    trajectory_collect_enabled: bool = True
+    trajectory_dir: str = ""
     capture_mode: str = "primary"  # primary | active_window | display
     capture_display: int = 0  # 0-based monitor index when capture_mode == "display"
     privacy_blocked_titles: list[str] = field(default_factory=lambda: [

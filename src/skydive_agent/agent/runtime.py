@@ -28,7 +28,9 @@ from ..audio.asr import FastASR, make_asr
 from ..audio.vad import StreamingVAD, make_vad
 from ..config import AppConfig
 from ..context.history_store import HistoryStore, parse_recall_directive
+from ..context.macro_store import MacroStore
 from ..context.memory import SharedKVCacheMemory32K
+from ..context.trajectory_store import TrajectoryStore
 from ..llm.client import DualModeLLM, UnifiedDualModeLLM
 from ..types import ActionCommand, ActionResult, EngineEvent, ReflectionDecision, ScreenFrame, format_ts
 from .audio_pipeline import feed_vad_pcm, flush_vad_audio, run_partial_speech_step
@@ -39,6 +41,9 @@ from .frame_ops import (
     sample_motion_frames,
     visual_diff_ratio,
 )
+from .latent_predictor import ActionLatentPredictor
+from .latent_verifier import LatentStateVerifier
+from .pipeline import AgentPipeline, StepTelemetry
 from .prompts import build_system_prompt
 from .reflector import PostActionReflector
 
@@ -132,6 +137,27 @@ class SkyDiveRuntime:
         self._live_stream_frames: list[ScreenFrame] = []
         self._live_stream_event = asyncio.Event()
         self._live_speech_event = asyncio.Event()
+        self.latent_verifier = LatentStateVerifier(
+            model_path=self.cfg.agent.latent_model_path or None,
+            provider=self.cfg.agent.latent_provider,
+            idle_unload_s=self.cfg.agent.latent_idle_unload_s,
+            change_threshold=self.cfg.agent.latent_change_threshold,
+        )
+        self.latent_predictor = ActionLatentPredictor()
+        self.pipeline = AgentPipeline(self.reflector)
+        if self.cfg.agent.latent_verify_enabled and self.latent_verifier.has_onnx_model:
+            self.pipeline.perception.semantic_diff_fn = self.latent_verifier.semantic_diff_score
+        if self.cfg.agent.latent_verify_skip_reflector:
+            self.pipeline.verification.latent_gate_fn = self._latent_reflector_gate
+        self._last_step_telemetry: StepTelemetry | None = None
+        is_temp_session = "pytest" in str(self.history.session_dir).lower() or "temp" in str(self.history.session_dir).lower()
+        macro_path = self.cfg.agent.macro_store_path or (str(self.history.session_dir / "macros.json") if is_temp_session else None)
+        traj_dir = self.cfg.agent.trajectory_dir or (str(self.history.session_dir / "trajectories") if is_temp_session else None)
+        self.macro_store = MacroStore(
+            macro_path,
+            min_success_count=self.cfg.agent.macro_min_success_count,
+        )
+        self.trajectory_store = TrajectoryStore(traj_dir)
 
     @property
     def session_id(self) -> str:
@@ -661,6 +687,61 @@ class SkyDiveRuntime:
 
         self._prefill_task = asyncio.create_task(_run_prefill())
 
+    def _latent_reflector_gate(
+        self,
+        pre_frame: ScreenFrame | None,
+        post_frame: ScreenFrame | None,
+        action_results: list[ActionResult],
+    ) -> bool:
+        if pre_frame is None or post_frame is None:
+            return True
+        if any(r.command.verb == "done" for r in action_results):
+            return True
+        focus_xy = self._extract_last_focus_norm(action_results, post_frame)
+        delta, z_pre, z_post = self.latent_verifier.compare_frames_with_embeddings(
+            pre_frame.jpeg_bytes,
+            post_frame.jpeg_bytes,
+            focus_norm_xy=focus_xy,
+        )
+        # 若本地迷你 JEPA 世界模型已训练且实际画面与预期严重偏离（surprise > 0.45），强制触发 Reflector 纠偏
+        if (
+            self.latent_predictor.is_available
+            and z_pre is not None
+            and z_post is not None
+            and action_results
+        ):
+            surprise = self.latent_predictor.compute_surprise(
+                z_pre,
+                action_results[-1].command.raw,
+                z_post,
+                frame_w=float(post_frame.width),
+                frame_h=float(post_frame.height),
+            )
+            if surprise is not None and surprise > 0.45:
+                return True
+        # 语义变化清晰时返回 False 允许跳过慢速 Reflector；变化微弱时返回 True 触发反思纠偏
+        return not delta.meaningful_change
+
+    def _extract_last_focus_norm(
+        self,
+        action_results: list[ActionResult],
+        frame: ScreenFrame | None,
+    ) -> tuple[float, float] | None:
+        if frame is None:
+            return None
+        for r in reversed(action_results):
+            args = r.command.args
+            if "x" in args and "y" in args:
+                try:
+                    x = float(args["x"])
+                    y = float(args["y"])
+                except (TypeError, ValueError):
+                    continue
+                if self.cfg.agent.coord_space == "pixel":
+                    return (x / max(1, frame.width), y / max(1, frame.height))
+                return (x / 1000.0, y / 1000.0)
+        return None
+
     @staticmethod
     def _visual_diff_ratio(prev_jpg: bytes | None, curr_jpg: bytes) -> float:
         return visual_diff_ratio(prev_jpg, curr_jpg)
@@ -695,6 +776,45 @@ class SkyDiveRuntime:
             self._tasks_processed += 1
             self._user_request_count += 1
             await self._emit("task.started", goal=goal, source=source)
+
+        # Phase 3: zero-VLM replay when a recurring deterministic macro matches
+        if (
+            self.cfg.agent.macro_replay_enabled
+            and not proactive_watch
+            and not early_partial
+            and not instant_clear
+        ):
+            matched_macro = self.macro_store.match(goal)
+            if matched_macro is not None:
+                replay_cmds = self.macro_store.parse_commands(matched_macro)
+                if replay_cmds:
+                    replay_results: list[ActionResult] = []
+                    replay_ok = True
+                    for cmd in replay_cmds:
+                        if self._cancel_event.is_set():
+                            replay_ok = False
+                            break
+                        await self._emit("action.emit", step=1, raw=cmd.raw, verb=cmd.verb, args=cmd.args)
+                        res = await self.pipeline.execution.execute_command(self.executor, cmd, self._latest_frame)
+                        replay_results.append(res)
+                        await self._emit("action.result", step=1, **res.to_dict())
+                        if not res.ok:
+                            replay_ok = False
+                            break
+                    if replay_ok:
+                        self.macro_store.record_success(goal, replay_results)
+                        await self._emit("task.completed", status="completed", goal=goal, total_steps=1)
+                        return {
+                            "status": "completed",
+                            "goal": goal,
+                            "total_steps": 1,
+                            "replayed_macro": True,
+                            "history_file": str(self.history.history_path),
+                            "steps": [{"step": 1, "actions": [r.to_dict() for r in replay_results]}],
+                            "last_reflection": None,
+                            "context": self.memory.stats(),
+                        }
+                    self.macro_store.record_failure(matched_macro.goal_key)
 
         # Capture/prepare initial screenshot for this turn
         if instant_clear:
@@ -759,13 +879,10 @@ class SkyDiveRuntime:
         post_think_frames: list[ScreenFrame] = []
         final_status = "max_steps"
         acted_any = (not proactive_watch) and (not early_partial)
+        all_executed_results: list[ActionResult] = []
 
         def _detect_cycle(sigs: list[str]) -> int:
-            """Return cycle length (1, 2, or 3) if recent actions are repeating/oscillating, else 0."""
-            for k in (1, 2, 3):
-                if len(sigs) >= 2 * k and sigs[-k:] == sigs[-2 * k : -k]:
-                    return k
-            return 0
+            return self.pipeline.planner.detect_cycle(sigs)
 
         try:
             while step < self.cfg.agent.max_steps_per_task:
@@ -790,34 +907,21 @@ class SkyDiveRuntime:
                 pin_turn = False
 
                 def _res_note(fr: ScreenFrame | None) -> str:
-                    if fr is None:
-                        return ""
-                    if self.cfg.agent.coord_space == "pixel":
-                        note = f"Screenshot resolution: {fr.width}x{fr.height} pixels (X in 0..{fr.width}, Y in 0..{fr.height}).\n"
-                    else:
-                        note = "Coordinates: normalized 0..1000.\n"
-                    if getattr(self.cfg.agent, "uia_first", False) and self._resolved_target() == "windows":
-                        try:
-                            from ..actions.windows_uia import uia_context_text
-
-                            hint = uia_context_text(
-                                fr.width,
-                                fr.height,
-                                bounds=fr.bounds,
-                                max_elements=int(getattr(self.cfg.agent, "uia_max_elements", 24)),
-                                max_depth=int(getattr(self.cfg.agent, "uia_max_depth", 10)),
-                                timeout_ms=int(getattr(self.cfg.agent, "uia_timeout_ms", 150)),
-                            )
-                        except Exception:
-                            hint = ""
-                        if hint:
-                            note += (
-                                "Windows UI Automation elements (centers mapped to this screenshot; "
-                                "prefer `click_element N` or `set_text N \"text\"` for exact native control execution, "
-                                "or click the listed @(X,Y) center):\n"
-                                + hint + "\n"
-                            )
+                    t_p0 = time.perf_counter()
+                    note = self.pipeline.perception.build_frame_context(
+                        fr,
+                        coord_space=self.cfg.agent.coord_space,
+                        target=self._resolved_target(),
+                        uia_first=bool(getattr(self.cfg.agent, "uia_first", False)),
+                        uia_max_elements=int(getattr(self.cfg.agent, "uia_max_elements", 24)),
+                        uia_max_depth=int(getattr(self.cfg.agent, "uia_max_depth", 10)),
+                        uia_timeout_ms=int(getattr(self.cfg.agent, "uia_timeout_ms", 150)),
+                    )
+                    if self._last_step_telemetry is not None:
+                        self._last_step_telemetry.perception_ms += (time.perf_counter() - t_p0) * 1000.0
                     return note
+
+                self._last_step_telemetry = StepTelemetry(step=step)
 
                 if step == 1 and instant_clear:
                     fast_user_text = f"[MODE: FAST_ACTION]\nUser request ({source}): {goal}"
@@ -1041,12 +1145,12 @@ class SkyDiveRuntime:
                         if self._cancel_event.is_set():
                             continue
                         if early_partial and cmd.verb.lower() not in _EARLY_PARTIAL_SAFE_VERBS:
-                            res = ActionResult(
-                                command=cmd,
-                                ok=True,
-                                error="deferred_until_final_speech",
-                                elapsed_ms=0.0,
-                                simulated=True,
+                            res = await self.pipeline.execution.execute_command(
+                                self.executor,
+                                cmd,
+                                self._latest_frame,
+                                early_partial=True,
+                                safe_partial_verbs=_EARLY_PARTIAL_SAFE_VERBS,
                             )
                             step_results.append(res)
                             continue
@@ -1083,8 +1187,16 @@ class SkyDiveRuntime:
                                 elapsed_ms=(time.perf_counter() - t_w0) * 1000.0,
                             )
                         else:
-                            res = await self.executor.execute(cmd, self._latest_frame)
+                            t_e0 = time.perf_counter()
+                            res = await self.pipeline.execution.execute_command(
+                                self.executor,
+                                cmd,
+                                self._latest_frame,
+                            )
+                            if self._last_step_telemetry is not None:
+                                self._last_step_telemetry.execute_ms += (time.perf_counter() - t_e0) * 1000.0
                         step_results.append(res)
+                        all_executed_results.append(res)
                         await self._emit("action.result", step=step, **res.to_dict())
                         if cmd.verb == "say" and str(cmd.args.get("text", "")).strip():
                             await self._emit("assistant.reply", step=step, source="fast", text=str(cmd.args["text"]).strip())
@@ -1396,6 +1508,55 @@ class SkyDiveRuntime:
                     if drained_pre_reflect:
                         post_frame = drained_pre_reflect[-1]
 
+                pre_for_verify = attach_frame or initial_frame
+                if self.cfg.agent.latent_verify_enabled and pre_for_verify is not None and post_frame is not None:
+                    focus_xy = self._extract_last_focus_norm(burst_action_results, post_frame)
+                    latent_delta, z_pre, z_post = await asyncio.to_thread(
+                        self.latent_verifier.compare_frames_with_embeddings,
+                        pre_for_verify.jpeg_bytes,
+                        post_frame.jpeg_bytes,
+                        focus_norm_xy=focus_xy,
+                    )
+                    if (
+                        self.cfg.agent.trajectory_collect_enabled
+                        and z_pre is not None
+                        and z_post is not None
+                        and burst_action_results
+                    ):
+                        last_act = burst_action_results[-1]
+                        await asyncio.to_thread(
+                            self.trajectory_store.record_transition,
+                            goal=goal,
+                            step=step,
+                            action_raw=last_act.command.raw,
+                            ok=last_act.ok,
+                            pre_vec=z_pre,
+                            post_vec=z_post,
+                            effective_distance=latent_delta.effective_distance,
+                            backend=latent_delta.backend,
+                        )
+                    if (
+                        self.cfg.agent.latent_verify_skip_reflector
+                        and not self.pipeline.verification.should_invoke_reflector(
+                            pre_for_verify,
+                            post_frame,
+                            burst_action_results,
+                            loop_note=loop_note,
+                            stale_note=post_action_stale_note,
+                        )
+                    ):
+                        if self._last_step_telemetry is not None:
+                            self._last_step_telemetry.verify_skipped = True
+                        await self._emit(
+                            "verification.skipped",
+                            step=step,
+                            effective_distance=latent_delta.effective_distance,
+                            backend=latent_delta.backend,
+                        )
+                        burst_action_results = []
+                        burst_steps = 0
+                        continue
+
                 think_captured_frames: list[ScreenFrame] = []
                 think_stop = asyncio.Event()
 
@@ -1437,7 +1598,8 @@ class SkyDiveRuntime:
                 think_recorder = asyncio.create_task(_record_frames_during_think())
                 try:
                     await self._emit("reflection.started", step=step)
-                    report = await self.reflector.evaluate(
+                    t_v0 = time.perf_counter()
+                    report = await self.pipeline.verification.evaluate(
                         goal=goal,
                         step=step,
                         action_results=burst_action_results,
@@ -1449,6 +1611,8 @@ class SkyDiveRuntime:
                         history_bounds=self.history.time_bounds(),
                         session_index=self.history.session_index(),
                     )
+                    if self._last_step_telemetry is not None:
+                        self._last_step_telemetry.verify_ms += (time.perf_counter() - t_v0) * 1000.0
                     burst_action_results = []
                     burst_steps = 0
                     recent_signatures.clear()
@@ -1501,7 +1665,7 @@ class SkyDiveRuntime:
                                 matched_lines=recalled.total_matched_lines,
                                 attached_frames=len(recalled.frames),
                             )
-                            report = await self.reflector.evaluate_with_recall(
+                            report = await self.pipeline.verification.evaluate_with_recall(
                                 goal=goal,
                                 step=step,
                                 memory=self.memory,
@@ -1539,7 +1703,7 @@ class SkyDiveRuntime:
                                 timed_out=bash_res.timed_out,
                                 elapsed_ms=round(bash_res.elapsed_ms, 1),
                             )
-                            report = await self.reflector.evaluate_with_bash(
+                            report = await self.pipeline.verification.evaluate_with_bash(
                                 goal=goal,
                                 step=step,
                                 memory=self.memory,
@@ -1646,6 +1810,15 @@ class SkyDiveRuntime:
                         self.history.log_eviction(st["evicted_turns"], st["kept_turns"], st["estimated_tokens"])
                 self._schedule_background_prefill()
 
+            if (
+                final_status == "completed"
+                and self.cfg.agent.macro_replay_enabled
+                and not proactive_watch
+                and not early_partial
+                and all_executed_results
+            ):
+                self.macro_store.record_success(goal, all_executed_results)
+
             result = {
                 "status": final_status,
                 "goal": goal,
@@ -1684,6 +1857,8 @@ class SkyDiveRuntime:
                 self._partial_requeue_task = asyncio.create_task(self.submit_partial_speech(queued, wait=False))
 
     async def aclose(self) -> None:
+        self.latent_verifier.unload()
+        self.latent_predictor.unload()
         if self._prefill_task is not None and not self._prefill_task.done():
             self._prefill_task.cancel()
             await asyncio.gather(self._prefill_task, return_exceptions=True)
