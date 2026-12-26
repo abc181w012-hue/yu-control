@@ -1,3 +1,5 @@
+use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+use futures_util::StreamExt;
 use serde_json::{json, Value};
 
 #[derive(Debug, Clone)]
@@ -110,6 +112,133 @@ pub async fn direct_chat_reply(
         .await
         .map_err(|e| format!("Invalid OpenAI JSON: {e}"))?;
     extract_openai_text(&val).ok_or_else(|| format!("Unexpected OpenAI response: {val}"))
+}
+
+pub async fn stream_vision_actions<F>(
+    http: &reqwest::Client,
+    cfg: &DirectLlmConfig,
+    system_prompt: &str,
+    user_text: &str,
+    jpeg_bytes: &[u8],
+    mut on_line: F,
+) -> Result<String, String>
+where
+    F: FnMut(String),
+{
+    let url = cfg.endpoint_url();
+    let b64_img = B64.encode(jpeg_bytes);
+
+    let req = if cfg.is_anthropic_protocol() {
+        let body = json!({
+            "model": cfg.model,
+            "max_tokens": 512,
+            "stream": true,
+            "system": system_prompt,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": "image/jpeg",
+                            "data": b64_img
+                        }
+                    },
+                    { "type": "text", "text": user_text }
+                ]
+            }]
+        });
+        http.post(&url)
+            .header("x-api-key", &cfg.api_key)
+            .header("anthropic-version", "2023-06-01")
+            .json(&body)
+    } else {
+        let body = json!({
+            "model": cfg.model,
+            "max_tokens": 512,
+            "stream": true,
+            "messages": [
+                { "role": "system", "content": system_prompt },
+                {
+                    "role": "user",
+                    "content": [
+                        { "type": "text", "text": user_text },
+                        {
+                            "type": "image_url",
+                            "image_url": { "url": format!("data:image/jpeg;base64,{b64_img}") }
+                        }
+                    ]
+                }
+            ]
+        });
+        http.post(&url).bearer_auth(&cfg.api_key).json(&body)
+    };
+
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("Stream vision request failed: {e}"))?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let err_body = resp.text().await.unwrap_or_default();
+        return Err(format!("LLM HTTP {status}: {err_body}"));
+    }
+
+    let mut stream = resp.bytes_stream();
+    let mut sse_buf = String::new();
+    let mut line_buf = String::new();
+    let mut full_text = String::new();
+    let is_anthropic = cfg.is_anthropic_protocol();
+
+    while let Some(chunk_res) = stream.next().await {
+        let chunk = chunk_res.map_err(|e| format!("SSE chunk error: {e}"))?;
+        sse_buf.push_str(&String::from_utf8_lossy(&chunk));
+
+        while let Some(nl_idx) = sse_buf.find('\n') {
+            let raw_line = sse_buf[..nl_idx].trim().to_string();
+            sse_buf.drain(..=nl_idx);
+            let Some(data_str) = raw_line.strip_prefix("data:") else {
+                continue;
+            };
+            let data = data_str.trim();
+            if data.is_empty() || data == "[DONE]" {
+                continue;
+            }
+            let Ok(val) = serde_json::from_str::<Value>(data) else {
+                continue;
+            };
+            let delta = if is_anthropic {
+                val.get("delta")
+                    .and_then(|d| d.get("text"))
+                    .and_then(Value::as_str)
+            } else {
+                val.get("choices")
+                    .and_then(Value::as_array)
+                    .and_then(|a| a.first())
+                    .and_then(|c| c.get("delta"))
+                    .and_then(|d| d.get("content"))
+                    .and_then(Value::as_str)
+            };
+            if let Some(piece) = delta {
+                full_text.push_str(piece);
+                line_buf.push_str(piece);
+                while let Some(pos) = line_buf.find('\n') {
+                    let complete = line_buf[..pos].trim().to_string();
+                    line_buf.drain(..=pos);
+                    if !complete.is_empty() {
+                        on_line(complete);
+                    }
+                }
+            }
+        }
+    }
+
+    let tail = line_buf.trim().to_string();
+    if !tail.is_empty() {
+        on_line(tail);
+    }
+    Ok(full_text)
 }
 
 pub fn extract_openai_text(val: &Value) -> Option<String> {

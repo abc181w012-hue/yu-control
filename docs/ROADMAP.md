@@ -59,12 +59,12 @@
   - 灵动岛 `指引 / 接管 / 盯屏` 三模式热切换 + Rust 执行层二次硬拦截（`session_bridge.rs` / `skydive_session.py` / `ui/`）。
   - 高危动作确认微卡片 Confirm Pill（`win32_island.rs` / `session_bridge.rs` / `main.rs` / `ui/`，15 秒超时安全拒绝 + `Esc` 急停联动）。
   - 五阶段动作管线解耦（`src/skydive_agent/agent/pipeline.py` + `runtime.py`）。
-- **二期（R2，感知与潜空间验证已完成）**：
-  - Rust 原生 WinRT OCR + SoM 坐标锚点引擎（`windows/yu-island/src/winrt_ocr.rs`，复用 `windows 0.61` 零显存、零额外 crate）并挂载至 `PerceptionStage`。
-  - `DINOv2-small` ONNX 潜空间状态验证器（`src/skydive_agent/agent/latent_verifier.py` + `scripts/export_dinov2_onnx.py`），已导出 `C:\Users\12286\.yu-control\models\dinov2_small.onnx`（84.3 MB，CPU 0 显存单帧 ~73ms，局部 Patch 区分度 8.5x，支持 60 秒空闲卸载）。
-  - 待后续扩展：Rust `ort` 接入 Silero VAD + SenseVoice ONNX、Watch 模式 `MobileCLIP-S1` 图文匹配。
-- **三期（R3，核心底座已完成）**：
-  - 高频确定性任务本地可回放技能 Macro（`src/skydive_agent/context/macro_store.py`，零 VLM 回放 + 失败自动降权回退）。
-  - 本地 `(z_t, a_t, z_{t+1})` 潜空间轨迹收集器（`src/skydive_agent/context/trajectory_store.py`，JSONL + 压缩 `fp16 .npz`）。
-  - 极轻量 Action-Conditioned Latent Predictor 迷你 JEPA 世界模型（`src/skydive_agent/agent/latent_predictor.py` + `scripts/train_latent_predictor.py`，残差 MLP 导出 <1MB ONNX，CPU 毫秒级前瞻预测与惊奇度自检）。
-  - 待后续扩展：纯 Rust 单二进制主脑闭环（LLM 流式调度 + SQLite 记忆 + Macro 回放）。
+- **二期（R2，Rust 原生感知与本地 ONNX 推理已完成）**：
+  - Rust 原生 Windows UIA 控件树（`windows/yu-island/src/win_uia.rs`）与 WinRT OCR + SoM 坐标锚点引擎（`windows/yu-island/src/winrt_ocr.rs`），复用 `windows 0.61` 零显存、零额外 crate。
+  - Rust `ort v2`（`load-dynamic` 加载 `onnxruntime.dll`）落地 `RustDinov2Verifier`、`RustSileroVad`、`RustSenseVoiceAsr`（`windows/yu-island/src/ort_engine.rs`），真机实测加载 `C:\Users\12286\.yu-control\models\dinov2_small.onnx`（84.3 MB，CPU 0 显存，局部按钮语义变化精准区分，支持 60 秒空闲卸载）。
+  - Python 侧同步保留 `src/skydive_agent/agent/latent_verifier.py` 与 `scripts/export_dinov2_onnx.py`。
+- **三期（R3，纯 Rust 主脑闭环、Macro 录制回放与迷你 JEPA 预测器已完成）**：
+  - 纯 Rust 流式多协议视觉 LLM 客户端（`windows/yu-island/src/llm_client.rs`，支持 OpenAI / DeepSeek / Anthropic SSE 逐行流式输出）与纯 Rust 动作解析器（`windows/yu-island/src/action_parser.rs`）。
+  - 纯 Rust 独立多步看屏操控主脑闭环（`windows/yu-island/src/rust_brain.rs`：DXGI 抓屏 -> UIA+WinRT OCR -> 流式 VLM -> 高危闸门+Win32 执行 -> Rust `ort` DINOv2 语义验证 -> 自动沉淀本地 Macro），Python Brain 离线时亦可独立运行，Python 降级为可选 GPU Sidecar。
+  - 本地 Macro 录制与零 VLM 回放（Rust `macro_engine.rs` + Python `macro_store.py` 共享 `~/.yu-control/macros.json`）。
+  - 本地 `(z_t, a_t, z_{t+1})` 轨迹收集器（`trajectory_store.py`）与极轻量 Action-Conditioned Latent Predictor 迷你 JEPA 世界模型（`latent_predictor.py` + `scripts/train_latent_predictor.py`，残差 MLP 导出 <1MB ONNX）。

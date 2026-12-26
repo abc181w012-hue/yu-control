@@ -1,14 +1,18 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod action_parser;
 mod audio_io;
 mod brain_supervisor;
 mod dpapi_store;
 mod dxgi_capture;
 mod llm_client;
 mod macro_engine;
+mod ort_engine;
+mod rust_brain;
 mod session_bridge;
 mod win32_island;
 mod win_input;
+mod win_uia;
 mod winrt_ocr;
 
 use std::env;
@@ -25,8 +29,9 @@ use tauri::{
 
 use brain_supervisor::BrainSupervisor;
 use dpapi_store::{load_local_settings, save_local_settings};
-use llm_client::{direct_chat_reply, DirectLlmConfig};
+use llm_client::DirectLlmConfig;
 use macro_engine::{default_macros_path, match_local_macro, record_macro_failure};
+use rust_brain::run_standalone_rust_goal;
 use session_bridge::{assess_command_risk, spawn_session_worker, IslandSnapshot, SessionBridge};
 use win32_island::{
     acquire_single_instance, configure_floating_window, focus_island_window,
@@ -137,16 +142,17 @@ async fn send_user_text(
         Err(ws_err) => {
             let settings = load_local_settings(&state.bridge.supervisor.data_dir);
             if let Some(llm_cfg) = DirectLlmConfig::from_settings(&settings) {
-                let direct_http = reqwest::Client::builder()
-                    .timeout(std::time::Duration::from_secs(30))
-                    .build()
-                    .map_err(|e| format!("HTTP client error: {e}"))?;
-                let reply = direct_chat_reply(&direct_http, &llm_cfg, &clean).await?;
-                let _ = app.emit_to(
-                    "island",
-                    "island://bubble",
-                    json!({ "text": reply, "kind": "reply" }),
-                );
+                let app_bg = app.clone();
+                let bridge_bg = state.bridge.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(err) = run_standalone_rust_goal(app_bg.clone(), bridge_bg, llm_cfg, clean).await {
+                        let _ = app_bg.emit_to(
+                            "island",
+                            "island://bubble",
+                            json!({ "text": err, "kind": "error" }),
+                        );
+                    }
+                });
                 return Ok(());
             }
             Err(ws_err)

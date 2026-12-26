@@ -22,6 +22,7 @@ use crate::dxgi_capture::{
 };
 use crate::win32_island::foreground_window_title;
 use crate::win_input::{execute_wire_command, FrameMapping};
+use crate::win_uia::{capture_foreground_uia_anchors, format_uia_context};
 use crate::winrt_ocr::{extract_som_markers_from_jpeg, format_som_context};
 
 pub enum WsOutPacket {
@@ -552,12 +553,18 @@ fn spawn_dxgi_stream_thread(
                                 let ocr_flag = ocr_busy.clone();
                                 let ocr_bridge = bridge.clone();
                                 let jpg = fr.jpeg_bytes.clone();
+                                let frame_map = fr.mapping;
                                 thread::spawn(move || {
+                                    let uia_anchors = capture_foreground_uia_anchors(frame_map, 28, 120);
+                                    let uia_text = format_uia_context(&uia_anchors);
                                     let markers = extract_som_markers_from_jpeg(&jpg, 42);
                                     let som_text = format_som_context(&markers);
                                     let _ = ocr_bridge.send_ws_json(json!({
                                         "type": "client.state",
-                                        "data": { "ocr_markers": som_text }
+                                        "data": {
+                                            "uia_markers": uia_text,
+                                            "ocr_markers": som_text
+                                        }
                                     }));
                                     ocr_flag.store(false, Ordering::Release);
                                 });

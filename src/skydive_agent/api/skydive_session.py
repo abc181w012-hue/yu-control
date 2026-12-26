@@ -147,11 +147,14 @@ class SkydiveAppSession:
         self.runtime.on_event(self._on_runtime_event)
 
     def _provide_ocr_context(self, _frame: ScreenFrame) -> str:
-        raw = self.client_state.get("ocr_markers")
-        if not isinstance(raw, str):
-            return ""
-        text = raw.strip()
-        return text[:3200] if text else ""
+        parts: list[str] = []
+        uia_raw = self.client_state.get("uia_markers")
+        if isinstance(uia_raw, str) and uia_raw.strip():
+            parts.append(uia_raw.strip()[:2400])
+        ocr_raw = self.client_state.get("ocr_markers")
+        if isinstance(ocr_raw, str) and ocr_raw.strip():
+            parts.append(ocr_raw.strip()[:2400])
+        return "\n".join(parts)
 
     def _now(self) -> float:
         return round(time.monotonic() - self._t0, 6)

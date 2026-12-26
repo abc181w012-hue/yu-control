@@ -54,6 +54,43 @@ pub fn match_local_macro(
     })
 }
 
+pub fn record_macro_success(path: &Path, goal: &str, wire_actions: &[String]) {
+    let key = normalize_goal_key(goal);
+    if key.is_empty() || wire_actions.is_empty() || wire_actions.len() > 12 {
+        return;
+    }
+    let mut entries: Vec<LocalMacroEntry> = fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+
+    if let Some(existing) = entries.iter_mut().find(|e| e.goal_key == key && e.actions == wire_actions) {
+        existing.success_count = existing.success_count.saturating_add(1);
+        existing.updated_at = now;
+    } else {
+        entries.retain(|e| e.goal_key != key);
+        entries.push(LocalMacroEntry {
+            goal_key: key,
+            raw_goal: goal.trim().to_string(),
+            actions: wire_actions.to_vec(),
+            success_count: 1,
+            fail_count: 0,
+            updated_at: now,
+        });
+    }
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(serialized) = serde_json::to_string_pretty(&entries) {
+        let _ = fs::write(path, serialized);
+    }
+}
+
 pub fn record_macro_failure(path: &Path, goal_key: &str) {
     let Ok(raw) = fs::read_to_string(path) else {
         return;
