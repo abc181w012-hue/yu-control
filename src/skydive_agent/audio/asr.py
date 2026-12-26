@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
+import gc
 import io
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -297,6 +300,93 @@ def _resample_pcm16_16k(pcm: bytes, rate: int) -> bytes:
     return np.clip(resampled, -32768, 32767).astype(np.int16).tobytes()
 
 
+_PRIVACY_TITLE_HINTS = (
+    "1password", "bitwarden", "keepass", "lastpass", "dashlane", "manage passwords", "密码",
+)
+_NOISE_TITLES = {
+    "program manager",
+    "windows input experience",
+    "windows 输入体验",
+    "nvidia geforce overlay",
+    "msctfime ui",
+    "default ime",
+    "settings",
+}
+_GWL_EXSTYLE = -20
+_WS_EX_TOOLWINDOW = 0x00000080
+
+
+def collect_visible_window_hotwords(max_chars: int = 240) -> str:
+    """Collect active visible Windows desktop window titles as dynamic ASR hotwords."""
+    if sys.platform != "win32" or max_chars <= 0:
+        return ""
+    try:
+        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+        titles: list[str] = []
+        seen: set[str] = set()
+
+        def _add_token(raw: str) -> None:
+            t = re.sub(r"\s+", " ", raw or "").strip(" -—|·•\t\r\n")
+            if len(t) < 2 or len(t) > 48:
+                return
+            low = t.lower()
+            if low in _NOISE_TITLES or low in seen:
+                return
+            if any(p in low for p in _PRIVACY_TITLE_HINTS):
+                return
+            seen.add(low)
+            titles.append(t)
+
+        fg = user32.GetForegroundWindow()
+        if fg:
+            n = int(user32.GetWindowTextLengthW(fg))
+            if 0 < n <= 256:
+                buf = ctypes.create_unicode_buffer(n + 1)
+                user32.GetWindowTextW(fg, buf, n + 1)
+                full = buf.value.strip()
+                if not any(p in full.lower() for p in _PRIVACY_TITLE_HINTS):
+                    for part in re.split(r"\s+[-—|]\s+", full):
+                        _add_token(part)
+
+        WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+        def _cb(hwnd: int, _lparam: int) -> bool:
+            if len(titles) >= 14:
+                return False
+            try:
+                if not user32.IsWindowVisible(hwnd):
+                    return True
+                ex_style = int(user32.GetWindowLongW(hwnd, _GWL_EXSTYLE))
+                if ex_style & _WS_EX_TOOLWINDOW:
+                    return True
+                n = int(user32.GetWindowTextLengthW(hwnd))
+                if n <= 0 or n > 256:
+                    return True
+                buf = ctypes.create_unicode_buffer(n + 1)
+                user32.GetWindowTextW(hwnd, buf, n + 1)
+                full = buf.value.strip()
+                if not full or any(p in full.lower() for p in _PRIVACY_TITLE_HINTS):
+                    return True
+                parts = re.split(r"\s+[-—|]\s+", full)
+                if parts:
+                    _add_token(parts[-1])
+                    if len(parts) >= 2:
+                        _add_token(parts[0])
+            except Exception:
+                pass
+            return True
+
+        user32.EnumWindows(WNDENUMPROC(_cb), 0)
+        if not titles:
+            return ""
+        joined = ", ".join(titles)
+        if len(joined) > max_chars:
+            joined = joined[:max_chars].rsplit(",", 1)[0].strip()
+        return joined
+    except Exception:
+        return ""
+
+
 class AISpeechASR:
     """English ASR powered by AISpeech ASR-1206 (Qwen3-ASR 2B, bfloat16, local CUDA GPU)."""
 
@@ -310,7 +400,84 @@ class AISpeechASR:
         self._dtype: Any = None
         self._lock = threading.Lock()
         self._gen_lock = threading.Lock()
+        self._timer_lock = threading.Lock()
+        self._idle_timer: threading.Timer | None = None
+        self._last_used_at: float = 0.0
         self._load_error: Exception | None = None
+
+    @property
+    def is_loaded(self) -> bool:
+        return self._model is not None and self._processor is not None
+
+    def _cancel_idle_timer(self) -> None:
+        with self._timer_lock:
+            timer = self._idle_timer
+            self._idle_timer = None
+        if timer is not None:
+            timer.cancel()
+
+    def _schedule_idle_timer(self, delay_s: float) -> None:
+        if delay_s <= 0:
+            return
+        with self._timer_lock:
+            if self._idle_timer is not None:
+                self._idle_timer.cancel()
+            t = threading.Timer(delay_s, self._on_idle_timer)
+            t.daemon = True
+            self._idle_timer = t
+            t.start()
+
+    def _touch_activity(self) -> None:
+        self._last_used_at = time.monotonic()
+        idle_s = float(getattr(self.cfg, "aispeech_idle_unload_s", 300.0) or 0.0)
+        if idle_s > 0:
+            self._schedule_idle_timer(idle_s)
+        else:
+            self._cancel_idle_timer()
+
+    def _release_weights_locked(self) -> bool:
+        if self._model is None and self._processor is None:
+            return False
+        self._model = None
+        self._processor = None
+        gc.collect()
+        if self._torch is not None and self._device is not None and str(self._device).startswith("cuda"):
+            try:
+                self._torch.cuda.empty_cache()
+            except Exception:
+                pass
+        return True
+
+    def _on_idle_timer(self) -> None:
+        idle_s = float(getattr(self.cfg, "aispeech_idle_unload_s", 300.0) or 0.0)
+        if idle_s <= 0:
+            return
+        # Never unload mid-generation; reschedule cleanly if an utterance is currently decoding.
+        if not self._gen_lock.acquire(blocking=False):
+            self._schedule_idle_timer(idle_s)
+            return
+        try:
+            with self._lock:
+                if self._model is None and self._processor is None:
+                    return
+                elapsed = time.monotonic() - self._last_used_at
+                if elapsed + 0.02 < idle_s:
+                    self._schedule_idle_timer(max(0.05, idle_s - elapsed))
+                    return
+                if self._release_weights_locked():
+                    print(
+                        f"[ASR] Unloaded idle AISpeech ASR-1206 from GPU after {elapsed:.1f}s inactivity",
+                        flush=True,
+                    )
+        finally:
+            self._gen_lock.release()
+
+    def unload(self) -> bool:
+        """Explicitly unload AISpeech weights and empty CUDA cache."""
+        self._cancel_idle_timer()
+        with self._gen_lock:
+            with self._lock:
+                return self._release_weights_locked()
 
     def _ensure_loaded_sync(self) -> tuple[Any, Any]:
         if self._model is not None and self._processor is not None:
@@ -379,6 +546,7 @@ class AISpeechASR:
             self._dtype = dtype
             self._processor = processor
             self._model = model
+            self._touch_activity()
             print(
                 f"[ASR] Loaded AISpeech ASR-1206 ({str(dtype).replace('torch.', '')}) on {device} "
                 f"in {(time.perf_counter() - t0) * 1000:.0f}ms ({model_dir})",
@@ -386,11 +554,19 @@ class AISpeechASR:
             )
             return processor, model
 
+    def _build_effective_prompt(self) -> str:
+        base = str(getattr(self.cfg, "aispeech_prompt", "") or "").strip()
+        if bool(getattr(self.cfg, "aispeech_dynamic_hotwords", True)):
+            dyn = collect_visible_window_hotwords()
+            if dyn:
+                return f"{base} Active desktop windows: {dyn}." if base else f"Active desktop windows: {dyn}."
+        return base
+
     def _decode_segment_sync(self, samples: np.ndarray) -> str:
         processor, model = self._ensure_loaded_sync()
         torch = self._torch
         kwargs: dict[str, Any] = {"language": "en"}
-        hotwords = str(getattr(self.cfg, "aispeech_prompt", "") or "").strip()
+        hotwords = self._build_effective_prompt()
         if hotwords:
             kwargs["prompt"] = hotwords
         inputs = processor.apply_transcription_request(audio=[samples], **kwargs)
@@ -413,11 +589,13 @@ class AISpeechASR:
         chunk_bytes = 25 * 16000 * 2
         chunks = [pcm16k[i : i + chunk_bytes] for i in range(0, len(pcm16k), chunk_bytes)]
         with self._gen_lock:
+            self._touch_activity()
             parts = [
                 self._decode_segment_sync(_preprocess_pcm16_float(chunk, 16000))
                 for chunk in chunks
                 if len(chunk) >= 320
             ]
+            self._touch_activity()
         return " ".join(p for p in parts if p).strip()
 
     async def prewarm(self) -> None:
@@ -429,13 +607,7 @@ class AISpeechASR:
         return ASREvent(text=text, is_final=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0, lang="en")
 
     def close(self) -> None:
-        self._model = None
-        self._processor = None
-        if self._torch is not None and self._device is not None and str(self._device).startswith("cuda"):
-            try:
-                self._torch.cuda.empty_cache()
-            except Exception:
-                pass
+        self.unload()
 
 
 class HttpFastASR:
@@ -688,6 +860,14 @@ class DynamicASR:
         if m in ("local", "dual", "aispeech"):
             return await self._local_backend().transcribe(pcm, rate)
         return await self._active_backend().transcribe(pcm, rate)
+
+    def is_aispeech_loaded(self) -> bool:
+        return bool(self._aispeech is not None and getattr(self._aispeech, "is_loaded", False))
+
+    def unload_aispeech(self) -> bool:
+        if self._aispeech is not None and hasattr(self._aispeech, "unload"):
+            return bool(self._aispeech.unload())
+        return False
 
     async def aclose(self) -> None:
         if self._http is not None:

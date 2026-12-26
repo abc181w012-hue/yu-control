@@ -210,6 +210,8 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
                     "model": rt.cfg.asr.model,
                     "language": rt.cfg.asr.language,
                     "aispeech_model_installed": aispeech_model_installed(rt.cfg.asr),
+                    "aispeech_loaded": bool(getattr(rt.asr, "is_aispeech_loaded", lambda: False)()),
+                    "aispeech_idle_unload_s": float(getattr(rt.cfg.asr, "aispeech_idle_unload_s", 300.0) or 0.0),
                     "has_api_key": bool(rt.cfg.asr.api_key()),
                 },
                 "capture": {
@@ -318,6 +320,13 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
                 r.cfg.asr.api_key_cleared = val == ""
             if isinstance(asr_in.get("language"), str):
                 r.cfg.asr.language = asr_in["language"].strip()
+            if asr_in.get("aispeech_idle_unload_s") is not None:
+                try:
+                    r.cfg.asr.aispeech_idle_unload_s = max(0.0, float(asr_in["aispeech_idle_unload_s"]))
+                except (TypeError, ValueError):
+                    pass
+        if asr_in.get("unload_aispeech") is True and hasattr(rt.asr, "unload_aispeech"):
+            rt.asr.unload_aispeech()  # type: ignore[attr-defined]
         for sess in list(sessions._app_sessions.values()):
             await sess.notify_config_updated()
         if rt.cfg.asr.mode.strip().lower() in ("local", "dual", "hybrid", "aispeech") and hasattr(rt.asr, "prewarm"):

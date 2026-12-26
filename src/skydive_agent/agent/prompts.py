@@ -35,7 +35,8 @@ _PLATFORM_PROMPT_PROFILES: dict[str, dict[str, str]] = {
         "platform_tips": (
             'Windows tips: use `open_app "App Name"` directly instead of pressing the Windows key / Start search; '
             "use `ctrl+...` shortcuts (not `cmd+...`); "
-            'use `open_url "https://..."` directly to navigate to a URL instead of clicking the address bar and typing. '
+            'use `open_url "https://..."` directly to navigate to a URL instead of clicking the address bar and typing; '
+            'when numbered Windows UI Automation elements are listed in the prompt, you can invoke `click_element N` or `set_text N "text"` directly. '
             "Keep `wait` short (300–1500 ms)."
         ),
         "overlay_surface_rule": "directly on the transparent screen overlay — do NOT open Paint, Notepad, or whiteboard apps,",

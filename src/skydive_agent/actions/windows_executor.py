@@ -721,7 +721,8 @@ def list_windows_monitors() -> list[tuple[int, int, int, int]]:
     try:
         import mss
 
-        with mss.mss() as sct:
+        mss_factory = getattr(mss, "MSS", mss.mss)
+        with mss_factory() as sct:
             mons = list(sct.monitors[1:]) if len(sct.monitors) > 1 else [sct.monitors[0]]
         return [(int(m["left"]), int(m["top"]), int(m["width"]), int(m["height"])) for m in mons]
     except Exception:
@@ -787,7 +788,8 @@ def capture_windows_screen(
     try:
         import mss  # type: ignore[import-not-found]
 
-        with mss.mss() as sct:
+        mss_factory = getattr(mss, "MSS", mss.mss)
+        with mss_factory() as sct:
             if bounds is not None:
                 bx, by, bw, bh = bounds
                 mon = {"left": bx, "top": by, "width": bw, "height": bh}
@@ -1051,6 +1053,42 @@ class WindowsExecutor:
             allowed, reason = check_windows_uipi_target(tx, ty)
             if not allowed:
                 raise WindowsUIPIError(reason)
+
+        if verb in ("click_element", "set_text"):
+            from .windows_uia import execute_uia_action, get_uia_snapshot_entry
+
+            elem_id = int(cmd.args["id"])
+            snap = get_uia_snapshot_entry(elem_id)
+            if snap is not None:
+                _guard_uipi(int(snap["screen_cx"]), int(snap["screen_cy"]))
+            else:
+                _guard_uipi(None, None)
+            outcome = execute_uia_action(verb, elem_id, str(cmd.args.get("text", "")))
+            mode = outcome.get("mode")
+            px, py = outcome["screen_pt"]
+            if mode == "native":
+                return
+            _guard_uipi(px, py)
+            self._move_abs(px, py)
+            time.sleep(0.01)
+            self._send_inputs([self._mouse_input(MOUSEEVENTF_LEFTDOWN), self._mouse_input(MOUSEEVENTF_LEFTUP)])
+            if mode == "fallback_type":
+                time.sleep(0.025)
+                ctrl_vk = 0x11
+                a_vk = ord("A")
+                self._send_inputs([
+                    self._vk_input(ctrl_vk, up=False),
+                    self._vk_input(a_vk, up=False),
+                    self._vk_input(a_vk, up=True),
+                    self._vk_input(ctrl_vk, up=True),
+                ])
+                time.sleep(0.01)
+                events = self._unicode_inputs(str(cmd.args.get("text", "")))
+                for idx in range(0, len(events), 64):
+                    self._send_inputs(events[idx : idx + 64])
+                    if idx + 64 < len(events):
+                        time.sleep(0.008)
+            return
 
         if verb == "move":
             px, py = _pt(cmd.args["x"], cmd.args["y"])

@@ -68,7 +68,9 @@ aispeech_max_new_tokens = 512
 aispeech_num_beams = 1
 # App-name hotwords bias English decoding (leave empty to disable).
 aispeech_prompt = "Common Windows app names: Notepad, Calculator, File Explorer, Visual Studio Code, Chrome, Microsoft Edge, Excel, Word, PowerPoint, Outlook, Settings, Terminal, Command Prompt, Task Manager, WeChat, QQ."
-aispeech_prewarm = true  # load the English model on startup (false = lazy-load on first English final)
+aispeech_prewarm = false  # false = lazy-load on first English utterance to keep ~4.5GB VRAM free at startup
+aispeech_idle_unload_s = 300.0  # auto-unload English model from GPU after 5 min idle (0 disables)
+aispeech_dynamic_hotwords = true  # append visible desktop window titles into aispeech_prompt
 partial_max_audio_s = 10.0  # stream partials over the latest N seconds to cap O(n^2) decode cost
 
 [agent]
@@ -79,6 +81,10 @@ coord_space = "pixel"
 # Append Windows UI Automation interactive elements (with screenshot-mapped centers) to fast prompts.
 uia_first = true
 uia_max_elements = 24
+uia_max_depth = 10
+uia_timeout_ms = 150
+roi_zoom_enabled = true
+roi_zoom_size = 512
 # Screen capture source: primary (primary monitor) | active_window (foreground window rect) | display (monitor index)
 capture_mode = "primary"
 capture_display = 0  # 0 = first/primary monitor, 1 = second monitor, ... when capture_mode = "display"

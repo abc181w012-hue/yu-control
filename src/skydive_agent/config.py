@@ -144,6 +144,8 @@ class ASRConfig:
         "Command Prompt, Task Manager, WeChat, QQ."
     )
     aispeech_prewarm: bool = True
+    aispeech_idle_unload_s: float = 300.0
+    aispeech_dynamic_hotwords: bool = True
     partial_max_audio_s: float = 10.0
     api_key_env: str = "SKYDIVE_ASR_TOKEN"
     api_key_value: str = ""
@@ -175,6 +177,10 @@ class AgentConfig:
     normalized_pointer_offset_y: float = 0.0
     uia_first: bool = False  # add Windows UI Automation element hints to fast-action prompts (needs uiautomation)
     uia_max_elements: int = 24
+    uia_max_depth: int = 10
+    uia_timeout_ms: int = 150
+    roi_zoom_enabled: bool = True
+    roi_zoom_size: int = 512
     capture_mode: str = "primary"  # primary | active_window | display
     capture_display: int = 0  # 0-based monitor index when capture_mode == "display"
     privacy_blocked_titles: list[str] = field(default_factory=lambda: [

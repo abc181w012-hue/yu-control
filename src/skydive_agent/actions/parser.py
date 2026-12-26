@@ -11,6 +11,8 @@ from ..types import ActionCommand
 
 _STRING_VERBS = {"say", "reply", "answer", "popup", "speak", "type", "open_app", "open_url", "done", "escalate", "plan"}
 _PREFIX_RE = re.compile(r"^(?:[-*•>]+\s*|\d+[.)]\s+|`+)")
+_SET_TEXT_RE = re.compile(r"^set_text\s+(?:id=)?#?(\d+)\s+(.+)$", re.IGNORECASE | re.DOTALL)
+_CLICK_ELEMENT_RE = re.compile(r"^click_element\s+(?:id=)?#?(\d+)(?:\s+#.*|\s*)$", re.IGNORECASE)
 _DSML_INVOKE_RE = re.compile(r'^<[｜|]DSML[｜|]\s*invoke\s+name=["\']([A-Za-z_]+)["\']\s*>?\s*')
 _DSML_CLOSE_RE = re.compile(r"</?[｜|]DSML[｜|][^>]*>")
 
@@ -248,6 +250,17 @@ def parse_action_line(raw_line: str) -> ActionCommand | None:
                 return sampled
         except (ValueError, OverflowError):
             return None
+    if m_ce := _CLICK_ELEMENT_RE.match(line):
+        elem_id = int(m_ce.group(1))
+        if elem_id >= 1:
+            return ActionCommand(verb="click_element", args={"id": elem_id}, raw=line)
+        return None
+    if m_st := _SET_TEXT_RE.match(line):
+        elem_id = int(m_st.group(1))
+        val_text = _unquote(m_st.group(2).strip())
+        if elem_id >= 1 and val_text != "":
+            return ActionCommand(verb="set_text", args={"id": elem_id, "text": val_text}, raw=line)
+        return None
     if first_verb in _STRING_VERBS and len(parts) == 2:
         text = _unquote(parts[1])
         if text:
@@ -361,6 +374,10 @@ def _dsml_block_to_line(verb: str, inner: str) -> str | None:
     v = verb.strip().lower()
     if v in ("click", "double_click", "right_click", "move") and "x" in params and "y" in params:
         return f"{v} {params['x']} {params['y']}"
+    if v == "click_element" and ("id" in params or "element" in params):
+        return f"click_element {params.get('id') or params.get('element')}"
+    if v == "set_text" and ("id" in params or "element" in params) and "text" in params:
+        return f"set_text {params.get('id') or params.get('element')} {json.dumps(params['text'], ensure_ascii=False)}"
     if v == "drag" and all(k in params for k in ("x1", "y1", "x2", "y2")):
         return f"drag {params['x1']} {params['y1']} {params['x2']} {params['y2']}"
     if v == "scroll" and "x" in params and "y" in params:
