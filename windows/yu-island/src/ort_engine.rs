@@ -86,6 +86,7 @@ pub struct Dinov2Embedding {
     pub patches: Vec<f32>,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct RustLatentDelta {
     pub global_distance: f32,
@@ -538,6 +539,7 @@ impl RustSenseVoiceAsr {
         }
     }
 
+    #[allow(dead_code)]
     pub fn is_ready(&self) -> bool {
         self.session.is_some()
     }

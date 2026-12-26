@@ -53,6 +53,13 @@
   const ttsBtnLabel = document.getElementById("ttsBtnLabel");
   const confirmRiskBtn = document.getElementById("confirmRiskBtn");
   const confirmRiskBtnLabel = document.getElementById("confirmRiskBtnLabel");
+  const hudToggleBtn = document.getElementById("hudToggleBtn");
+  const hudToggleBtnLabel = document.getElementById("hudToggleBtnLabel");
+  const telemetryHud = document.getElementById("telemetryHud");
+  const hudBackend = document.getElementById("hudBackend");
+  const hudUia = document.getElementById("hudUia");
+  const hudOcr = document.getElementById("hudOcr");
+  const hudPerc = document.getElementById("hudPerc");
   const elevateBtn = document.getElementById("elevateBtn");
   const saveCfgBtn = document.getElementById("saveCfgBtn");
   const cfgSaveHint = document.getElementById("cfgSaveHint");
@@ -90,6 +97,10 @@
     captureStealth: true,
     ttsEnabled: false,
     confirmHighRisk: true,
+    showHud: true,
+    hudUiaCount: 0,
+    hudOcrCount: 0,
+    hudPercMs: 0,
     pendingConfirm: null,
     micLevel: 0.0,
     captureBackend: "dxgi",
@@ -145,13 +156,14 @@
     const bubbleExtra = hasBubble ? estimateBubbleHeight() + 10 : 0;
 
     if (isExpanded()) {
+      const hudExtra = uiState.showHud ? 26 : 0;
       if (uiState.drawer === "settings") {
-        return { w: 540, h: Math.min(504, 444 + bubbleExtra + confirmExtra), r: 26 };
+        return { w: 540, h: Math.min(530, 444 + hudExtra + bubbleExtra + confirmExtra), r: 26 };
       }
       if (uiState.drawer === "history") {
-        return { w: 528, h: Math.min(504, 332 + bubbleExtra + confirmExtra), r: 26 };
+        return { w: 528, h: Math.min(530, 332 + hudExtra + bubbleExtra + confirmExtra), r: 26 };
       }
-      return { w: 520, h: Math.min(440, 146 + bubbleExtra + confirmExtra), r: 24 };
+      return { w: 520, h: Math.min(460, 146 + hudExtra + bubbleExtra + confirmExtra), r: 24 };
     }
     if (hasConfirm) {
       return { w: 452, h: Math.min(340, 56 + confirmExtra + bubbleExtra), r: 22 };
@@ -238,6 +250,16 @@
     uiState.captureStealth = snap.capture_stealth !== false;
     uiState.ttsEnabled = Boolean(snap.tts_enabled);
     uiState.confirmHighRisk = snap.confirm_high_risk !== false;
+    uiState.showHud = snap.show_hud !== false;
+    if (typeof snap.hud_uia_count === "number") {
+      uiState.hudUiaCount = snap.hud_uia_count;
+    }
+    if (typeof snap.hud_ocr_count === "number") {
+      uiState.hudOcrCount = snap.hud_ocr_count;
+    }
+    if (typeof snap.hud_perc_ms === "number") {
+      uiState.hudPercMs = snap.hud_perc_ms;
+    }
     if (snap.capture_backend) {
       uiState.captureBackend = snap.capture_backend;
     }
@@ -257,6 +279,13 @@
     ttsBtnLabel.textContent = uiState.ttsEnabled ? "语音播报: 开" : "语音播报: 关";
     confirmRiskBtn.classList.toggle("active", uiState.confirmHighRisk);
     confirmRiskBtnLabel.textContent = uiState.confirmHighRisk ? "高危确认: 开" : "高危确认: 关";
+    hudToggleBtn.classList.toggle("active", uiState.showHud);
+    hudToggleBtnLabel.textContent = uiState.showHud ? "遥测 HUD: 开" : "遥测 HUD: 关";
+    telemetryHud.classList.toggle("hidden", !uiState.showHud);
+    hudBackend.textContent = uiState.captureBackend.toUpperCase();
+    hudUia.textContent = `UIA ${uiState.hudUiaCount}`;
+    hudOcr.textContent = `OCR ${uiState.hudOcrCount}`;
+    hudPerc.textContent = uiState.hudPercMs > 0 ? `PERC ${uiState.hudPercMs}ms` : "PERC --";
     if (typeof snap.bubble_text === "string") {
       const incoming = snap.bubble_text.trim();
       if (incoming && incoming !== uiState.bubble) {
@@ -533,6 +562,16 @@
     uiState.confirmHighRisk = Boolean(res);
     confirmRiskBtn.classList.toggle("active", uiState.confirmHighRisk);
     confirmRiskBtnLabel.textContent = uiState.confirmHighRisk ? "高危确认: 开" : "高危确认: 关";
+  });
+
+  hudToggleBtn.addEventListener("click", async () => {
+    const next = !uiState.showHud;
+    const res = await invoke("set_hud_visible", { enabled: next });
+    uiState.showHud = Boolean(res);
+    hudToggleBtn.classList.toggle("active", uiState.showHud);
+    hudToggleBtnLabel.textContent = uiState.showHud ? "遥测 HUD: 开" : "遥测 HUD: 关";
+    telemetryHud.classList.toggle("hidden", !uiState.showHud);
+    syncVisualClasses();
   });
 
   elevateBtn.addEventListener("click", async () => {

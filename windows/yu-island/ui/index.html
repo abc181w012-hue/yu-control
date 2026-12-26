@@ -215,6 +215,10 @@
                 <span id="confirmRiskBtnLabel">高危确认: 开</span>
               </button>
 
+              <button id="hudToggleBtn" type="button" class="secondary-chip active" title="在展开栏底部显示实时底层遥测状态条">
+                <span id="hudToggleBtnLabel">遥测 HUD: 开</span>
+              </button>
+
               <button id="elevateBtn" type="button" class="secondary-chip">
                 <span>管理员重启</span>
               </button>
@@ -225,6 +229,18 @@
               <button id="saveCfgBtn" type="button" class="primary-save-btn">保存设置</button>
             </div>
           </div>
+        </div>
+
+        <div id="telemetryHud" class="telemetry-hud" aria-label="实时底层遥测">
+          <span id="hudBackend">DXGI</span>
+          <span class="hud-sep">·</span>
+          <span id="hudUia">UIA 0</span>
+          <span class="hud-sep">·</span>
+          <span id="hudOcr">OCR 0</span>
+          <span class="hud-sep">·</span>
+          <span id="hudPerc">PERC --</span>
+          <span class="hud-sep">·</span>
+          <span class="hud-vram">VRAM 0MB</span>
         </div>
       </div>
     </div>

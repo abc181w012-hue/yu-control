@@ -2,6 +2,7 @@
 
 mod action_parser;
 mod audio_io;
+mod bench;
 mod brain_supervisor;
 mod dpapi_store;
 mod dxgi_capture;
@@ -214,6 +215,17 @@ fn resolve_high_risk_confirm(
 }
 
 #[tauri::command]
+fn set_hud_visible(
+    enabled: bool,
+    app: AppHandle,
+    state: tauri::State<'_, AppContext>,
+) -> bool {
+    let applied = state.bridge.set_show_hud(enabled);
+    let _ = app.emit_to("island", "island://state", state.bridge.current_snapshot());
+    applied
+}
+
+#[tauri::command]
 fn stop_active_task(app: AppHandle, state: tauri::State<'_, AppContext>) -> Result<(), String> {
     let _ = state.bridge.stop_active();
     let _ = app.emit_to("island", "island://state", state.bridge.current_snapshot());
@@ -351,6 +363,14 @@ async fn quit_island(app: AppHandle, state: tauri::State<'_, AppContext>) -> Res
 
 fn main() {
     let args: Vec<String> = env::args().collect();
+    if args.iter().any(|a| a == "--bench") {
+        let out_path = args
+            .windows(2)
+            .find(|w| w[0] == "--bench-out")
+            .map(|w| std::path::PathBuf::from(&w[1]));
+        bench::run_cli_benchmark(out_path.as_deref());
+        return;
+    }
     let dry_run = args.iter().any(|a| a == "--dry-run")
         || matches!(
             env::var("SKYDIVE_DRY_RUN")
@@ -471,6 +491,7 @@ fn main() {
             set_interaction_mode,
             set_high_risk_confirm,
             resolve_high_risk_confirm,
+            set_hud_visible,
             stop_active_task,
             clear_screen_ink,
             set_capture_stealth,

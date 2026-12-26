@@ -393,9 +393,36 @@ body {
 
 .island-capsule.is-peeking:not(.is-expanded) .cmd-input-wrap,
 .island-capsule.is-peeking:not(.is-expanded) .mode-switch-bar,
+.island-capsule.is-peeking:not(.is-expanded) .telemetry-hud,
 .island-capsule.is-confirming:not(.is-expanded) .cmd-input-wrap,
-.island-capsule.is-confirming:not(.is-expanded) .mode-switch-bar {
+.island-capsule.is-confirming:not(.is-expanded) .mode-switch-bar,
+.island-capsule.is-confirming:not(.is-expanded) .telemetry-hud {
   display: none;
+}
+
+.telemetry-hud {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.032);
+  border: 1px solid rgba(255, 255, 255, 0.065);
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.hud-sep {
+  opacity: 0.4;
+}
+
+.hud-vram {
+  color: #63e884;
 }
 
 .mode-switch-bar {

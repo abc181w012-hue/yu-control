@@ -62,6 +62,10 @@ pub struct IslandSnapshot {
     pub is_admin: bool,
     pub capture_stealth: bool,
     pub capture_backend: String,
+    pub show_hud: bool,
+    pub hud_uia_count: usize,
+    pub hud_ocr_count: usize,
+    pub hud_perc_ms: f32,
     pub screen_w: i32,
     pub screen_h: i32,
 }
@@ -136,6 +140,10 @@ impl SessionBridge {
             .get("confirm_high_risk")
             .and_then(Value::as_bool)
             .unwrap_or(true);
+        let hud_init = saved
+            .get("show_hud")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
 
         let snap = IslandSnapshot {
             connected: false,
@@ -154,6 +162,10 @@ impl SessionBridge {
             is_admin,
             capture_stealth: stealth_init,
             capture_backend: "dxgi".into(),
+            show_hud: hud_init,
+            hud_uia_count: 0,
+            hud_ocr_count: 0,
+            hud_perc_ms: 0.0,
             screen_w,
             screen_h,
         };
@@ -295,6 +307,17 @@ impl SessionBridge {
         }
         let mut patch = Map::new();
         patch.insert("confirm_high_risk".into(), Value::Bool(enabled));
+        let _ = save_local_settings(&self.supervisor.data_dir, &patch);
+        enabled
+    }
+
+    pub fn set_show_hud(&self, enabled: bool) -> bool {
+        {
+            let mut snap = self.snapshot.lock().unwrap();
+            snap.show_hud = enabled;
+        }
+        let mut patch = Map::new();
+        patch.insert("show_hud".into(), Value::Bool(enabled));
         let _ = save_local_settings(&self.supervisor.data_dir, &patch);
         enabled
     }
@@ -647,13 +670,25 @@ fn spawn_dxgi_stream_thread(
                             {
                                 let ocr_flag = ocr_busy.clone();
                                 let ocr_bridge = bridge.clone();
+                                let ocr_app = app.clone();
                                 let jpg = fr.jpeg_bytes.clone();
                                 let frame_map = fr.mapping;
                                 thread::spawn(move || {
+                                    let t_p = Instant::now();
                                     let uia_anchors = capture_foreground_uia_anchors(frame_map, 28, 120);
+                                    let uia_len = uia_anchors.len();
                                     let uia_text = format_uia_context(&uia_anchors);
                                     let markers = extract_som_markers_from_jpeg(&jpg, 42);
+                                    let ocr_len = markers.len();
                                     let som_text = format_som_context(&markers);
+                                    let perc_ms = t_p.elapsed().as_secs_f32() * 1000.0;
+                                    {
+                                        let mut snap = ocr_bridge.snapshot.lock().unwrap();
+                                        snap.hud_uia_count = uia_len;
+                                        snap.hud_ocr_count = ocr_len;
+                                        snap.hud_perc_ms = (perc_ms * 10.0).round() / 10.0;
+                                    }
+                                    emit_snapshot(&ocr_app, &ocr_bridge);
                                     let _ = ocr_bridge.send_ws_json(json!({
                                         "type": "client.state",
                                         "data": {

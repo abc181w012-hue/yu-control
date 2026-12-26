@@ -63,6 +63,7 @@ impl DirectLlmConfig {
     }
 }
 
+#[allow(dead_code)]
 pub async fn direct_chat_reply(
     http: &reqwest::Client,
     cfg: &DirectLlmConfig,
@@ -241,6 +242,7 @@ where
     Ok(full_text)
 }
 
+#[allow(dead_code)]
 pub fn extract_openai_text(val: &Value) -> Option<String> {
     val.get("choices")?
         .as_array()?
@@ -252,6 +254,7 @@ pub fn extract_openai_text(val: &Value) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+#[allow(dead_code)]
 pub fn extract_anthropic_text(val: &Value) -> Option<String> {
     let blocks = val.get("content")?.as_array()?;
     let joined: Vec<&str> = blocks
