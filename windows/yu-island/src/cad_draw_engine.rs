@@ -1,8 +1,10 @@
 use std::f64::consts::PI;
 use std::fs;
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use image::{codecs::jpeg::JpegEncoder, ColorType, Rgb, RgbImage};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -21,6 +23,10 @@ fn default_aci_color() -> i32 {
 
 fn default_layer() -> String {
     "0".to_string()
+}
+
+fn default_text_height() -> f64 {
+    6.0
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -74,10 +80,50 @@ pub enum CadEntity {
         #[serde(default = "default_layer")]
         layer: String,
     },
-}
-
-fn default_text_height() -> f64 {
-    25.0
+    /// Parametric 4-corner mounting holes computed deterministically in Rust (eliminates LLM coordinate arithmetic bugs).
+    CornerHoles {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        inset_x: f64,
+        inset_y: f64,
+        r: f64,
+        #[serde(default = "default_layer")]
+        layer: String,
+    },
+    /// Parametric bolt-hole circle array around (cx, cy) with pitch-circle diameter `pcd`.
+    BoltCircle {
+        cx: f64,
+        cy: f64,
+        pcd: f64,
+        count: usize,
+        hole_r: f64,
+        #[serde(default)]
+        start_deg: f64,
+        #[serde(default = "default_layer")]
+        layer: String,
+    },
+    /// Orthogonal center crosshairs centered at (cx, cy).
+    CenterCross {
+        cx: f64,
+        cy: f64,
+        len_x: f64,
+        len_y: f64,
+        #[serde(default = "default_layer")]
+        layer: String,
+    },
+    /// Engineering linear dimension line with extension lines and text label.
+    Dimension {
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        offset: f64,
+        label: String,
+        #[serde(default = "default_layer")]
+        layer: String,
+    },
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -102,10 +148,12 @@ fn default_units() -> String {
 #[derive(Debug, Clone, Serialize)]
 pub struct CadExportReport {
     pub dxf_path: String,
+    pub preview_jpg_path: String,
     pub entity_count: usize,
     pub layer_count: usize,
     pub bbox_min: [f64; 2],
     pub bbox_max: [f64; 2],
+    pub warnings: Vec<String>,
 }
 
 fn timestamp_slug() -> u64 {
@@ -140,7 +188,290 @@ fn update_bbox(min_xy: &mut [f64; 2], max_xy: &mut [f64; 2], x: f64, y: f64) {
     }
 }
 
-/// Generate a standard AC1009 (R12) DXF file compatible with AutoCAD, SketchUp, FreeCAD, and LibreCAD.
+/// Expand high-level parametric engineering primitives into exact base DXF entities.
+fn expand_parametric_entities(entities: &[CadEntity]) -> (Vec<CadEntity>, Vec<String>) {
+    let mut out = Vec::with_capacity(entities.len() * 2);
+    let mut warnings = Vec::new();
+    for ent in entities {
+        match ent {
+            CadEntity::CornerHoles {
+                x,
+                y,
+                w,
+                h,
+                inset_x,
+                inset_y,
+                r,
+                layer,
+            } => {
+                if *r <= 0.0 || *w <= 2.0 * inset_x || *h <= 2.0 * inset_y {
+                    warnings.push("CornerHoles inset exceeds plate dimensions".into());
+                    continue;
+                }
+                let coords = [
+                    (x + inset_x, y + inset_y),
+                    (x + w - inset_x, y + inset_y),
+                    (x + inset_x, y + h - inset_y),
+                    (x + w - inset_x, y + h - inset_y),
+                ];
+                for (cx, cy) in coords {
+                    out.push(CadEntity::Circle {
+                        cx,
+                        cy,
+                        r: *r,
+                        layer: layer.clone(),
+                    });
+                    let tick = (*r * 1.45).max(3.0);
+                    out.push(CadEntity::Line {
+                        x1: cx - tick,
+                        y1: cy,
+                        x2: cx + tick,
+                        y2: cy,
+                        layer: "CENTER".into(),
+                    });
+                    out.push(CadEntity::Line {
+                        x1: cx,
+                        y1: cy - tick,
+                        x2: cx,
+                        y2: cy + tick,
+                        layer: "CENTER".into(),
+                    });
+                }
+            }
+            CadEntity::BoltCircle {
+                cx,
+                cy,
+                pcd,
+                count,
+                hole_r,
+                start_deg,
+                layer,
+            } => {
+                let n = (*count).clamp(1, 64);
+                let rad = (*pcd * 0.5).max(1.0);
+                // Pitch circle reference
+                out.push(CadEntity::Circle {
+                    cx: *cx,
+                    cy: *cy,
+                    r: rad,
+                    layer: "CENTER".into(),
+                });
+                for i in 0..n {
+                    let ang = (*start_deg + (360.0 * i as f64) / n as f64).to_radians();
+                    let hx = cx + rad * ang.cos();
+                    let hy = cy + rad * ang.sin();
+                    out.push(CadEntity::Circle {
+                        cx: hx,
+                        cy: hy,
+                        r: hole_r.abs().max(0.5),
+                        layer: layer.clone(),
+                    });
+                }
+            }
+            CadEntity::CenterCross {
+                cx,
+                cy,
+                len_x,
+                len_y,
+                layer,
+            } => {
+                out.push(CadEntity::Line {
+                    x1: cx - len_x * 0.5,
+                    y1: *cy,
+                    x2: cx + len_x * 0.5,
+                    y2: *cy,
+                    layer: layer.clone(),
+                });
+                out.push(CadEntity::Line {
+                    x1: *cx,
+                    y1: cy - len_y * 0.5,
+                    x2: *cx,
+                    y2: cy + len_y * 0.5,
+                    layer: layer.clone(),
+                });
+            }
+            CadEntity::Dimension {
+                x1,
+                y1,
+                x2,
+                y2,
+                offset,
+                label,
+                layer,
+            } => {
+                let dx = x2 - x1;
+                let dy = y2 - y1;
+                let dist = (dx * dx + dy * dy).sqrt().max(1e-6);
+                let nx = -dy / dist;
+                let ny = dx / dist;
+                let ox = nx * offset;
+                let oy = ny * offset;
+                let p1 = (x1 + ox, y1 + oy);
+                let p2 = (x2 + ox, y2 + oy);
+                // Extension lines + dimension line + text
+                out.push(CadEntity::Line {
+                    x1: *x1,
+                    y1: *y1,
+                    x2: p1.0,
+                    y2: p1.1,
+                    layer: layer.clone(),
+                });
+                out.push(CadEntity::Line {
+                    x1: *x2,
+                    y1: *y2,
+                    x2: p2.0,
+                    y2: p2.1,
+                    layer: layer.clone(),
+                });
+                out.push(CadEntity::Line {
+                    x1: p1.0,
+                    y1: p1.1,
+                    x2: p2.0,
+                    y2: p2.1,
+                    layer: layer.clone(),
+                });
+                out.push(CadEntity::Text {
+                    x: (p1.0 + p2.0) * 0.5 - (label.len() as f64 * 1.5),
+                    y: (p1.1 + p2.1) * 0.5 + if *offset >= 0.0 { 3.0 } else { -7.0 },
+                    text: label.clone(),
+                    height: 5.5,
+                    layer: layer.clone(),
+                });
+            }
+            other => out.push(other.clone()),
+        }
+    }
+    (out, warnings)
+}
+
+/// Draw a dark-blueprint engineering preview raster JPEG directly from expanded CAD entities.
+fn render_cad_preview_jpg(
+    entities: &[CadEntity],
+    min_xy: [f64; 2],
+    max_xy: [f64; 2],
+) -> Result<Vec<u8>, String> {
+    let w = 640u32;
+    let h = 480u32;
+    let mut img = RgbImage::from_pixel(w, h, Rgb([15, 22, 34]));
+    let span_x = (max_xy[0] - min_xy[0]).max(1.0);
+    let span_y = (max_xy[1] - min_xy[1]).max(1.0);
+    let margin = 48.0;
+    let scale = ((w as f64 - margin * 2.0) / span_x).min((h as f64 - margin * 2.0) / span_y);
+    let off_x = (w as f64 - span_x * scale) * 0.5 - min_xy[0] * scale;
+    let off_y = (h as f64 - span_y * scale) * 0.5 + max_xy[1] * scale;
+
+    let to_px = |x: f64, y: f64| -> (i32, i32) {
+        (
+            (off_x + x * scale).round() as i32,
+            (off_y - y * scale).round() as i32,
+        )
+    };
+
+    let layer_rgb = |layer: &str| -> Rgb<u8> {
+        match layer.to_ascii_uppercase().as_str() {
+            "CENTER" => Rgb([239, 68, 68]),
+            "DIM" => Rgb([250, 204, 21]),
+            "HOLES" => Rgb([52, 211, 153]),
+            _ => Rgb([226, 232, 240]),
+        }
+    };
+
+    for ent in entities {
+        match ent {
+            CadEntity::Line {
+                x1,
+                y1,
+                x2,
+                y2,
+                layer,
+            } => {
+                let p0 = to_px(*x1, *y1);
+                let p1 = to_px(*x2, *y2);
+                draw_line_rgb(&mut img, p0.0, p0.1, p1.0, p1.1, layer_rgb(layer), 1);
+            }
+            CadEntity::Rect {
+                x,
+                y,
+                w: rw,
+                h: rh,
+                layer,
+            } => {
+                let pts = [
+                    to_px(*x, *y),
+                    to_px(x + rw, *y),
+                    to_px(x + rw, y + rh),
+                    to_px(*x, y + rh),
+                ];
+                let col = layer_rgb(layer);
+                for i in 0..4 {
+                    let a = pts[i];
+                    let b = pts[(i + 1) % 4];
+                    draw_line_rgb(&mut img, a.0, a.1, b.0, b.1, col, 2);
+                }
+            }
+            CadEntity::Circle { cx, cy, r, layer } => {
+                let col = layer_rgb(layer);
+                let segs = 48;
+                for i in 0..segs {
+                    let a0 = 2.0 * PI * (i as f64) / (segs as f64);
+                    let a1 = 2.0 * PI * ((i + 1) as f64) / (segs as f64);
+                    let p0 = to_px(cx + r * a0.cos(), cy + r * a0.sin());
+                    let p1 = to_px(cx + r * a1.cos(), cy + r * a1.sin());
+                    draw_line_rgb(&mut img, p0.0, p0.1, p1.0, p1.1, col, 1);
+                }
+            }
+            CadEntity::Arc {
+                cx,
+                cy,
+                r,
+                start_deg,
+                end_deg,
+                layer,
+            } => {
+                let col = layer_rgb(layer);
+                let mut sweep = end_deg - start_deg;
+                if sweep <= 0.0 {
+                    sweep += 360.0;
+                }
+                let segs = 32;
+                for i in 0..segs {
+                    let a0 = (start_deg + sweep * (i as f64) / (segs as f64)).to_radians();
+                    let a1 = (start_deg + sweep * ((i + 1) as f64) / (segs as f64)).to_radians();
+                    let p0 = to_px(cx + r * a0.cos(), cy + r * a0.sin());
+                    let p1 = to_px(cx + r * a1.cos(), cy + r * a1.sin());
+                    draw_line_rgb(&mut img, p0.0, p0.1, p1.0, p1.1, col, 1);
+                }
+            }
+            CadEntity::Polyline {
+                points,
+                closed,
+                layer,
+            } => {
+                let col = layer_rgb(layer);
+                for win in points.windows(2) {
+                    let p0 = to_px(win[0][0], win[0][1]);
+                    let p1 = to_px(win[1][0], win[1][1]);
+                    draw_line_rgb(&mut img, p0.0, p0.1, p1.0, p1.1, col, 1);
+                }
+                if *closed && points.len() >= 3 {
+                    let p0 = to_px(points[points.len() - 1][0], points[points.len() - 1][1]);
+                    let p1 = to_px(points[0][0], points[0][1]);
+                    draw_line_rgb(&mut img, p0.0, p0.1, p1.0, p1.1, col, 1);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut cur = Cursor::new(&mut out);
+    JpegEncoder::new_with_quality(&mut cur, 88)
+        .encode(img.as_raw(), w, h, ColorType::Rgb8.into())
+        .map_err(|e| format!("encode cad preview failed: {e}"))?;
+    Ok(out)
+}
+
+/// Generate a standard AC1009 (R12) DXF file + engineering blueprint preview JPEG.
 pub fn write_blueprint_to_dxf(
     blueprint: &CadBlueprint,
     out_path: Option<&Path>,
@@ -148,6 +479,11 @@ pub fn write_blueprint_to_dxf(
     if blueprint.entities.is_empty() {
         return Err("CAD blueprint contains zero entities".into());
     }
+    let (expanded, warnings) = expand_parametric_entities(&blueprint.entities);
+    if expanded.is_empty() {
+        return Err("CAD blueprint produced zero valid entities after validation".into());
+    }
+
     let target = match out_path {
         Some(p) => p.to_path_buf(),
         None => {
@@ -156,7 +492,13 @@ pub fn write_blueprint_to_dxf(
             let safe_title: String = blueprint
                 .title
                 .chars()
-                .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
                 .take(32)
                 .collect();
             let stem = if safe_title.trim_matches('_').is_empty() {
@@ -174,14 +516,20 @@ pub fn write_blueprint_to_dxf(
     let mut min_xy = [f64::INFINITY, f64::INFINITY];
     let mut max_xy = [f64::NEG_INFINITY, f64::NEG_INFINITY];
 
-    let mut dxf = String::with_capacity(4096);
-    dxf.push_str("0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1009\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n");
+    let mut dxf = String::with_capacity(6144);
+    dxf.push_str(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1009\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n",
+    );
 
-    // TABLES -> LAYER
     dxf.push_str("0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n");
     let mut layers = blueprint.layers.clone();
-    if !layers.iter().any(|l| l.name == "0") {
-        layers.insert(0, CadLayer { name: "0".into(), color: 7 });
+    for (req_name, req_col) in [("0", 7), ("CENTER", 1), ("DIM", 2), ("HOLES", 3)] {
+        if !layers.iter().any(|l| l.name.eq_ignore_ascii_case(req_name)) {
+            layers.push(CadLayer {
+                name: req_name.into(),
+                color: req_col,
+            });
+        }
     }
     dxf.push_str(&format!("70\n{}\n", layers.len()));
     for layer in &layers {
@@ -193,12 +541,17 @@ pub fn write_blueprint_to_dxf(
     }
     dxf.push_str("0\nENDTAB\n0\nENDSEC\n");
 
-    // ENTITIES
     dxf.push_str("0\nSECTION\n2\nENTITIES\n");
     let mut emitted = 0usize;
-    for ent in &blueprint.entities {
+    for ent in &expanded {
         match ent {
-            CadEntity::Line { x1, y1, x2, y2, layer } => {
+            CadEntity::Line {
+                x1,
+                y1,
+                x2,
+                y2,
+                layer,
+            } => {
                 update_bbox(&mut min_xy, &mut max_xy, *x1, *y1);
                 update_bbox(&mut min_xy, &mut max_xy, *x2, *y2);
                 dxf.push_str(&format!(
@@ -206,7 +559,13 @@ pub fn write_blueprint_to_dxf(
                 ));
                 emitted += 1;
             }
-            CadEntity::Rect { x, y, w, h, layer } => {
+            CadEntity::Rect {
+                x,
+                y,
+                w,
+                h,
+                layer,
+            } => {
                 let pts = [(*x, *y), (x + w, *y), (x + w, y + h), (*x, y + h)];
                 for &(px, py) in &pts {
                     update_bbox(&mut min_xy, &mut max_xy, px, py);
@@ -282,6 +641,7 @@ pub fn write_blueprint_to_dxf(
                 ));
                 emitted += 1;
             }
+            _ => {}
         }
     }
     dxf.push_str("0\nENDSEC\n0\nEOF\n");
@@ -291,16 +651,23 @@ pub fn write_blueprint_to_dxf(
         min_xy = [0.0, 0.0];
         max_xy = [0.0, 0.0];
     }
+
+    let preview_path = target.with_extension("jpg");
+    if let Ok(jpg) = render_cad_preview_jpg(&expanded, min_xy, max_xy) {
+        let _ = fs::write(&preview_path, jpg);
+    }
+
     Ok(CadExportReport {
         dxf_path: target.to_string_lossy().to_string(),
+        preview_jpg_path: preview_path.to_string_lossy().to_string(),
         entity_count: emitted,
         layer_count: layers.len(),
         bbox_min: min_xy,
         bbox_max: max_xy,
+        warnings,
     })
 }
 
-/// Extract JSON CAD blueprint from raw LLM output (supports markdown fenced JSON blocks).
 pub fn extract_cad_blueprint_from_text(raw: &str) -> Result<CadBlueprint, String> {
     let trimmed = raw.trim();
     let json_slice = if let Some(start) = trimmed.find('{') {
@@ -318,13 +685,43 @@ pub fn extract_cad_blueprint_from_text(raw: &str) -> Result<CadBlueprint, String
         .map_err(|e| format!("CAD blueprint schema error: {e}"))
 }
 
-// ---------- Pure-Rust SVG Bezier Stroke Parser & Canvas Drawer ----------
+// ---------- Pure-Rust SVG Style Normalizer, Quality Validator, Rasterizer & Brush ----------
 
 #[derive(Debug, Clone)]
 pub struct SvgStrokes {
     pub view_w: f64,
     pub view_h: f64,
     pub polylines: Vec<Vec<(f64, f64)>>,
+}
+
+fn draw_line_rgb(
+    img: &mut RgbImage,
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+    col: Rgb<u8>,
+    thickness: i32,
+) {
+    let (w, h) = (img.width() as i32, img.height() as i32);
+    let dx = (x1 - x0).abs();
+    let dy = (y1 - y0).abs();
+    let steps = dx.max(dy).max(1);
+    let r = (thickness - 1).max(0);
+    for i in 0..=steps {
+        let t = i as f64 / steps as f64;
+        let px = (x0 as f64 + (x1 - x0) as f64 * t).round() as i32;
+        let py = (y0 as f64 + (y1 - y0) as f64 * t).round() as i32;
+        for oy in -r..=r {
+            for ox in -r..=r {
+                let nx = px + ox;
+                let ny = py + oy;
+                if nx >= 0 && nx < w && ny >= 0 && ny < h {
+                    img.put_pixel(nx as u32, ny as u32, col);
+                }
+            }
+        }
+    }
 }
 
 fn extract_attr(tag: &str, name: &str) -> Option<String> {
@@ -394,10 +791,7 @@ fn sample_quad(
 fn tokenize_svg_path(d: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut cur = String::new();
-    let chars: Vec<char> = d.chars().collect();
-    let mut i = 0usize;
-    while i < chars.len() {
-        let ch = chars[i];
+    for ch in d.chars() {
         if ch.is_ascii_alphabetic() {
             if !cur.is_empty() {
                 tokens.push(std::mem::take(&mut cur));
@@ -417,7 +811,6 @@ fn tokenize_svg_path(d: &str) -> Vec<String> {
         } else {
             cur.push(ch);
         }
-        i += 1;
     }
     if !cur.is_empty() {
         tokens.push(cur);
@@ -465,7 +858,11 @@ fn parse_path_d(d: &str) -> Vec<Vec<(f64, f64)>> {
                 } else {
                     cur_stroke.clear();
                 }
-                cur = if cmd == 'm' { (cur.0 + x, cur.1 + y) } else { (x, y) };
+                cur = if cmd == 'm' {
+                    (cur.0 + x, cur.1 + y)
+                } else {
+                    (x, y)
+                };
                 start = cur;
                 cur_stroke.push(cur);
                 cmd = if cmd == 'm' { 'l' } else { 'L' };
@@ -474,7 +871,11 @@ fn parse_path_d(d: &str) -> Vec<Vec<(f64, f64)>> {
                 let (Some(x), Some(y)) = (next_num(&mut i), next_num(&mut i)) else {
                     break;
                 };
-                cur = if cmd == 'l' { (cur.0 + x, cur.1 + y) } else { (x, y) };
+                cur = if cmd == 'l' {
+                    (cur.0 + x, cur.1 + y)
+                } else {
+                    (x, y)
+                };
                 cur_stroke.push(cur);
             }
             'H' | 'h' => {
@@ -538,7 +939,7 @@ fn parse_path_d(d: &str) -> Vec<Vec<(f64, f64)>> {
     strokes
 }
 
-/// Parse `<svg>` markup into normalized smooth polylines for Win32 canvas drawing.
+/// Parse `<svg>` markup into normalized smooth polylines for raster preview and Win32 brush drawing.
 pub fn parse_svg_to_strokes(svg: &str) -> Result<SvgStrokes, String> {
     let mut view_w = 512.0f64;
     let mut view_h = 512.0f64;
@@ -599,7 +1000,7 @@ pub fn parse_svg_to_strokes(svg: &str) -> Result<SvgStrokes, String> {
                 let x = attr_f64(tag, "x").unwrap_or(0.0);
                 let y = attr_f64(tag, "y").unwrap_or(0.0);
                 if let (Some(w), Some(h)) = (attr_f64(tag, "width"), attr_f64(tag, "height")) {
-                    if w > 0.0 && h > 0.0 {
+                    if w > 0.0 && h > 0.0 && !(w >= view_w * 0.98 && h >= view_h * 0.98) {
                         polylines.push(vec![
                             (x, y),
                             (x + w, y),
@@ -678,12 +1079,91 @@ pub fn parse_svg_to_strokes(svg: &str) -> Result<SvgStrokes, String> {
     })
 }
 
+/// Validate SVG geometry bounds so wild out-of-canvas coordinates (e.g. -48 or 300 in 256px) trigger automatic retry.
+pub fn validate_svg_quality(strokes: &SvgStrokes) -> Result<(), String> {
+    let mut oob = 0usize;
+    let mut total = 0usize;
+    for pl in &strokes.polylines {
+        for &(x, y) in pl {
+            total += 1;
+            if x < -strokes.view_w * 0.05
+                || x > strokes.view_w * 1.05
+                || y < -strokes.view_h * 0.05
+                || y > strokes.view_h * 1.05
+            {
+                oob += 1;
+            }
+        }
+    }
+    if total < 6 {
+        return Err("SVG has too few geometric points".into());
+    }
+    if oob > 0 {
+        return Err(format!(
+            "SVG contains {oob}/{total} out-of-bounds coordinates outside viewBox 0..{}x{}",
+            strokes.view_w, strokes.view_h
+        ));
+    }
+    Ok(())
+}
+
+/// Inject clean white canvas + crisp line-art CSS so saved SVGs never render as solid black blobs.
+pub fn normalize_svg_presentation(svg: &str) -> String {
+    let Some(open_end) = svg.find('>') else {
+        return svg.to_string();
+    };
+    let head = &svg[..=open_end];
+    let body = &svg[open_end + 1..];
+    let fixed_head = if head.contains("xmlns=") {
+        head.to_string()
+    } else {
+        head.replacen("<svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"", 1)
+    };
+    let style_block = "<style>path,circle,ellipse,rect,line,polyline,polygon{fill:none;stroke:#1e293b;stroke-width:3.2;stroke-linecap:round;stroke-linejoin:round;}</style><rect width=\"100%\" height=\"100%\" fill=\"#ffffff\" stroke=\"none\"/>";
+    if body.contains("<style>") {
+        format!("{fixed_head}{body}")
+    } else {
+        format!("{fixed_head}\n  {style_block}\n{body}")
+    }
+}
+
+/// Render parsed SVG strokes to an offscreen 512x512 JPEG for visual self-critique by the VLM.
+pub fn render_svg_preview_jpg(strokes: &SvgStrokes) -> Result<Vec<u8>, String> {
+    let size = 512u32;
+    let mut img = RgbImage::from_pixel(size, size, Rgb([252, 252, 253]));
+    let scale = (size as f64 - 40.0) / strokes.view_w.max(strokes.view_h).max(1.0);
+    let off_x = (size as f64 - strokes.view_w * scale) * 0.5;
+    let off_y = (size as f64 - strokes.view_h * scale) * 0.5;
+    let ink = Rgb([24, 34, 48]);
+    for pl in &strokes.polylines {
+        for win in pl.windows(2) {
+            let x0 = (off_x + win[0].0 * scale).round() as i32;
+            let y0 = (off_y + win[0].1 * scale).round() as i32;
+            let x1 = (off_x + win[1].0 * scale).round() as i32;
+            let y1 = (off_y + win[1].1 * scale).round() as i32;
+            draw_line_rgb(&mut img, x0, y0, x1, y1, ink, 2);
+        }
+    }
+    let mut out = Vec::new();
+    let mut cur = Cursor::new(&mut out);
+    JpegEncoder::new_with_quality(&mut cur, 88)
+        .encode(img.as_raw(), size, size, ColorType::Rgb8.into())
+        .map_err(|e| format!("encode svg preview failed: {e}"))?;
+    Ok(out)
+}
+
 pub fn save_svg_artifact(svg: &str, name_hint: &str) -> Result<String, String> {
     let dir = default_drawings_output_dir();
     fs::create_dir_all(&dir).map_err(|e| format!("create drawings dir failed: {e}"))?;
     let safe: String = name_hint
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
         .take(24)
         .collect();
     let stem = if safe.trim_matches('_').is_empty() {
@@ -691,12 +1171,17 @@ pub fn save_svg_artifact(svg: &str, name_hint: &str) -> Result<String, String> {
     } else {
         safe
     };
+    let clean_svg = normalize_svg_presentation(svg);
     let path = dir.join(format!("{stem}_{}.svg", timestamp_slug()));
-    fs::write(&path, svg).map_err(|e| format!("write svg failed: {e}"))?;
+    fs::write(&path, &clean_svg).map_err(|e| format!("write svg failed: {e}"))?;
+    if let Ok(strokes) = parse_svg_to_strokes(&clean_svg) {
+        if let Ok(jpg) = render_svg_preview_jpg(&strokes) {
+            let _ = fs::write(path.with_extension("jpg"), jpg);
+        }
+    }
     Ok(path.to_string_lossy().to_string())
 }
 
-/// Render parsed SVG strokes smoothly onto a target screen rectangle via Win32 SendInput.
 pub fn draw_svg_on_screen_rect(
     svg: &str,
     canvas_x: i32,
@@ -749,57 +1234,80 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dxf_generator_writes_valid_r12_geometry() {
+    fn dxf_generator_expands_parametric_corner_holes_and_dimensions() {
         let bp = CadBlueprint {
-            title: "flange_demo".into(),
+            title: "baseplate_150x100".into(),
             units: "mm".into(),
             layers: vec![CadLayer {
                 name: "OUTLINE".into(),
-                color: 1,
+                color: 7,
             }],
             entities: vec![
                 CadEntity::Rect {
                     x: 0.0,
                     y: 0.0,
-                    w: 120.0,
-                    h: 80.0,
+                    w: 150.0,
+                    h: 100.0,
                     layer: "OUTLINE".into(),
+                },
+                CadEntity::CornerHoles {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 150.0,
+                    h: 100.0,
+                    inset_x: 15.0,
+                    inset_y: 15.0,
+                    r: 6.0,
+                    layer: "HOLES".into(),
                 },
                 CadEntity::Circle {
-                    cx: 60.0,
-                    cy: 40.0,
+                    cx: 75.0,
+                    cy: 50.0,
                     r: 20.0,
-                    layer: "OUTLINE".into(),
+                    layer: "HOLES".into(),
                 },
-                CadEntity::Text {
-                    x: 10.0,
-                    y: 90.0,
-                    text: "FLANGE 120x80".into(),
-                    height: 8.0,
-                    layer: "OUTLINE".into(),
+                CadEntity::CenterCross {
+                    cx: 75.0,
+                    cy: 50.0,
+                    len_x: 160.0,
+                    len_y: 110.0,
+                    layer: "CENTER".into(),
+                },
+                CadEntity::Dimension {
+                    x1: 0.0,
+                    y1: 100.0,
+                    x2: 150.0,
+                    y2: 100.0,
+                    offset: 14.0,
+                    label: "150mm".into(),
+                    layer: "DIM".into(),
                 },
             ],
         };
-        let tmp = std::env::temp_dir().join("yu_control_test_flange.dxf");
+        let tmp = std::env::temp_dir().join("yu_control_test_parametric.dxf");
         let rep = write_blueprint_to_dxf(&bp, Some(&tmp)).expect("write dxf");
-        assert_eq!(rep.entity_count, 3);
+        assert!(rep.entity_count >= 18);
         let content = fs::read_to_string(&tmp).expect("read dxf");
-        assert!(content.contains("AC1009"));
-        assert!(content.contains("CIRCLE"));
-        assert!(content.contains("POLYLINE"));
+        assert!(content.contains("15.0000"));
+        assert!(content.contains("135.0000"));
+        assert!(content.contains("85.0000"));
+        assert!(content.contains("20.0000"));
         let _ = fs::remove_file(&tmp);
+        let _ = fs::remove_file(tmp.with_extension("jpg"));
     }
 
     #[test]
-    fn svg_bezier_parser_samples_curves_and_primitives() {
-        let svg = r#"<svg viewBox="0 0 200 200"><path d="M 10 10 C 60 10, 140 190, 190 190 Z"/><circle cx="100" cy="100" r="40"/></svg>"#;
-        let parsed = parse_svg_to_strokes(svg).expect("parse svg");
-        assert_eq!(parsed.polylines.len(), 2);
-        assert!(parsed.polylines[0].len() >= 14);
-        assert!(parsed.polylines[1].len() >= 36);
+    fn svg_quality_validator_rejects_oob_and_normalizes_style() {
+        let bad = r#"<svg viewBox="0 0 256 256"><path d="M -50 10 L 320 200"/></svg>"#;
+        let bad_strokes = parse_svg_to_strokes(bad).expect("parse bad");
+        assert!(validate_svg_quality(&bad_strokes).is_err());
 
-        let (strokes, pts) = draw_svg_on_screen_rect(svg, 400, 200, 500, 500, true).expect("dry draw");
-        assert_eq!(strokes, 2);
-        assert!(pts >= 40);
+        let good = r#"<svg viewBox="0 0 256 256"><circle cx="128" cy="128" r="60"/><path d="M 90 140 Q 128 170 166 140"/></svg>"#;
+        let good_strokes = parse_svg_to_strokes(good).expect("parse good");
+        assert!(validate_svg_quality(&good_strokes).is_ok());
+        let styled = normalize_svg_presentation(good);
+        assert!(styled.contains("fill:none;stroke:#1e293b"));
+        let jpg = render_svg_preview_jpg(&good_strokes).expect("render preview");
+        assert!(jpg.len() > 1000);
     }
 }

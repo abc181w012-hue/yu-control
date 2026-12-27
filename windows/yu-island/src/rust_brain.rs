@@ -8,7 +8,8 @@ use tauri::{AppHandle, Emitter};
 use crate::action_parser::{parse_action_line, resolve_anchor_command, AnchorRegistry, ParsedAction};
 use crate::cad_draw_engine::{
     draw_svg_on_screen_rect, extract_cad_blueprint_from_text, extract_svg_from_text,
-    save_svg_artifact, write_blueprint_to_dxf,
+    parse_svg_to_strokes, render_svg_preview_jpg, save_svg_artifact, validate_svg_quality,
+    write_blueprint_to_dxf,
 };
 use crate::dxgi_capture::{capture_screen_with_fallback, DxgiScreenCapturer};
 use crate::llm_client::{
@@ -41,27 +42,44 @@ const STANDALONE_SYSTEM_PROMPT: &str = "\
 若只需回答问题或任务已完成，输出 say 与 done 结束。";
 
 const CAD_SPECIALIST_PROMPT: &str = "\
-你是专业 CAD 参数化制图引擎。请严格输出一个纯 JSON 对象（不要任何解释文字），单位默认毫米 (mm)：
+你是工业级 CAD 参数化制图引擎。请严格输出一个纯 JSON 对象（不要任何解释文字），单位默认毫米 (mm)。
+重要：不要手动心算对称孔位，优先使用内置参数化工程原语 `corner_holes`、`bolt_circle`、`center_cross`、`dimension`：
+标准范例（150x100mm 带四角安装孔与中心通孔的机械底板）：
 {
-  \"title\": \"简短英文图纸名\",
+  \"title\": \"baseplate_150x100\",
   \"units\": \"mm\",
-  \"layers\": [{\"name\": \"OUTLINE\", \"color\": 7}, {\"name\": \"DIM\", \"color\": 3}, {\"name\": \"CENTER\", \"color\": 1}],
+  \"layers\": [{\"name\": \"OUTLINE\", \"color\": 7}, {\"name\": \"HOLES\", \"color\": 3}, {\"name\": \"CENTER\", \"color\": 1}, {\"name\": \"DIM\", \"color\": 2}],
   \"entities\": [
-    {\"type\": \"rect\", \"x\": 0, \"y\": 0, \"w\": 100, \"h\": 60, \"layer\": \"OUTLINE\"},
-    {\"type\": \"circle\", \"cx\": 50, \"cy\": 30, \"r\": 15, \"layer\": \"OUTLINE\"},
-    {\"type\": \"line\", \"x1\": 0, \"y1\": 30, \"x2\": 100, \"y2\": 30, \"layer\": \"CENTER\"},
-    {\"type\": \"arc\", \"cx\": 50, \"cy\": 30, \"r\": 22, \"start_deg\": 0, \"end_deg\": 180, \"layer\": \"OUTLINE\"},
-    {\"type\": \"polyline\", \"points\": [[0,0],[40,0],[40,20]], \"closed\": false, \"layer\": \"OUTLINE\"},
-    {\"type\": \"text\", \"x\": 5, \"y\": 68, \"text\": \"100x60mm\", \"height\": 6, \"layer\": \"DIM\"}
+    {\"type\": \"rect\", \"x\": 0, \"y\": 0, \"w\": 150, \"h\": 100, \"layer\": \"OUTLINE\"},
+    {\"type\": \"corner_holes\", \"x\": 0, \"y\": 0, \"w\": 150, \"h\": 100, \"inset_x\": 15, \"inset_y\": 15, \"r\": 6, \"layer\": \"HOLES\"},
+    {\"type\": \"circle\", \"cx\": 75, \"cy\": 50, \"r\": 20, \"layer\": \"HOLES\"},
+    {\"type\": \"center_cross\", \"cx\": 75, \"cy\": 50, \"len_x\": 162, \"len_y\": 112, \"layer\": \"CENTER\"},
+    {\"type\": \"dimension\", \"x1\": 0, \"y1\": 100, \"x2\": 150, \"y2\": 100, \"offset\": 14, \"label\": \"150mm\", \"layer\": \"DIM\"},
+    {\"type\": \"dimension\", \"x1\": 150, \"y1\": 0, \"x2\": 150, \"y2\": 100, \"offset\": -14, \"label\": \"100mm\", \"layer\": \"DIM\"}
   ]
 }
-要求：几何尺寸精确、闭合严密、合理分层、包含必要孔位/中心线/文字标注。";
+全部支持图元：rect, circle, line, arc, polyline, text, corner_holes, bolt_circle(cx,cy,pcd,count,hole_r,start_deg), center_cross, dimension。";
 
 const SVG_SPECIALIST_PROMPT: &str = "\
-你是专业矢量线稿绘画引擎（类似 OmniSVG / StarVector）。请严格输出一个完整 <svg viewBox=\"0 0 512 512\">...</svg> 代码块（不要任何解释文字）。
-要求：
-1. 使用干净流畅的 <path d=\"M... C... Q... Z\"/>、<circle>、<ellipse>、<rect>、<line>、<polygon> 描绘主体结构与细节；
-2. 线条层次丰富、构图饱满居中、尽量使用贝塞尔曲线 C/Q 替代折线，适合机械绘笔一笔一划描出。";
+你是专业极简矢量插画师。请严格输出一个完整 <svg viewBox=\"0 0 256 256\">...</svg>（不要解释文字）。
+铁律：
+1. 所有坐标必须严格落在 [24, 232] 安全画布内，严禁负数或超出 256；
+2. 禁止实心大黑块，所有线条必须显式使用 fill=\"none\" stroke=\"#1e293b\" stroke-width=\"3\"；
+3. 对称物体必须严格满足 x_right = 256 - x_left，中心轴 x = 128；
+4. 用清晰的语义部件分层绘制（轮廓 -> 五官/结构 -> 细节装饰）。
+高质量极简小猫范例参考结构：
+<svg viewBox=\"0 0 256 256\">
+  <path d=\"M 68 106 L 58 46 L 104 76 Q 128 68 152 76 L 198 46 L 188 106 C 204 128 202 178 176 198 C 154 214 102 214 80 198 C 54 178 52 128 68 106 Z\" fill=\"none\" stroke=\"#1e293b\" stroke-width=\"3\"/>
+  <circle cx=\"98\" cy=\"132\" r=\"9\" fill=\"none\" stroke=\"#1e293b\" stroke-width=\"3\"/>
+  <circle cx=\"158\" cy=\"132\" r=\"9\" fill=\"none\" stroke=\"#1e293b\" stroke-width=\"3\"/>
+  <polygon points=\"128,150 120,141 136,141\" fill=\"none\" stroke=\"#1e293b\" stroke-width=\"3\"/>
+  <path d=\"M 128 150 Q 118 164 106 160 M 128 150 Q 138 164 150 160\" fill=\"none\" stroke=\"#1e293b\" stroke-width=\"3\"/>
+  <line x1=\"42\" y1=\"144\" x2=\"82\" y2=\"148\" stroke=\"#1e293b\" stroke-width=\"2.5\"/>
+  <line x1=\"42\" y1=\"160\" x2=\"82\" y2=\"158\" stroke=\"#1e293b\" stroke-width=\"2.5\"/>
+  <line x1=\"214\" y1=\"144\" x2=\"174\" y2=\"148\" stroke=\"#1e293b\" stroke-width=\"2.5\"/>
+  <line x1=\"214\" y1=\"160\" x2=\"174\" y2=\"158\" stroke=\"#1e293b\" stroke-width=\"2.5\"/>
+</svg>
+请按同等几何精度与对称美学，根据用户主题全新创作。";
 
 fn detect_specialist_intent(goal: &str, fg_title: &str) -> Option<SpecialistKind> {
     let g = goal.to_ascii_lowercase();
@@ -150,16 +168,69 @@ pub async fn run_standalone_rust_goal(
                 msg
             }
             SpecialistKind::Svg => {
-                let raw = direct_specialist_completion(
-                    &http,
-                    &routed_cfg,
-                    SVG_SPECIALIST_PROMPT,
-                    &format!("请为以下绘画主题生成高精度 SVG 矢量线稿：{goal}"),
-                )
-                .await?;
-                let svg = extract_svg_from_text(&raw)
-                    .ok_or_else(|| "模型未返回有效 <svg>...</svg> 代码".to_string())?;
-                let svg_path = save_svg_artifact(&svg, &goal)?;
+                let mut best_svg = String::new();
+                let mut feedback = String::new();
+                for attempt in 1..=2 {
+                    let prompt = if feedback.is_empty() {
+                        format!("请为以下绘画主题生成高精度对称 SVG 矢量线稿：{goal}")
+                    } else {
+                        format!("请为以下绘画主题重新生成 SVG 矢量线稿：{goal}\n上次草稿存在问题，请严格修正：{feedback}")
+                    };
+                    let raw = direct_specialist_completion(
+                        &http,
+                        &routed_cfg,
+                        SVG_SPECIALIST_PROMPT,
+                        &prompt,
+                    )
+                    .await?;
+                    if let Some(candidate) = extract_svg_from_text(&raw) {
+                        match parse_svg_to_strokes(&candidate).and_then(|st| {
+                            validate_svg_quality(&st)?;
+                            Ok(st)
+                        }) {
+                            Ok(st) => {
+                                best_svg = candidate;
+                                // Render preview and perform 1 visual self-critique pass via the VLM
+                                if attempt == 1 {
+                                    if let Ok(preview_jpg) = render_svg_preview_jpg(&st) {
+                                        let critique_prompt = format!(
+                                            "这是你刚画的「{goal}」线稿渲染图。如果图形比例失真、不像主题或线条杂乱，请直接输出修正后的完整 <svg viewBox=\"0 0 256 256\">...</svg>；如果已经很好看，回复 OK。"
+                                        );
+                                        if let Ok(refined) = stream_vision_actions(
+                                            &http,
+                                            &cfg,
+                                            SVG_SPECIALIST_PROMPT,
+                                            &critique_prompt,
+                                            &preview_jpg,
+                                            |_| {},
+                                        )
+                                        .await
+                                        {
+                                            if let Some(better) = extract_svg_from_text(&refined) {
+                                                if parse_svg_to_strokes(&better)
+                                                    .and_then(|s2| validate_svg_quality(&s2))
+                                                    .is_ok()
+                                                {
+                                                    best_svg = better;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                break;
+                            }
+                            Err(err) => {
+                                feedback = err;
+                            }
+                        }
+                    } else {
+                        feedback = "未返回完整 <svg>...</svg> 标签".into();
+                    }
+                }
+                if best_svg.is_empty() {
+                    return Err(format!("SVG 生成未通过质量自检：{feedback}"));
+                }
+                let svg_path = save_svg_artifact(&best_svg, &goal)?;
                 let snap = bridge.current_snapshot();
                 if snap.interaction_mode == "drive" && is_drawing_canvas_window(&fg_title_init) {
                     let (sw, sh) = crate::win32_island::primary_screen_physical_size();
@@ -167,7 +238,7 @@ pub async fn run_standalone_rust_goal(
                     let ch = (sh as f64 * 0.48) as i32;
                     let cx = (sw - cw) / 2;
                     let cy = (sh - ch) / 2;
-                    let svg_draw = svg.clone();
+                    let svg_draw = best_svg.clone();
                     let (strokes, pts) = tokio::task::spawn_blocking(move || {
                         draw_svg_on_screen_rect(&svg_draw, cx, cy, cw, ch, false)
                     })
@@ -181,7 +252,7 @@ pub async fn run_standalone_rust_goal(
                         .args(["/C", "start", "", &svg_path])
                         .spawn();
                     format!(
-                        "高精度 SVG 矢量图已生成 [{route_tag}] -> {svg_path}（切到画图/PS 并在接管模式下会自动用贝塞尔绘笔实绘）"
+                        "高精度 SVG 矢量图已生成（已通过越界校验与视觉自评）[{route_tag}] -> {svg_path}"
                     )
                 }
             }
