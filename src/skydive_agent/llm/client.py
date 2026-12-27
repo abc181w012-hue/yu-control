@@ -70,7 +70,11 @@ def _resolve_system_proxy(base_url: str) -> str | None:
             return val
     try:
         import urllib.request
-        proxies = urllib.request.getproxies()
+        proxies = (
+            urllib.request.getproxies_registry()
+            if hasattr(urllib.request, "getproxies_registry")
+            else urllib.request.getproxies()
+        )
         proxy = (proxies.get("https") or proxies.get("http") or "").strip()
         if proxy:
             if "://" not in proxy:
