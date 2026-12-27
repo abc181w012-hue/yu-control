@@ -136,7 +136,7 @@ class ASRConfig:
     model: str = "FunAudioLLM/SenseVoiceSmall"
     local_model_dir: str = ""
     aispeech_model_dir: str = ""
-    aispeech_max_new_tokens: int = 512
+    aispeech_max_new_tokens: int = 96
     aispeech_num_beams: int = 1
     aispeech_prompt: str = (
         "Common Windows app names: Notepad, Calculator, File Explorer, Visual Studio Code, "

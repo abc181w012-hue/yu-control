@@ -571,14 +571,19 @@ class AISpeechASR:
             kwargs["prompt"] = hotwords
         inputs = processor.apply_transcription_request(audio=[samples], **kwargs)
         inputs = inputs.to(self._device, dtype=self._dtype)
-        max_new_tokens = max(16, int(getattr(self.cfg, "aispeech_max_new_tokens", 512) or 512))
+        audio_sec = len(samples) / 16000.0 if len(samples) else 0.0
+        cfg_cap = max(16, int(getattr(self.cfg, "aispeech_max_new_tokens", 96) or 96))
+        max_new_tokens = min(cfg_cap, max(24, int(audio_sec * 18) + 16))
         num_beams = max(1, int(getattr(self.cfg, "aispeech_num_beams", 1) or 1))
         with torch.inference_mode():
             ids = model.generate(**inputs, max_new_tokens=max_new_tokens, num_beams=num_beams)
         prompt_len = int(inputs["input_ids"].shape[1])
         texts = processor.decode(ids[:, prompt_len:], return_format="transcription_only")
         text = texts[0] if isinstance(texts, (list, tuple)) and texts else texts
-        return str(text or "").strip()
+        cleaned = str(text or "").strip()
+        if "Common Windows app names" in cleaned or "Active desktop windows" in cleaned:
+            return ""
+        return cleaned
 
     def _transcribe_sync(self, pcm: bytes, rate: int) -> str:
         if len(pcm) < 320:

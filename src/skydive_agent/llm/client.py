@@ -531,7 +531,7 @@ class UnifiedDualModeLLM:
                         continue
                     if attempt < 2:
                         print(f"[LLM RETRY] {type(exc).__name__} on attempt {attempt + 1}, retrying...", flush=True)
-                        await asyncio.sleep(0.6 * (attempt + 1))
+                        await asyncio.sleep(0.15 * (attempt + 1))
                         continue
                 raise
 
