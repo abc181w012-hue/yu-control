@@ -48,7 +48,7 @@ frame_ms = 30
 speech_dbfs = -50.0
 silero_threshold = 0.50
 start_ms = 90
-hangover_ms = 300
+hangover_ms = 220
 speculative_pause_ms = 128  # emit early pause after 128ms silence so English final ASR can start early
 streaming_partial = true
 partial_min_ms = 300
@@ -58,13 +58,13 @@ partial_interval_ms = 250
 # Dual engine: SenseVoice-Small int8 streams partials and handles Chinese; AISpeech ASR-1206
 # transcribes English finals on the local CUDA GPU (falls back to SenseVoice if unavailable).
 # Switch to `http` (or toggle in App UI) anytime to use a remote OpenAI-compatible ASR API with its own key.
-mode = "dual"  # local | dual | aispeech | http | ws | auto | mock
+mode = "local"  # local (SenseVoice int8 CPU, 0 VRAM, ~45ms) | dual | aispeech | http | ws | auto | mock
 endpoint = "https://api.siliconflow.cn/v1/audio/transcriptions"
 model = "FunAudioLLM/SenseVoiceSmall"
 api_key_env = "SKYDIVE_ASR_TOKEN"
 language = ""  # "" / auto = route by script; "en" = force AISpeech final; "zh" = SenseVoice only
 aispeech_model_dir = ""  # default: %LOCALAPPDATA%/MiniSkydive/models/aispeech-1206
-aispeech_max_new_tokens = 512
+aispeech_max_new_tokens = 96
 aispeech_num_beams = 1
 # App-name hotwords bias English decoding (leave empty to disable).
 aispeech_prompt = "Common Windows app names: Notepad, Calculator, File Explorer, Visual Studio Code, Chrome, Microsoft Edge, Excel, Word, PowerPoint, Outlook, Settings, Terminal, Command Prompt, Task Manager, WeChat, QQ."
@@ -91,21 +91,21 @@ capture_display = 0  # 0 = first/primary monitor, 1 = second monitor, ... when c
 # When the foreground window title contains one of these keywords, skip screen capture/watch uploads.
 privacy_blocked_titles = ["1Password", "Bitwarden", "KeePass", "LastPass", "Dashlane", "Manage passwords", "密码"]
 dry_run = false
-post_action_settle_ms = 180
-post_action_fresh_timeout_ms = 400
+post_action_settle_ms = 100
+post_action_fresh_timeout_ms = 220
 auto_capture_screen = true
-# Continuous visual screen-change trigger (audio + vision dual-driven)
-proactive_screen_watch = true
-watch_min_interval_s = 0.6
-watch_min_change_ratio = 0.03
-watch_post_action_cooldown_s = 0.8
+# Continuous visual screen-change trigger (disabled by default so idle screen moves never clog LLM queue)
+proactive_screen_watch = false
+watch_min_interval_s = 10.0
+watch_min_change_ratio = 0.20
+watch_post_action_cooldown_s = 1.5
 active_stream_min_interval_s = 0.12
 active_stream_min_change_ratio = 0.012
 think_frame_interval_ms = 220
-watch_max_edge = 1280
-jpeg_quality = 60
-# Streaming partial-speech speculative early action (start safe prep before user finishes speaking)
-early_action_on_partial = true
+watch_max_edge = 800
+jpeg_quality = 45
+# Streaming partial-speech speculative early action (off by default to prevent mid-sentence cancellations)
+early_action_on_partial = false
 early_action_min_chars = 3
 early_action_max_per_utterance = 5
 # Slow-model memory interval recall & controlled bash tool
