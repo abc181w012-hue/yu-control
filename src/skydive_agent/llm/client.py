@@ -394,8 +394,10 @@ class UnifiedDualModeLLM:
             "stream": False,
             "temperature": 0.2,
             "max_tokens": self.cfg.reflect_max_tokens,
-            "response_format": {"type": "json_object"},
         }
+        base_low = (self.cfg.base_url or "").lower()
+        if "127.0.0.1" not in base_low and "localhost" not in base_low:
+            payload["response_format"] = {"type": "json_object"}
         if self._supports_template_kwargs():
             template_kwargs: dict[str, Any] = {
                 "enable_thinking": True,
