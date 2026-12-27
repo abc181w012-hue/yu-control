@@ -777,16 +777,14 @@ impl RustLatentPredictor {
                 z_post.len()
             ));
         }
-        let mut concat = Vec::with_capacity(384 + ACTION_VEC_DIM);
-        concat.extend_from_slice(z_pre);
-        concat.extend_from_slice(&encode_action_vec_16(action));
-
         let threshold = self.surprise_threshold;
-        let input_tensor = Tensor::from_array(([1usize, 384 + ACTION_VEC_DIM], concat))
-            .map_err(|e| format!("predictor input tensor failed: {e}"))?;
+        let z_tensor = Tensor::from_array(([1usize, 384], z_pre.to_vec()))
+            .map_err(|e| format!("predictor z_pre tensor failed: {e}"))?;
+        let act_tensor = Tensor::from_array(([1usize, ACTION_VEC_DIM], encode_action_vec_16(action).to_vec()))
+            .map_err(|e| format!("predictor action tensor failed: {e}"))?;
         let sess = self.ensure_session()?;
         let outputs = sess
-            .run(ort::inputs![input_tensor])
+            .run(ort::inputs![z_tensor, act_tensor])
             .map_err(|e| format!("predictor run failed: {e}"))?;
         let (_, pred_data) = outputs[0]
             .try_extract_tensor::<f32>()
