@@ -99,6 +99,7 @@ class UnifiedDualModeLLM:
         }
         if sys_proxy:
             client_kwargs["proxy"] = sys_proxy
+            client_kwargs["trust_env"] = False
         self._client = http_client or httpx.AsyncClient(**client_kwargs)
         self.last_usage: dict[str, Any] = {}
         self.last_ttft_ms: float | None = None
