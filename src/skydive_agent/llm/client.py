@@ -109,7 +109,7 @@ class UnifiedDualModeLLM:
     def _build_http_client(self) -> httpx.AsyncClient:
         sys_proxy = _resolve_system_proxy(self.cfg.base_url)
         client_kwargs: dict[str, Any] = {
-            "timeout": httpx.Timeout(self.cfg.timeout_s, connect=10.0),
+            "timeout": httpx.Timeout(self.cfg.timeout_s, connect=4.0),
             # Disable idle keepalive reuse when going through local HTTP proxy to avoid half-closed TLS ConnectError
             "limits": httpx.Limits(
                 max_keepalive_connections=0 if sys_proxy else 4,
@@ -477,7 +477,7 @@ class UnifiedDualModeLLM:
         t0 = time.perf_counter()
 
         force_keys: set[str] | None = None
-        for attempt in range(4):
+        for attempt in range(5):
             wire_msgs, newly_sent = self._compress_images(messages, force_upload_keys=force_keys)
             payload = self.build_fast_action_payload(wire_msgs)
             yielded_any = False
@@ -550,10 +550,10 @@ class UnifiedDualModeLLM:
                         await self._reset_http_client()
                         force_keys = None
                         continue
-                    if attempt < 3:
+                    if attempt < 4:
                         print(f"[LLM RETRY] {type(exc).__name__} on attempt {attempt + 1}, rebuilding pool...", flush=True)
                         await self._reset_http_client()
-                        await asyncio.sleep(0.15 * (attempt + 1))
+                        await asyncio.sleep(0.05)
                         continue
                 raise
 
@@ -620,7 +620,7 @@ class UnifiedDualModeLLM:
         t0 = time.perf_counter()
         force_keys: set[str] | None = None
         resp: httpx.Response | None = None
-        for attempt in range(4):
+        for attempt in range(5):
             wire_msgs, newly_sent = self._compress_images(messages, force_upload_keys=force_keys)
             payload = self.build_low_reflect_payload(wire_msgs)
             try:
@@ -630,10 +630,10 @@ class UnifiedDualModeLLM:
                     await self._reset_http_client()
                     force_keys = None
                     continue
-                if attempt < 3:
+                if attempt < 4:
                     print(f"[REFLECT RETRY] {type(exc).__name__} on attempt {attempt + 1}, rebuilding pool...", flush=True)
                     await self._reset_http_client()
-                    await asyncio.sleep(0.15 * (attempt + 1))
+                    await asyncio.sleep(0.05)
                     continue
                 raise
             if resp.status_code == 409 and attempt == 0:
