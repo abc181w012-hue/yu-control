@@ -113,7 +113,7 @@ pub enum CadEntity {
         #[serde(default = "default_layer")]
         layer: String,
     },
-    /// Engineering linear dimension line with extension lines and text label.
+    /// Engineering linear dimension line with extension lines, 15-deg arrowheads, and text label.
     Dimension {
         x1: f64,
         y1: f64,
@@ -124,6 +124,48 @@ pub enum CadEntity {
         #[serde(default = "default_layer")]
         layer: String,
     },
+    /// Mechanical rounded rectangle with exact fillet radius arcs.
+    RoundedRect {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        fillet_r: f64,
+        #[serde(default = "default_layer")]
+        layer: String,
+    },
+    /// 45-degree engineering section hatch lines clipped inside a rectangle.
+    HatchRect {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        #[serde(default = "default_hatch_spacing")]
+        spacing: f64,
+        #[serde(default = "default_layer")]
+        layer: String,
+    },
+    /// Standard engineering sheet border + bottom-right title block.
+    TitleBlock {
+        drawing_no: String,
+        title: String,
+        #[serde(default = "default_scale")]
+        scale: String,
+        #[serde(default = "default_material")]
+        material: String,
+    },
+}
+
+fn default_hatch_spacing() -> f64 {
+    6.0
+}
+
+fn default_scale() -> String {
+    "1:1".to_string()
+}
+
+fn default_material() -> String {
+    "AL6061-T6".to_string()
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -330,12 +372,103 @@ fn expand_parametric_entities(entities: &[CadEntity]) -> (Vec<CadEntity>, Vec<St
                     y2: p2.1,
                     layer: layer.clone(),
                 });
+                // 15-degree arrowheads at both ends of dimension line
+                let ux = dx / dist;
+                let uy = dy / dist;
+                let arrow_len = (dist * 0.045).clamp(2.5, 6.0);
+                let arrow_w = arrow_len * 0.32;
+                for (tip, dir_sign) in [(p1, 1.0f64), (p2, -1.0f64)] {
+                    let bx = tip.0 + ux * arrow_len * dir_sign;
+                    let by = tip.1 + uy * arrow_len * dir_sign;
+                    out.push(CadEntity::Line {
+                        x1: tip.0,
+                        y1: tip.1,
+                        x2: bx + nx * arrow_w,
+                        y2: by + ny * arrow_w,
+                        layer: layer.clone(),
+                    });
+                    out.push(CadEntity::Line {
+                        x1: tip.0,
+                        y1: tip.1,
+                        x2: bx - nx * arrow_w,
+                        y2: by - ny * arrow_w,
+                        layer: layer.clone(),
+                    });
+                }
                 out.push(CadEntity::Text {
-                    x: (p1.0 + p2.0) * 0.5 - (label.len() as f64 * 1.5),
-                    y: (p1.1 + p2.1) * 0.5 + if *offset >= 0.0 { 3.0 } else { -7.0 },
+                    x: (p1.0 + p2.0) * 0.5 - (label.len() as f64 * 1.6),
+                    y: (p1.1 + p2.1) * 0.5 + if *offset >= 0.0 { 3.2 } else { -7.2 },
                     text: label.clone(),
                     height: 5.5,
                     layer: layer.clone(),
+                });
+            }
+            CadEntity::RoundedRect {
+                x,
+                y,
+                w,
+                h,
+                fillet_r,
+                layer,
+            } => {
+                let r = fillet_r.abs().min(w * 0.45).min(h * 0.45);
+                if r < 0.2 {
+                    out.push(CadEntity::Rect {
+                        x: *x,
+                        y: *y,
+                        w: *w,
+                        h: *h,
+                        layer: layer.clone(),
+                    });
+                } else {
+                    // 4 straight edges + 4 corner arcs
+                    out.push(CadEntity::Line { x1: x + r, y1: *y, x2: x + w - r, y2: *y, layer: layer.clone() });
+                    out.push(CadEntity::Line { x1: x + w, y1: y + r, x2: x + w, y2: y + h - r, layer: layer.clone() });
+                    out.push(CadEntity::Line { x1: x + w - r, y1: y + h, x2: x + r, y2: y + h, layer: layer.clone() });
+                    out.push(CadEntity::Line { x1: *x, y1: y + h - r, x2: *x, y2: y + r, layer: layer.clone() });
+                    out.push(CadEntity::Arc { cx: x + w - r, cy: y + r, r, start_deg: 270.0, end_deg: 360.0, layer: layer.clone() });
+                    out.push(CadEntity::Arc { cx: x + w - r, cy: y + h - r, r, start_deg: 0.0, end_deg: 90.0, layer: layer.clone() });
+                    out.push(CadEntity::Arc { cx: x + r, cy: y + h - r, r, start_deg: 90.0, end_deg: 180.0, layer: layer.clone() });
+                    out.push(CadEntity::Arc { cx: x + r, cy: y + r, r, start_deg: 180.0, end_deg: 270.0, layer: layer.clone() });
+                }
+            }
+            CadEntity::HatchRect {
+                x,
+                y,
+                w,
+                h,
+                spacing,
+                layer,
+            } => {
+                let step = spacing.abs().max(2.0);
+                let mut d = step;
+                while d < w + h {
+                    let x1 = if d <= *h { *x } else { x + (d - h) };
+                    let y1 = if d <= *h { y + d } else { y + h };
+                    let x2 = if d <= *w { x + d } else { x + w };
+                    let y2 = if d <= *w { *y } else { y + (d - w) };
+                    out.push(CadEntity::Line {
+                        x1,
+                        y1,
+                        x2,
+                        y2,
+                        layer: layer.clone(),
+                    });
+                    d += step;
+                }
+            }
+            CadEntity::TitleBlock {
+                drawing_no,
+                title,
+                scale,
+                material,
+            } => {
+                // Deferred until bbox is computed below; keep marker
+                out.push(CadEntity::TitleBlock {
+                    drawing_no: drawing_no.clone(),
+                    title: title.clone(),
+                    scale: scale.clone(),
+                    material: material.clone(),
                 });
             }
             other => out.push(other.clone()),
@@ -344,18 +477,138 @@ fn expand_parametric_entities(entities: &[CadEntity]) -> (Vec<CadEntity>, Vec<St
     (out, warnings)
 }
 
-/// Draw a dark-blueprint engineering preview raster JPEG directly from expanded CAD entities.
+/// Minimal 5x7 uppercase/digit bitmap font for crisp engineering annotations on CAD blueprint previews.
+fn glyph_5x7(ch: char) -> [u8; 7] {
+    match ch.to_ascii_uppercase() {
+        '0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
+        '1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+        '2' => [0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111],
+        '3' => [0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110],
+        '4' => [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
+        '5' => [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
+        '6' => [0b01110, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b01110],
+        '7' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
+        '8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
+        '9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001, 0b01110],
+        'A' => [0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
+        'B' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110],
+        'C' => [0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110],
+        'D' => [0b11100, 0b10010, 0b10001, 0b10001, 0b10001, 0b10010, 0b11100],
+        'E' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111],
+        'F' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000],
+        'G' => [0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110],
+        'H' => [0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
+        'I' => [0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+        'L' => [0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111],
+        'M' => [0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001],
+        'N' => [0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001],
+        'O' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
+        'P' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000],
+        'R' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001],
+        'S' => [0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110],
+        'T' => [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
+        'U' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
+        'V' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100],
+        'W' => [0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001],
+        'X' => [0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001],
+        'Y' => [0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100],
+        '-' => [0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000],
+        ':' => [0b00000, 0b00100, 0b00100, 0b00000, 0b00100, 0b00100, 0b00000],
+        '.' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b01100, 0b01100],
+        '/' => [0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000],
+        '_' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b11111],
+        _ => [0b00000; 7],
+    }
+}
+
+fn draw_text_rgb(img: &mut RgbImage, x0: i32, y0: i32, text: &str, scale: i32, col: Rgb<u8>) {
+    let s = scale.clamp(1, 4);
+    let (w, h) = (img.width() as i32, img.height() as i32);
+    for (ci, ch) in text.chars().enumerate() {
+        let g = glyph_5x7(ch);
+        let bx = x0 + (ci as i32) * (6 * s);
+        for (row, &bits) in g.iter().enumerate() {
+            for col_i in 0..5 {
+                if (bits & (1 << (4 - col_i))) != 0 {
+                    for sy in 0..s {
+                        for sx in 0..s {
+                            let px = bx + col_i * s + sx;
+                            let py = y0 + (row as i32) * s + sy;
+                            if px >= 0 && px < w && py >= 0 && py < h {
+                                img.put_pixel(px as u32, py as u32, col);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn draw_styled_line_rgb(
+    img: &mut RgbImage,
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+    col: Rgb<u8>,
+    thickness: i32,
+    dashed: bool,
+) {
+    if !dashed {
+        draw_line_rgb(img, x0, y0, x1, y1, col, thickness);
+        return;
+    }
+    let (w, h) = (img.width() as i32, img.height() as i32);
+    let dx = (x1 - x0).abs();
+    let dy = (y1 - y0).abs();
+    let steps = dx.max(dy).max(1);
+    let r = (thickness - 1).max(0);
+    for i in 0..=steps {
+        // Centerline dash-dot pattern: 14px on, 5px gap, 3px dot, 5px gap
+        let phase = i % 27;
+        if (14..19).contains(&phase) || phase >= 22 {
+            continue;
+        }
+        let t = i as f64 / steps as f64;
+        let px = (x0 as f64 + (x1 - x0) as f64 * t).round() as i32;
+        let py = (y0 as f64 + (y1 - y0) as f64 * t).round() as i32;
+        for oy in -r..=r {
+            for ox in -r..=r {
+                let nx = px + ox;
+                let ny = py + oy;
+                if nx >= 0 && nx < w && ny >= 0 && ny < h {
+                    img.put_pixel(nx as u32, ny as u32, col);
+                }
+            }
+        }
+    }
+}
+
+/// Draw a 1024x768 dark-blueprint engineering preview raster JPEG with centerlines, hatch, and vector annotations.
 fn render_cad_preview_jpg(
     entities: &[CadEntity],
     min_xy: [f64; 2],
     max_xy: [f64; 2],
 ) -> Result<Vec<u8>, String> {
-    let w = 640u32;
-    let h = 480u32;
-    let mut img = RgbImage::from_pixel(w, h, Rgb([15, 22, 34]));
+    let w = 1024u32;
+    let h = 768u32;
+    let mut img = RgbImage::from_pixel(w, h, Rgb([12, 18, 29]));
+    // Subtle engineering grid
+    for gx in (0..w).step_by(32) {
+        for gy in 0..h {
+            img.put_pixel(gx, gy, Rgb([18, 27, 42]));
+        }
+    }
+    for gy in (0..h).step_by(32) {
+        for gx in 0..w {
+            img.put_pixel(gx, gy, Rgb([18, 27, 42]));
+        }
+    }
+
     let span_x = (max_xy[0] - min_xy[0]).max(1.0);
     let span_y = (max_xy[1] - min_xy[1]).max(1.0);
-    let margin = 48.0;
+    let margin = 56.0;
     let scale = ((w as f64 - margin * 2.0) / span_x).min((h as f64 - margin * 2.0) / span_y);
     let off_x = (w as f64 - span_x * scale) * 0.5 - min_xy[0] * scale;
     let off_y = (h as f64 - span_y * scale) * 0.5 + max_xy[1] * scale;
@@ -372,7 +625,9 @@ fn render_cad_preview_jpg(
             "CENTER" => Rgb([239, 68, 68]),
             "DIM" => Rgb([250, 204, 21]),
             "HOLES" => Rgb([52, 211, 153]),
-            _ => Rgb([226, 232, 240]),
+            "HATCH" => Rgb([96, 165, 250]),
+            "FRAME" => Rgb([148, 163, 184]),
+            _ => Rgb([241, 245, 249]),
         }
     };
 
@@ -387,7 +642,9 @@ fn render_cad_preview_jpg(
             } => {
                 let p0 = to_px(*x1, *y1);
                 let p1 = to_px(*x2, *y2);
-                draw_line_rgb(&mut img, p0.0, p0.1, p1.0, p1.1, layer_rgb(layer), 1);
+                let dashed = layer.eq_ignore_ascii_case("CENTER") || layer.eq_ignore_ascii_case("HIDDEN");
+                let thick = if layer.eq_ignore_ascii_case("OUTLINE") { 2 } else { 1 };
+                draw_styled_line_rgb(&mut img, p0.0, p0.1, p1.0, p1.1, layer_rgb(layer), thick, dashed);
             }
             CadEntity::Rect {
                 x,
@@ -403,16 +660,21 @@ fn render_cad_preview_jpg(
                     to_px(*x, y + rh),
                 ];
                 let col = layer_rgb(layer);
+                let thick = if layer.eq_ignore_ascii_case("OUTLINE") { 2 } else { 1 };
                 for i in 0..4 {
                     let a = pts[i];
                     let b = pts[(i + 1) % 4];
-                    draw_line_rgb(&mut img, a.0, a.1, b.0, b.1, col, 2);
+                    draw_line_rgb(&mut img, a.0, a.1, b.0, b.1, col, thick);
                 }
             }
             CadEntity::Circle { cx, cy, r, layer } => {
                 let col = layer_rgb(layer);
-                let segs = 48;
+                let dashed = layer.eq_ignore_ascii_case("CENTER");
+                let segs = 64;
                 for i in 0..segs {
+                    if dashed && i % 2 == 1 {
+                        continue;
+                    }
                     let a0 = 2.0 * PI * (i as f64) / (segs as f64);
                     let a1 = 2.0 * PI * ((i + 1) as f64) / (segs as f64);
                     let p0 = to_px(cx + r * a0.cos(), cy + r * a0.sin());
@@ -434,12 +696,13 @@ fn render_cad_preview_jpg(
                     sweep += 360.0;
                 }
                 let segs = 32;
+                let thick = if layer.eq_ignore_ascii_case("OUTLINE") { 2 } else { 1 };
                 for i in 0..segs {
                     let a0 = (start_deg + sweep * (i as f64) / (segs as f64)).to_radians();
                     let a1 = (start_deg + sweep * ((i + 1) as f64) / (segs as f64)).to_radians();
                     let p0 = to_px(cx + r * a0.cos(), cy + r * a0.sin());
                     let p1 = to_px(cx + r * a1.cos(), cy + r * a1.sin());
-                    draw_line_rgb(&mut img, p0.0, p0.1, p1.0, p1.1, col, 1);
+                    draw_line_rgb(&mut img, p0.0, p0.1, p1.0, p1.1, col, thick);
                 }
             }
             CadEntity::Polyline {
@@ -451,13 +714,17 @@ fn render_cad_preview_jpg(
                 for win in points.windows(2) {
                     let p0 = to_px(win[0][0], win[0][1]);
                     let p1 = to_px(win[1][0], win[1][1]);
-                    draw_line_rgb(&mut img, p0.0, p0.1, p1.0, p1.1, col, 1);
+                    draw_line_rgb(&mut img, p0.0, p0.1, p1.0, p1.1, col, 2);
                 }
                 if *closed && points.len() >= 3 {
                     let p0 = to_px(points[points.len() - 1][0], points[points.len() - 1][1]);
                     let p1 = to_px(points[0][0], points[0][1]);
-                    draw_line_rgb(&mut img, p0.0, p0.1, p1.0, p1.1, col, 1);
+                    draw_line_rgb(&mut img, p0.0, p0.1, p1.0, p1.1, col, 2);
                 }
+            }
+            CadEntity::Text { x, y, text, layer, .. } => {
+                let p = to_px(*x, *y);
+                draw_text_rgb(&mut img, p.0, p.1 - 12, text, 2, layer_rgb(layer));
             }
             _ => {}
         }
@@ -465,7 +732,7 @@ fn render_cad_preview_jpg(
 
     let mut out = Vec::new();
     let mut cur = Cursor::new(&mut out);
-    JpegEncoder::new_with_quality(&mut cur, 88)
+    JpegEncoder::new_with_quality(&mut cur, 92)
         .encode(img.as_raw(), w, h, ColorType::Rgb8.into())
         .map_err(|e| format!("encode cad preview failed: {e}"))?;
     Ok(out)
@@ -479,9 +746,70 @@ pub fn write_blueprint_to_dxf(
     if blueprint.entities.is_empty() {
         return Err("CAD blueprint contains zero entities".into());
     }
-    let (expanded, warnings) = expand_parametric_entities(&blueprint.entities);
+    let (mut expanded, warnings) = expand_parametric_entities(&blueprint.entities);
     if expanded.is_empty() {
         return Err("CAD blueprint produced zero valid entities after validation".into());
+    }
+
+    // Expand deferred TitleBlock around the computed geometric bounding box
+    let mut tb_spec: Option<(String, String, String, String)> = None;
+    expanded.retain(|e| {
+        if let CadEntity::TitleBlock {
+            drawing_no,
+            title,
+            scale,
+            material,
+        } = e
+        {
+            tb_spec = Some((
+                drawing_no.clone(),
+                title.clone(),
+                scale.clone(),
+                material.clone(),
+            ));
+            false
+        } else {
+            true
+        }
+    });
+    if let Some((drawing_no, title, scale, material)) = tb_spec {
+        let mut g_min = [f64::INFINITY, f64::INFINITY];
+        let mut g_max = [f64::NEG_INFINITY, f64::NEG_INFINITY];
+        for ent in &expanded {
+            match ent {
+                CadEntity::Line { x1, y1, x2, y2, .. } => {
+                    update_bbox(&mut g_min, &mut g_max, *x1, *y1);
+                    update_bbox(&mut g_min, &mut g_max, *x2, *y2);
+                }
+                CadEntity::Rect { x, y, w, h, .. } => {
+                    update_bbox(&mut g_min, &mut g_max, *x, *y);
+                    update_bbox(&mut g_min, &mut g_max, x + w, y + h);
+                }
+                CadEntity::Circle { cx, cy, r, .. } | CadEntity::Arc { cx, cy, r, .. } => {
+                    update_bbox(&mut g_min, &mut g_max, cx - r, cy - r);
+                    update_bbox(&mut g_min, &mut g_max, cx + r, cy + r);
+                }
+                _ => {}
+            }
+        }
+        if g_min[0].is_finite() {
+            let pad_x = ((g_max[0] - g_min[0]) * 0.22).max(24.0);
+            let pad_y = ((g_max[1] - g_min[1]) * 0.28).max(28.0);
+            let fx = g_min[0] - pad_x;
+            let fy = g_min[1] - pad_y * 1.35;
+            let fw = (g_max[0] - g_min[0]) + pad_x * 2.0;
+            let fh = (g_max[1] - g_min[1]) + pad_y * 2.35;
+            expanded.push(CadEntity::Rect { x: fx, y: fy, w: fw, h: fh, layer: "FRAME".into() });
+            expanded.push(CadEntity::Rect { x: fx + 3.0, y: fy + 3.0, w: fw - 6.0, h: fh - 6.0, layer: "FRAME".into() });
+            let tb_w = (fw * 0.44).clamp(65.0, 120.0);
+            let tb_h = (fh * 0.16).clamp(18.0, 28.0);
+            let tbx = fx + fw - 3.0 - tb_w;
+            let tby = fy + 3.0;
+            expanded.push(CadEntity::Rect { x: tbx, y: tby, w: tb_w, h: tb_h, layer: "FRAME".into() });
+            expanded.push(CadEntity::Line { x1: tbx, y1: tby + tb_h * 0.5, x2: tbx + tb_w, y2: tby + tb_h * 0.5, layer: "FRAME".into() });
+            expanded.push(CadEntity::Text { x: tbx + 3.0, y: tby + tb_h * 0.62, text: format!("DWG:{drawing_no} {title}"), height: 4.5, layer: "DIM".into() });
+            expanded.push(CadEntity::Text { x: tbx + 3.0, y: tby + tb_h * 0.15, text: format!("SCALE:{scale} MAT:{material}"), height: 4.0, layer: "FRAME".into() });
+        }
     }
 
     let target = match out_path {
@@ -521,9 +849,23 @@ pub fn write_blueprint_to_dxf(
         "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1009\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n",
     );
 
-    dxf.push_str("0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n");
+    dxf.push_str(
+        "0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLTYPE\n70\n3\n\
+         0\nLTYPE\n2\nCONTINUOUS\n70\n0\n3\nSolid line\n72\n65\n73\n0\n40\n0.0\n\
+         0\nLTYPE\n2\nCENTER\n70\n0\n3\nCenter ____ _ ____\n72\n65\n73\n4\n40\n2.0\n49\n1.25\n49\n-0.25\n49\n0.25\n49\n-0.25\n\
+         0\nLTYPE\n2\nDASHED\n70\n0\n3\nDashed __ __ __\n72\n65\n73\n2\n40\n0.75\n49\n0.5\n49\n-0.25\n\
+         0\nENDTAB\n0\nTABLE\n2\nLAYER\n",
+    );
     let mut layers = blueprint.layers.clone();
-    for (req_name, req_col) in [("0", 7), ("CENTER", 1), ("DIM", 2), ("HOLES", 3)] {
+    for (req_name, req_col) in [
+        ("0", 7),
+        ("OUTLINE", 7),
+        ("CENTER", 1),
+        ("DIM", 2),
+        ("HOLES", 3),
+        ("HATCH", 4),
+        ("FRAME", 8),
+    ] {
         if !layers.iter().any(|l| l.name.eq_ignore_ascii_case(req_name)) {
             layers.push(CadLayer {
                 name: req_name.into(),
@@ -533,8 +875,15 @@ pub fn write_blueprint_to_dxf(
     }
     dxf.push_str(&format!("70\n{}\n", layers.len()));
     for layer in &layers {
+        let ltype = if layer.name.eq_ignore_ascii_case("CENTER") {
+            "CENTER"
+        } else if layer.name.eq_ignore_ascii_case("HIDDEN") {
+            "DASHED"
+        } else {
+            "CONTINUOUS"
+        };
         dxf.push_str(&format!(
-            "0\nLAYER\n2\n{}\n70\n0\n62\n{}\n6\nCONTINUOUS\n",
+            "0\nLAYER\n2\n{}\n70\n0\n62\n{}\n6\n{ltype}\n",
             layer.name,
             layer.color.clamp(1, 255)
         ));

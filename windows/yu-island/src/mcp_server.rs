@@ -9,7 +9,9 @@ use crate::cad_draw_engine::{
     draw_svg_on_screen_rect, save_svg_artifact, write_blueprint_to_dxf, CadBlueprint,
 };
 use crate::dxgi_capture::{capture_screen_with_fallback, DxgiScreenCapturer};
+use crate::image_vectorizer::vectorize_image_file;
 use crate::macro_engine::{default_macros_path, match_local_macro};
+use crate::memory_store::{append_memory_entry, default_memory_path, search_memory};
 use crate::ort_engine::{RustDinov2Verifier, RustLatentPredictor};
 use crate::session_bridge::assess_command_risk;
 use crate::win32_island::foreground_window_title;
@@ -166,6 +168,37 @@ fn tool_definitions() -> Value {
                 },
                 "required": ["svg"]
             }
+        },
+        {
+            "name": "canvas_trace_image",
+            "description": "Pure-Rust image-to-strokes vectorizer (Canny + Zhang-Suen skeleton thinning + Douglas-Peucker + Chaikin smooth). Converts any illustration/photo into ordered vector strokes, saves .svg/.jpg, and optionally traces onto a screen canvas.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "image_path": { "type": "string", "description": "Absolute path to source PNG/JPG/WEBP image." },
+                    "max_edge": { "type": "integer", "description": "Working resolution max edge (default: 320)." },
+                    "max_strokes": { "type": "integer", "description": "Maximum strokes to retain (default: 180)." },
+                    "draw_on_canvas": { "type": "boolean", "description": "Whether to execute real mouse strokes on screen (default: false)." },
+                    "canvas_x": { "type": "integer" },
+                    "canvas_y": { "type": "integer" },
+                    "canvas_w": { "type": "integer" },
+                    "canvas_h": { "type": "integer" }
+                },
+                "required": ["image_path"]
+            }
+        },
+        {
+            "name": "desktop_memory_search",
+            "description": "Search local pure-Rust desktop long-horizon memory (window titles, OCR snippets, and DINOv2 visual vectors) with zero cloud API cost.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Keywords to search across past screens and windows." },
+                    "since_minutes": { "type": "integer", "description": "Optional lookback window in minutes." },
+                    "limit": { "type": "integer", "description": "Maximum results (default: 8)." }
+                },
+                "required": ["query"]
+            }
         }
     ])
 }
@@ -230,6 +263,19 @@ fn handle_tool_call(name: &str, args: &Value, state: &mut McpState) -> Value {
             state.anchors = AnchorRegistry::from_map(map);
             state.last_mapping = Some(frame.mapping);
             state.last_frame_jpg = Some(frame.jpeg_bytes.clone());
+
+            let ocr_joined: String = ocr
+                .iter()
+                .map(|m| m.text.as_str())
+                .collect::<Vec<&str>>()
+                .join(" ");
+            let _ = append_memory_entry(
+                &default_memory_path(),
+                &fg_title,
+                &ocr_joined,
+                "",
+                Vec::new(),
+            );
 
             let summary = json!({
                 "backend": frame.backend,
@@ -530,6 +576,58 @@ fn handle_tool_call(name: &str, args: &Value, state: &mut McpState) -> Value {
             }
         }
 
+        "canvas_trace_image" => {
+            let img_path = args.get("image_path").and_then(Value::as_str).unwrap_or("").trim();
+            if img_path.is_empty() {
+                return json!({
+                    "isError": true,
+                    "content": [{ "type": "text", "text": "Missing required parameter: image_path" }]
+                });
+            }
+            let max_edge = args.get("max_edge").and_then(Value::as_u64).unwrap_or(320) as u32;
+            let max_strokes = args.get("max_strokes").and_then(Value::as_u64).unwrap_or(180) as usize;
+            let draw = args.get("draw_on_canvas").and_then(Value::as_bool).unwrap_or(false);
+            let rect = if draw {
+                Some((
+                    args.get("canvas_x").and_then(Value::as_i64).unwrap_or(400) as i32,
+                    args.get("canvas_y").and_then(Value::as_i64).unwrap_or(200) as i32,
+                    args.get("canvas_w").and_then(Value::as_i64).unwrap_or(560) as i32,
+                    args.get("canvas_h").and_then(Value::as_i64).unwrap_or(480) as i32,
+                ))
+            } else {
+                None
+            };
+            match vectorize_image_file(std::path::Path::new(img_path), max_edge, max_strokes, rect, !draw) {
+                Ok(rep) => json!({
+                    "content": [{
+                        "type": "text",
+                        "text": serde_json::to_string_pretty(&rep).unwrap_or_default()
+                    }]
+                }),
+                Err(e) => json!({
+                    "isError": true,
+                    "content": [{ "type": "text", "text": format!("Image trace failed: {e}") }]
+                }),
+            }
+        }
+
+        "desktop_memory_search" => {
+            let query = args.get("query").and_then(Value::as_str).unwrap_or("");
+            let since = args.get("since_minutes").and_then(Value::as_u64);
+            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(8) as usize;
+            let hits = search_memory(&default_memory_path(), query, None, since, limit);
+            json!({
+                "content": [{
+                    "type": "text",
+                    "text": serde_json::to_string_pretty(&json!({
+                        "query": query,
+                        "count": hits.len(),
+                        "hits": hits
+                    })).unwrap_or_default()
+                }]
+            })
+        }
+
         _ => json!({
             "isError": true,
             "content": [{ "type": "text", "text": format!("Unknown tool: {name}") }]
@@ -659,7 +757,7 @@ mod tests {
         let list_req = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
         let list_resp = handle_jsonrpc_message(&list_req, &mut state).expect("tools/list response");
         let tools = list_resp["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 7);
+        assert_eq!(tools.len(), 9);
     }
 
     #[test]

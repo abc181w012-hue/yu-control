@@ -58,7 +58,7 @@ const CAD_SPECIALIST_PROMPT: &str = "\
     {\"type\": \"dimension\", \"x1\": 150, \"y1\": 0, \"x2\": 150, \"y2\": 100, \"offset\": -14, \"label\": \"100mm\", \"layer\": \"DIM\"}
   ]
 }
-全部支持图元：rect, circle, line, arc, polyline, text, corner_holes, bolt_circle(cx,cy,pcd,count,hole_r,start_deg), center_cross, dimension。";
+全部支持图元：rect, rounded_rect(fillet_r), hatch_rect(spacing), circle, line, arc, polyline, text, corner_holes, bolt_circle(cx,cy,pcd,count,hole_r,start_deg), center_cross, dimension, title_block(drawing_no,title,scale,material)。建议始终在 entities 末尾附带一个 title_block。";
 
 const SVG_SPECIALIST_PROMPT: &str = "\
 你是专业极简矢量插画师。请严格输出一个完整 <svg viewBox=\"0 0 256 256\">...</svg>（不要解释文字）。
