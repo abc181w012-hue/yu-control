@@ -116,8 +116,10 @@ def create_presentation(spec: dict[str, Any], out_path: str | Path | None = None
         slide = prs.slides.add_slide(blank)
         paint_bg(slide)
         layout = str(s.get("layout") or ("cover" if idx == 1 else "bullets")).lower()
-        s_title = str(s.get("title") or title)
-        s_sub = str(s.get("subtitle") or subtitle)
+        raw_s_title = str(s.get("title") or "").strip()
+        raw_s_sub = str(s.get("subtitle") or "").strip()
+        s_title = title if (not raw_s_title or raw_s_title in {"封面标题", "主标题", "标题"}) else raw_s_title
+        s_sub = subtitle if (not raw_s_sub or raw_s_sub in {"副标题"}) else raw_s_sub
 
         if layout == "cover":
             accent = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(0.85), Inches(2.15), Inches(1.4), Inches(0.1))
@@ -444,10 +446,28 @@ def create_excel_workbook(spec: dict[str, Any], out_path: str | Path | None = No
     zebra_fill = PatternFill("solid", fgColor="F1F5F9")
     body_font = Font(name="Microsoft YaHei", size=10, color="0F172A")
 
+    from openpyxl.utils import get_column_letter
+
+    def _sanitize_formula(val: Any, row_idx: int, col_idx: int) -> Any:
+        if not isinstance(val, str) or not val.strip().startswith("="):
+            return val
+        col_let = get_column_letter(col_idx)
+        prev_let = get_column_letter(max(1, col_idx - 1))
+        # Prevent self-referencing circular range like H2 -> =SUM(B2:H2)
+        fixed = re.sub(
+            rf"(?i)(:[A-Z]*){col_let}{row_idx}\b",
+            f":{prev_let}{row_idx}",
+            val.strip(),
+        )
+        return fixed
+
+    total_font = Font(name="Microsoft YaHei", size=10, bold=True, color="0F172A")
+    total_fill = PatternFill("solid", fgColor="DBEAFE")
+
     for sh in sheets:
         ws = wb.create_sheet(title=str(sh.get("name") or "Sheet1")[:31])
         headers = sh.get("headers") or []
-        rows = sh.get("rows") or []
+        rows = [list(r) for r in (sh.get("rows") or [])]
         ws.append(headers)
         for ci in range(1, len(headers) + 1):
             cell = ws.cell(row=1, column=ci)
@@ -456,13 +476,41 @@ def create_excel_workbook(spec: dict[str, Any], out_path: str | Path | None = No
             cell.alignment = Alignment(horizontal="center", vertical="center")
         ws.freeze_panes = "A2"
 
+        # Auto-append a native SUM total row if missing and numeric rows >= 2
+        if len(rows) >= 2 and len(headers) >= 2:
+            last_label = str(rows[-1][0] if rows[-1] else "").strip().lower()
+            if not any(k in last_label for k in ("总计", "合计", "total", "汇总")):
+                total_row: list[Any] = ["总计"]
+                end_data_row = len(rows) + 1
+                for ci in range(2, len(headers) + 1):
+                    col_vals = [r[ci - 1] for r in rows if ci - 1 < len(r)]
+                    has_num_or_formula = any(
+                        isinstance(v, (int, float))
+                        or (isinstance(v, str) and v.strip().startswith("="))
+                        for v in col_vals
+                    )
+                    if has_num_or_formula:
+                        c_let = get_column_letter(ci)
+                        total_row.append(f"=SUM({c_let}2:{c_let}{end_data_row})")
+                    else:
+                        total_row.append("")
+                rows.append(total_row)
+
         for ri, row in enumerate(rows, start=2):
-            ws.append(row)
+            clean_row = [_sanitize_formula(v, ri, ci) for ci, v in enumerate(row, start=1)]
+            ws.append(clean_row)
+            is_total = ri == len(rows) + 1 and any(
+                k in str(clean_row[0] if clean_row else "").lower() for k in ("总计", "合计", "total")
+            )
             for ci in range(1, len(headers) + 1):
                 cell = ws.cell(row=ri, column=ci)
-                cell.font = body_font
-                if ri % 2 == 1:
-                    cell.fill = zebra_fill
+                if is_total:
+                    cell.font = total_font
+                    cell.fill = total_fill
+                else:
+                    cell.font = body_font
+                    if ri % 2 == 1:
+                        cell.fill = zebra_fill
 
         # Auto-fit column widths
         for col in ws.columns:

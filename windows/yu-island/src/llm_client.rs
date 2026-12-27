@@ -291,7 +291,7 @@ pub async fn discover_local_specialist_config(
         SpecialistKind::Cad => &["cadmium", "cad-coder", "cadquery", "qwen2.5-coder", "deepseek-coder"],
         SpecialistKind::Svg => &["omnisvg", "starvector", "star-vector", "qwen2.5-coder", "qwen2.5-vl"],
         SpecialistKind::Ppt | SpecialistKind::Doc | SpecialistKind::Excel => {
-            &["gpt-oss", "qwen2.5-vl", "gemma-4", "qwen2.5-coder"]
+            &["qwen2.5-coder", "qwen2.5-vl", "gemma-4", "gpt-oss"]
         }
     };
     let chosen = preferred

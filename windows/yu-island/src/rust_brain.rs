@@ -83,7 +83,7 @@ const SVG_SPECIALIST_PROMPT: &str = "\
 请按同等几何精度与对称美学，根据用户主题全新创作。";
 
 const PPT_SPECIALIST_PROMPT: &str = "\
-你是咨询公司级 PPT 演示文稿架构师。严格输出纯 JSON 对象（不要解释文字），包含 5-7 页高信息密度幻灯片，禁止空洞套话：
+你是咨询公司级 PPT 演示文稿架构师。严格输出合法纯 JSON 对象（不要解释文字，字符串内部禁止出现未转义英文双引号，引语一律使用中文「」），包含 5-7 页高信息密度幻灯片，禁止空洞套话：
 {
   \"title\": \"主标题\",
   \"subtitle\": \"副标题\",
@@ -99,7 +99,7 @@ const PPT_SPECIALIST_PROMPT: &str = "\
 }";
 
 const DOC_SPECIALIST_PROMPT: &str = "\
-你是资深行业研究员与专业写手。严格输出纯 JSON 对象（不要解释文字），观点锋利、数据具体、杜绝「综上所述/随着科技发展」等 AI 套话：
+你是资深行业研究员与专业写手。严格输出合法纯 JSON 对象（不要解释文字，字符串内部禁止出现未转义英文双引号，引语一律使用中文「」），观点锋利、数据具体、杜绝「综上所述/随着科技发展」等 AI 套话：
 {
   \"title\": \"文档标题\",
   \"summary\": \"三句话以内高密度核心结论\",
@@ -114,7 +114,7 @@ const DOC_SPECIALIST_PROMPT: &str = "\
 }";
 
 const EXCEL_SPECIALIST_PROMPT: &str = "\
-你是高级财务与数据分析师。严格输出纯 JSON 对象（不要解释文字），支持原生 Excel 公式（如 =SUM(B2:B5)）与自动内嵌图表：
+你是高级财务与数据分析师。严格输出合法纯 JSON 对象（不要解释文字，字符串内部禁止出现未转义英文双引号），支持原生 Excel 公式（如 =SUM(B2:B5)）与自动内嵌图表：
 {
   \"title\": \"报表标题\",
   \"sheets\": [
@@ -128,11 +128,73 @@ const EXCEL_SPECIALIST_PROMPT: &str = "\
   ]
 }";
 
+fn strip_trailing_commas(input: &str) -> String {
+    let chars: Vec<char> = input.chars().collect();
+    let mut out = String::with_capacity(input.len());
+    let mut in_str = false;
+    let mut escape = false;
+    let mut i = 0usize;
+    while i < chars.len() {
+        let c = chars[i];
+        if in_str {
+            out.push(c);
+            if escape {
+                escape = false;
+            } else if c == '\\' {
+                escape = true;
+            } else if c == '"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if c == '"' {
+            in_str = true;
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        if c == ',' {
+            let mut j = i + 1;
+            while j < chars.len() && chars[j].is_whitespace() {
+                j += 1;
+            }
+            if j < chars.len() && (chars[j] == '}' || chars[j] == ']') {
+                i += 1;
+                continue;
+            }
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
 fn extract_json_object(raw: &str) -> Result<serde_json::Value, String> {
-    let t = raw.trim();
-    let s = t.find('{').ok_or_else(|| "JSON start `{` not found".to_string())?;
-    let e = t.rfind('}').ok_or_else(|| "JSON end `}` not found".to_string())?;
-    serde_json::from_str::<serde_json::Value>(&t[s..=e]).map_err(|err| format!("JSON parse failed: {err}"))
+    let trimmed = raw.trim();
+    let slice = if let Some(fence_start) = trimmed.find("```json") {
+        let after = &trimmed[fence_start + 7..];
+        if let Some(fence_end) = after.find("```") {
+            after[..fence_end].trim()
+        } else {
+            after.trim()
+        }
+    } else {
+        trimmed
+    };
+    let s = slice
+        .find('{')
+        .ok_or_else(|| "JSON start `{` not found".to_string())?;
+    let e = slice
+        .rfind('}')
+        .ok_or_else(|| "JSON end `}` not found".to_string())?;
+    let candidate = &slice[s..=e];
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(candidate) {
+        return Ok(v);
+    }
+    let cleaned = strip_trailing_commas(candidate);
+    serde_json::from_str::<serde_json::Value>(&cleaned)
+        .map_err(|err| format!("JSON parse failed: {err}"))
 }
 
 fn detect_specialist_intent(goal: &str, fg_title: &str) -> Option<SpecialistKind> {
@@ -337,7 +399,22 @@ pub async fn run_standalone_rust_goal(
                     &format!("请为以下办公/写作需求生成完整高质量结构化内容：{goal}"),
                 )
                 .await?;
-                let spec_val = extract_json_object(&raw)?;
+                let spec_val = match extract_json_object(&raw) {
+                    Ok(v) => v,
+                    Err(first_err) => {
+                        let repair_prompt = format!(
+                            "你刚才输出的 JSON 存在语法错误（{first_err}）。请仅修复为严格合法的 JSON 对象，保留全部内容，字符串内部的英文双引号一律改为中文「」：\n{raw}"
+                        );
+                        let repaired = direct_specialist_completion(
+                            &http,
+                            &routed_cfg,
+                            "你是严格的 JSON 语法修复器，只输出合法 JSON 对象，不附带任何解释。",
+                            &repair_prompt,
+                        )
+                        .await?;
+                        extract_json_object(&repaired)?
+                    }
+                };
                 let kind_owned = kind_str.to_string();
                 let res = tokio::task::spawn_blocking(move || {
                     generate_office_artifact(&kind_owned, &spec_val, None)

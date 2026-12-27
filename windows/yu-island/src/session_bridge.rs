@@ -1147,8 +1147,11 @@ pub fn assess_command_risk(line: &str, fg_title: &str) -> Option<(&'static str, 
     let lower = trimmed.to_ascii_lowercase();
     let fg_lower = fg_title.to_ascii_lowercase();
 
-    if lower.starts_with("hotkey ") {
-        let combo = lower.trim_start_matches("hotkey ").trim();
+    if lower.starts_with("hotkey ") || lower.starts_with("press ") {
+        let combo = lower
+            .trim_start_matches("hotkey ")
+            .trim_start_matches("press ")
+            .trim();
         let has = |k: &str| combo.split(['+', ' ', '-']).any(|p| p == k);
         if has("alt") && has("f4") {
             return Some(("关闭当前窗口", format!("即将执行快捷键 {trimmed}")));
