@@ -2,6 +2,17 @@
 
 All notable changes to **yu-control** are documented in this file.
 
+## [0.7.0] - 2026-12-27
+
+### Added
+- **Commercial Office & Writing Studio (`office_engine.rs`, `src/skydive_agent/office/studio.py`)**:
+  - **PPTX + Interactive HTML Deck Generator (`office_create_ppt`)**: Generates 16:9 PowerPoint `.pptx` presentations paired with synchronized interactive `.html` decks across 3 commercial themes (`obsidian`, `executive`, `editorial`) and 6 layouts (`cover`, `metrics`, `two_column`, `timeline`, `table`, `bullets`).
+  - **Structured Word / Writing Engine (`office_create_doc`)**: Produces executive `.docx` + `.md` reports with summary callouts, multi-level headings, bullet blocks, and styled tables.
+  - **Formula & Chart Excel Engine (`office_create_excel`)**: Produces `.xlsx` workbooks with frozen headers, zebra striping, auto column widths, native Excel formulas (`AVERAGE`/`ROUND`/`SUM`), and embedded native `BarChart` visuals.
+  - **Zero-Python Fallback & Specialist Routing**: Automatically falls back to pure-Rust HTML/Markdown/CSV artifacts when Python is unavailable, and extends LM Studio specialist routing (`llm_client.rs`, `rust_brain.rs`) to writing/PPT/office tasks.
+- **JEPA v2 World Model Training Pipeline (`scripts/train_jepa_world_model.py`)**: Upgraded the residual predictor to a **Gated Residual JEPA** with `LayerNorm`, `CosineAnnealingLR`, and **InfoNCE contrastive anti-collapse loss**. Verified on RTX 3060 CUDA (`140 epochs`, `final_cos_loss=0.01685`, `val_normal_surprise=0.4121` vs `val_anomalous_surprise=0.9932`, **`+0.5812` anomaly separation margin**, `1.59 ms` CPU ONNX inference, `0 MB VRAM`).
+- **Expanded MCP Server (`mcp_server.rs`)**: Expanded to **12 native Rust MCP tools** (`office_create_ppt`, `office_create_doc`, `office_create_excel` added) with **27 Rust unit tests** passing.
+
 ## [0.6.0] - 2026-12-27
 
 ### Added

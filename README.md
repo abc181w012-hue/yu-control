@@ -9,12 +9,12 @@
 **You Speak, I Act — OS-level Win32/DWM engineering, pure-Rust offline multimodal ONNX inference, and a JEPA latent world model packed into a 36px Dynamic Island.**
 
 [![CI](https://img.shields.io/github/actions/workflow/status/abc181w012-hue/yu-control/ci.yml?branch=main&style=flat-square&label=CI%20Windows%20x64)](.github/workflows/ci.yml)
-[![Rust](https://img.shields.io/badge/Rust-2021%20%7C%2019%20Native%20Modules-000000?style=flat-square&logo=rust)](windows/yu-island)
+[![Rust](https://img.shields.io/badge/Rust-2021%20%7C%2020%20Native%20Modules-000000?style=flat-square&logo=rust)](windows/yu-island)
 [![Tauri 2](https://img.shields.io/badge/Tauri-2.x%20%2B%20Win32%2FDWM-24C8D8?style=flat-square&logo=tauri)](windows/yu-island/Cargo.toml)
-[![MCP](https://img.shields.io/badge/MCP%20Server-9%20Native%20Rust%20Tools%20(--mcp)-EA580C?style=flat-square)](windows/yu-island/src/mcp_server.rs)
+[![MCP](https://img.shields.io/badge/MCP%20Server-12%20Native%20Rust%20Tools%20(--mcp)-EA580C?style=flat-square)](windows/yu-island/src/mcp_server.rs)
 [![ONNX Runtime](https://img.shields.io/badge/ONNX%20Runtime-ort%20v2%20%7C%200%20VRAM%20Default-005CED?style=flat-square&logo=onnx)](windows/yu-island/src/ort_engine.rs)
-[![JEPA](https://img.shields.io/badge/World%20Model-DINOv2--small%20%2B%20Residual%20Predictor-7C3AED?style=flat-square)](src/skydive_agent/agent/latent_predictor.py)
-[![Tests](https://img.shields.io/badge/Tests-26%20Rust%20%2B%20198%20Python%20Passing-16A34A?style=flat-square)](tests)
+[![JEPA](https://img.shields.io/badge/World%20Model-DINOv2--small%20%2B%20Gated%20JEPA%20v2-7C3AED?style=flat-square)](scripts/train_jepa_world_model.py)
+[![Tests](https://img.shields.io/badge/Tests-27%20Rust%20%2B%20198%20Python%20Passing-16A34A?style=flat-square)](tests)
 [![License](https://img.shields.io/badge/License-Apache%202.0-475569?style=flat-square)](LICENSE)
 
 <p>
@@ -34,7 +34,7 @@ Most open-source GUI agents and Skydive clones remain "Python glue + Electron wr
 3. **Expensive Verification & VRAM Contention**: Raw pixel diffing breaks on blinking cursors, chat scrolling, or video animations; calling a slow Reflector LLM after every click doubles latency and cost; resident GPU vision/speech models starve mid-range GPUs (e.g., RTX 3060 12GB) needed by CAD or rendering tools.
 4. **No Non-Bypassable Safety Boundary**: A single hallucinated action—pressing `Enter` in a chat/payment window, deleting files in Explorer, or firing `Alt+F4` on an unsaved document—causes irreversible damage.
 
-**yu-control (`v0.5.0`)** combines Windows OS internals, pure-Rust DSP/ONNX inference, JEPA latent world modeling, and **native CAD/vector drawing engines**: a zero-dependency Rust AC1009 DXF generator, a smooth SVG Bezier brush engine, automatic local LM Studio specialist routing (`CADmium` / `OmniSVG` / `Qwen2.5-Coder`), and a **7-tool native Rust MCP Server (`yu-island.exe --mcp`)** for Claude Code, Cursor, and Windsurf.
+**yu-control (`v0.7.0`)** combines Windows OS internals, pure-Rust DSP/ONNX inference, **Gated JEPA v2** latent world modeling (`+0.5812` anomaly separation, `1.59 ms` CPU), **industrial CAD + Canny/Zhang-Suen image vectorization**, **long-horizon hybrid visual/text memory**, and a full **Commercial Office & Writing Studio** (16:9 `.pptx` + interactive `.html` decks, executive `.docx` + `.md` reports, and formula/chart `.xlsx` workbooks) — all exposed through a **12-tool native Rust MCP Server (`yu-island.exe --mcp`)** for Claude Code, Cursor, and Windsurf.
 
 ### Quantitative Architecture Comparison
 
@@ -162,8 +162,8 @@ Raw pixel differencing cannot distinguish blinking cursors or scrolling feeds fr
 
 ## Engineering Verification & Test Coverage
 
-- **Rust Native Client (`windows/yu-island/src/`, 15 modules)**: `cargo test` **18 passed, 0 failed**, **0 warnings** (covering real `DINOv2-small`, `Silero VAD`, `SenseVoice int8`, `IUIAutomation`, `WinRT OCR`, `DXGI`, `DPAPI`, risk gate, action parser, macro engine, and multi-protocol LLM client).
-- **Python Brain & World-Model Toolchain**: `pytest` **93+ passed** (covering 5-stage pipeline, latent verifier, macro recording & failure demotion, trajectory store, mini-JEPA predictor end-to-end training & ONNX inference, WebSocket session, and safety guards).
+- **Rust Native Client (`windows/yu-island/src/`, 20 modules)**: `cargo test` **27 passed, 0 failed**, **0 warnings** (covering real `DINOv2-small`, `Silero VAD`, `SenseVoice int8`, `IUIAutomation`, `WinRT OCR`, `DXGI`, `DPAPI`, risk gate, action parser, macro engine, industrial CAD/SVG, Canny/Zhang-Suen vectorizer, local memory, Office studio, and MCP server).
+- **Python Brain & World-Model Toolchain**: `pytest` **198 passed** (covering 5-stage pipeline, latent verifier, macro recording & failure demotion, trajectory store, Gated JEPA v2 predictor end-to-end training & ONNX inference, WebSocket session, and safety guards).
 
 ---
 
@@ -179,7 +179,7 @@ Raw pixel differencing cannot distinguish blinking cursors or scrolling feeds fr
    - `latent_predictor.onnx` (personal mini-JEPA predictor)
 
 ### 2. Connect to Claude Code / Cursor / Windsurf (Native Rust MCP Server)
-The exact same `yu-island.exe` binary ships a standard JSON-RPC 2.0 `stdio` MCP Server (`2024-11-05`) exposing 7 native tools: `desktop_observe` (`@uN`/`@tN` handles), `desktop_act` (guarded by the Rust high-risk gate), `desktop_verify_latent` (DINOv2 + Mini-JEPA surprise), `desktop_macro`, `desktop_watch_check`, `cad_generate_dxf` (millimeter-accurate DXF), and `canvas_draw_svg` (smooth Bezier brush):
+The exact same `yu-island.exe` binary ships a standard JSON-RPC 2.0 `stdio` MCP Server (`2024-11-05`) exposing **12 native tools**: `desktop_observe`, `desktop_act`, `desktop_verify_latent`, `desktop_macro`, `desktop_watch_check`, `desktop_memory_search`, `cad_generate_dxf`, `canvas_draw_svg`, `canvas_trace_image`, `office_create_ppt`, `office_create_doc`, and `office_create_excel`:
 
 ```json
 {
@@ -205,8 +205,8 @@ cargo build --release
 # Export DINOv2-small ONNX encoder
 python scripts/export_dinov2_onnx.py
 
-# Train and export <1MB mini-JEPA predictor from local (z_t, a_t, z_{t+1}) trajectories
-python scripts/train_latent_predictor.py
+# Train and export Gated JEPA v2 predictor (InfoNCE anti-collapse, ~1MB ONNX, 1.59ms CPU)
+python scripts/train_jepa_world_model.py
 ```
 
 ---

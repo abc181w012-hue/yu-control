@@ -9,12 +9,12 @@
 **You Speak, I Act — 当操作系统内核级工程、纯 Rust 离线多模态推理与 JEPA 潜空间世界模型汇于一粒 36px 灵动岛。**
 
 [![CI](https://img.shields.io/github/actions/workflow/status/abc181w012-hue/yu-control/ci.yml?branch=main&style=flat-square&label=CI%20Windows%20x64)](.github/workflows/ci.yml)
-[![Rust](https://img.shields.io/badge/Rust-2021%20%7C%2019%20Native%20Modules-000000?style=flat-square&logo=rust)](windows/yu-island)
+[![Rust](https://img.shields.io/badge/Rust-2021%20%7C%2020%20Native%20Modules-000000?style=flat-square&logo=rust)](windows/yu-island)
 [![Tauri 2](https://img.shields.io/badge/Tauri-2.x%20%2B%20Win32%2FDWM-24C8D8?style=flat-square&logo=tauri)](windows/yu-island/Cargo.toml)
-[![MCP](https://img.shields.io/badge/MCP%20Server-9%20Native%20Rust%20Tools%20(--mcp)-EA580C?style=flat-square)](windows/yu-island/src/mcp_server.rs)
+[![MCP](https://img.shields.io/badge/MCP%20Server-12%20Native%20Rust%20Tools%20(--mcp)-EA580C?style=flat-square)](windows/yu-island/src/mcp_server.rs)
 [![ONNX Runtime](https://img.shields.io/badge/ONNX%20Runtime-ort%20v2%20%7C%200%20VRAM%20Default-005CED?style=flat-square&logo=onnx)](windows/yu-island/src/ort_engine.rs)
-[![JEPA](https://img.shields.io/badge/World%20Model-DINOv2--small%20%2B%20Residual%20Predictor-7C3AED?style=flat-square)](src/skydive_agent/agent/latent_predictor.py)
-[![Tests](https://img.shields.io/badge/Tests-26%20Rust%20%2B%20198%20Python%20Passing-16A34A?style=flat-square)](tests)
+[![JEPA](https://img.shields.io/badge/World%20Model-DINOv2--small%20%2B%20Gated%20JEPA%20v2-7C3AED?style=flat-square)](scripts/train_jepa_world_model.py)
+[![Tests](https://img.shields.io/badge/Tests-27%20Rust%20%2B%20198%20Python%20Passing-16A34A?style=flat-square)](tests)
 [![License](https://img.shields.io/badge/License-Apache%202.0-475569?style=flat-square)](LICENSE)
 
 <p>
@@ -34,7 +34,7 @@
 3. **验证昂贵且显存冲突**：动作后靠纯像素 diff 会被光标闪烁、聊天滚动、视频动效误导；每步调用慢速 Reflector LLM 又慢又烧钱；常驻视觉/语音大模型直接挤爆中端显卡（如 RTX 3060 12GB）留给专业软件的显存。
 4. **缺少不可绕过的安全边界**：AI 一旦误判，在微信里直接回车发错消息、在资源管理器误删文件、或在未保存文档上触发 `Alt+F4`，后果不可逆。
 
-**鱼control (`v0.5.0`)** 从 Windows 操作系统底层、纯 Rust DSP/ONNX 推理、JEPA 潜空间表征与 **专业 CAD/矢量绘图引擎** 四个维度正面击穿上述难题：内置纯 Rust 零依赖 AC1009 DXF 毫米级制图引擎、SVG 贝塞尔绘笔执行器、本地 LM Studio 专用模型自动路由（`CADmium` / `OmniSVG` / `Qwen2.5-Coder`），并通过 **`yu-island.exe --mcp`** 将 7 个原生 Windows Computer-Use / CAD / 绘图工具开放给 Claude Code、Cursor 与 Windsurf。
+**鱼control (`v0.7.0`)** 从 Windows 操作系统底层、纯 Rust DSP/ONNX 推理、**门控 JEPA v2 世界模型**（异常惊奇度分离 `+0.5812`、CPU `1.59 ms`）、**工业级 CAD + 图像骨架矢量化**、**本地长程视觉/文本记忆**与**商业级写作/Office/PPT 工坊**（16:9 `.pptx` + 交互式 `.html` 演示稿、结构化 `.docx` + `.md` 报告、带原生公式与柱状图的 `.xlsx` 报表）六个维度构建原生桌面智能体，并通过 **`yu-island.exe --mcp`** 将 **12 个原生 Rust 工具**开放给 Claude Code、Cursor 与 Windsurf。
 
 ### 架构代差量化对比
 
@@ -162,8 +162,8 @@ flowchart TB
 
 ## 工程实证与测试覆盖
 
-- **Rust 原生客户端（`windows/yu-island/src/`，15 个核心模块）**：`cargo test` **18 passed, 0 failed**，**0 warnings**（真机验证 `DINOv2-small`、`Silero VAD`、`SenseVoice int8`、`IUIAutomation`、`WinRT OCR`、`DXGI`、`DPAPI`、高危闸门、动作解析、Macro 引擎、多协议 LLM 解析）。
-- **Python Brain 与世界模型工具链**：`pytest` **93+ passed**（覆盖五阶段可插拔管线、潜空间验证器、Macro 录制与降权回退、轨迹存储、迷你 JEPA 预测器端到端训练与 ONNX 推理、WebSocket 会话与安全守卫）。
+- **Rust 原生客户端（`windows/yu-island/src/`，20 个核心模块）**：`cargo test` **27 passed, 0 failed**，**0 warnings**（真机验证 `DINOv2-small`、`Silero VAD`、`SenseVoice int8`、`IUIAutomation`、`WinRT OCR`、`DXGI`、`DPAPI`、高危闸门、动作解析、Macro 引擎、工业 CAD/SVG、Canny/Zhang-Suen 图像矢量化、长程记忆、Office 工坊与 MCP 服务）。
+- **Python Brain 与世界模型工具链**：`pytest` **198 passed**（覆盖五阶段可插拔管线、潜空间验证器、Macro 录制与降权回退、轨迹存储、门控 JEPA v2 预测器端到端训练与 ONNX 推理、WebSocket 会话与安全守卫）。
 
 ---
 
@@ -179,7 +179,7 @@ flowchart TB
    - `latent_predictor.onnx`（个人迷你 JEPA 预测器）
 
 ### 2. 接入 Claude Code / Cursor / Windsurf（原生 Rust MCP Server）
-同一个 `yu-island.exe` 二进制内置标准 JSON-RPC 2.0 `stdio` MCP Server（协议 `2024-11-05`），暴露 `desktop_observe`（`@uN`/`@tN` 结构化句柄）、`desktop_act`（带高危安全闸门）、`desktop_verify_latent`（DINOv2 + Mini-JEPA 惊奇度）、`desktop_macro`、`desktop_watch_check`、`cad_generate_dxf`（毫米级原生 DXF 生成）与 `canvas_draw_svg`（贝塞尔平滑绘笔）共 7 个工具：
+同一个 `yu-island.exe` 二进制内置标准 JSON-RPC 2.0 `stdio` MCP Server（协议 `2024-11-05`），暴露 **12 个原生工具**：`desktop_observe`、`desktop_act`、`desktop_verify_latent`、`desktop_macro`、`desktop_watch_check`、`desktop_memory_search`、`cad_generate_dxf`、`canvas_draw_svg`、`canvas_trace_image`、`office_create_ppt`、`office_create_doc` 与 `office_create_excel`：
 
 ```json
 {
@@ -205,8 +205,8 @@ cargo build --release
 # 一键导出 DINOv2-small ONNX 编码器
 python scripts/export_dinov2_onnx.py
 
-# 使用本地积累的 (z_t, a_t, z_{t+1}) 轨迹训练并导出 <1MB 迷你 JEPA 预测器
-python scripts/train_latent_predictor.py
+# 使用 InfoNCE 抗坍塌损失训练并导出门控 JEPA v2 预测器（~1MB ONNX，1.59ms CPU）
+python scripts/train_jepa_world_model.py
 ```
 
 ---
