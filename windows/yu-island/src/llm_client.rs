@@ -254,6 +254,109 @@ pub fn extract_openai_text(val: &Value) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpecialistKind {
+    Cad,
+    Svg,
+}
+
+/// Auto-discover a local specialist model hosted on LM Studio (`127.0.0.1:1234/v1/models`).
+pub async fn discover_local_specialist_config(
+    http: &reqwest::Client,
+    kind: SpecialistKind,
+) -> Option<DirectLlmConfig> {
+    let resp = http
+        .get("http://127.0.0.1:1234/v1/models")
+        .timeout(std::time::Duration::from_millis(800))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let val: Value = resp.json().await.ok()?;
+    let ids: Vec<String> = val
+        .get("data")?
+        .as_array()?
+        .iter()
+        .filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_string))
+        .collect();
+    if ids.is_empty() {
+        return None;
+    }
+    let preferred: &[&str] = match kind {
+        SpecialistKind::Cad => &["cadmium", "cad-coder", "cadquery", "qwen2.5-coder", "deepseek-coder"],
+        SpecialistKind::Svg => &["omnisvg", "starvector", "star-vector", "qwen2.5-coder", "qwen2.5-vl"],
+    };
+    let chosen = preferred
+        .iter()
+        .find_map(|kw| {
+            ids.iter()
+                .find(|id| id.to_ascii_lowercase().contains(kw))
+                .cloned()
+        })?;
+    Some(DirectLlmConfig {
+        base_url: "http://127.0.0.1:1234/v1".into(),
+        model: chosen,
+        api_key: "lm-studio".into(),
+    })
+}
+
+/// High-token specialist code/JSON/SVG completion supporting OpenAI, Anthropic, and local LM Studio.
+pub async fn direct_specialist_completion(
+    http: &reqwest::Client,
+    cfg: &DirectLlmConfig,
+    system_prompt: &str,
+    user_prompt: &str,
+) -> Result<String, String> {
+    let url = cfg.endpoint_url();
+    if cfg.is_anthropic_protocol() {
+        let body = json!({
+            "model": cfg.model,
+            "max_tokens": 2048,
+            "temperature": 0.2,
+            "system": system_prompt,
+            "messages": [{ "role": "user", "content": user_prompt }]
+        });
+        let resp = http
+            .post(&url)
+            .header("x-api-key", &cfg.api_key)
+            .header("anthropic-version", "2023-06-01")
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("Specialist Anthropic request failed: {e}"))?;
+        let val: Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("Invalid Anthropic JSON: {e}"))?;
+        return extract_anthropic_text(&val)
+            .ok_or_else(|| format!("Unexpected Anthropic response: {val}"));
+    }
+
+    let body = json!({
+        "model": cfg.model,
+        "max_tokens": 2048,
+        "temperature": 0.2,
+        "messages": [
+            { "role": "system", "content": system_prompt },
+            { "role": "user", "content": user_prompt }
+        ]
+    });
+    let resp = http
+        .post(&url)
+        .bearer_auth(&cfg.api_key)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("Specialist OpenAI request failed: {e}"))?;
+    let val: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid OpenAI JSON: {e}"))?;
+    extract_openai_text(&val).ok_or_else(|| format!("Unexpected OpenAI response: {val}"))
+}
+
 #[allow(dead_code)]
 pub fn extract_anthropic_text(val: &Value) -> Option<String> {
     let blocks = val.get("content")?.as_array()?;

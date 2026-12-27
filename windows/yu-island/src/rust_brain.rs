@@ -6,8 +6,15 @@ use serde_json::json;
 use tauri::{AppHandle, Emitter};
 
 use crate::action_parser::{parse_action_line, resolve_anchor_command, AnchorRegistry, ParsedAction};
+use crate::cad_draw_engine::{
+    draw_svg_on_screen_rect, extract_cad_blueprint_from_text, extract_svg_from_text,
+    save_svg_artifact, write_blueprint_to_dxf,
+};
 use crate::dxgi_capture::{capture_screen_with_fallback, DxgiScreenCapturer};
-use crate::llm_client::{stream_vision_actions, DirectLlmConfig};
+use crate::llm_client::{
+    direct_specialist_completion, discover_local_specialist_config, stream_vision_actions,
+    DirectLlmConfig, SpecialistKind,
+};
 use crate::macro_engine::{default_macros_path, record_macro_success};
 use crate::ort_engine::{RustDinov2Verifier, RustLatentPredictor};
 use crate::session_bridge::{assess_command_risk, SessionBridge};
@@ -33,6 +40,59 @@ const STANDALONE_SYSTEM_PROMPT: &str = "\
 - done \"完成说明\"
 若只需回答问题或任务已完成，输出 say 与 done 结束。";
 
+const CAD_SPECIALIST_PROMPT: &str = "\
+你是专业 CAD 参数化制图引擎。请严格输出一个纯 JSON 对象（不要任何解释文字），单位默认毫米 (mm)：
+{
+  \"title\": \"简短英文图纸名\",
+  \"units\": \"mm\",
+  \"layers\": [{\"name\": \"OUTLINE\", \"color\": 7}, {\"name\": \"DIM\", \"color\": 3}, {\"name\": \"CENTER\", \"color\": 1}],
+  \"entities\": [
+    {\"type\": \"rect\", \"x\": 0, \"y\": 0, \"w\": 100, \"h\": 60, \"layer\": \"OUTLINE\"},
+    {\"type\": \"circle\", \"cx\": 50, \"cy\": 30, \"r\": 15, \"layer\": \"OUTLINE\"},
+    {\"type\": \"line\", \"x1\": 0, \"y1\": 30, \"x2\": 100, \"y2\": 30, \"layer\": \"CENTER\"},
+    {\"type\": \"arc\", \"cx\": 50, \"cy\": 30, \"r\": 22, \"start_deg\": 0, \"end_deg\": 180, \"layer\": \"OUTLINE\"},
+    {\"type\": \"polyline\", \"points\": [[0,0],[40,0],[40,20]], \"closed\": false, \"layer\": \"OUTLINE\"},
+    {\"type\": \"text\", \"x\": 5, \"y\": 68, \"text\": \"100x60mm\", \"height\": 6, \"layer\": \"DIM\"}
+  ]
+}
+要求：几何尺寸精确、闭合严密、合理分层、包含必要孔位/中心线/文字标注。";
+
+const SVG_SPECIALIST_PROMPT: &str = "\
+你是专业矢量线稿绘画引擎（类似 OmniSVG / StarVector）。请严格输出一个完整 <svg viewBox=\"0 0 512 512\">...</svg> 代码块（不要任何解释文字）。
+要求：
+1. 使用干净流畅的 <path d=\"M... C... Q... Z\"/>、<circle>、<ellipse>、<rect>、<line>、<polygon> 描绘主体结构与细节；
+2. 线条层次丰富、构图饱满居中、尽量使用贝塞尔曲线 C/Q 替代折线，适合机械绘笔一笔一划描出。";
+
+fn detect_specialist_intent(goal: &str, fg_title: &str) -> Option<SpecialistKind> {
+    let g = goal.to_ascii_lowercase();
+    let fg = fg_title.to_ascii_lowercase();
+    let cad_words = [
+        "cad", "dxf", "dwg", "平面图", "户型", "机械图", "零件", "法兰", "支架", "立面图", "图纸", "工程图",
+    ];
+    if cad_words.iter().any(|w| g.contains(w))
+        || (fg.contains("autocad") && (g.contains("画") || g.contains("绘") || g.contains("生成")))
+    {
+        return Some(SpecialistKind::Cad);
+    }
+    let draw_words = [
+        "画一", "画个", "画幅", "画只", "绘制", "简笔画", "素描", "插画", "线稿", "svg", "画画",
+    ];
+    if draw_words.iter().any(|w| g.contains(w)) {
+        return Some(SpecialistKind::Svg);
+    }
+    None
+}
+
+fn is_drawing_canvas_window(fg_title: &str) -> bool {
+    let low = fg_title.to_ascii_lowercase();
+    [
+        "画图", "paint", "photoshop", "krita", "sai", "clip studio", "figma", "excalidraw",
+        "freeform", "whiteboard", "白板", "board",
+    ]
+    .iter()
+    .any(|kw| low.contains(kw))
+}
+
 pub async fn run_standalone_rust_goal(
     app: AppHandle,
     bridge: Arc<SessionBridge>,
@@ -40,9 +100,107 @@ pub async fn run_standalone_rust_goal(
     goal: String,
 ) -> Result<(), String> {
     let http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(45))
+        .timeout(Duration::from_secs(60))
         .build()
         .map_err(|e| format!("Standalone HTTP client error: {e}"))?;
+
+    // 专业快路径：CAD 参数化 DXF 引擎 / SVG 贝塞尔绘笔引擎（优先自动路由本地 LM Studio 专用模型）
+    let fg_title_init = foreground_window_title();
+    if let Some(kind) = detect_specialist_intent(&goal, &fg_title_init) {
+        {
+            let mut snap = bridge.snapshot.lock().unwrap();
+            snap.phase = "working".into();
+            snap.status_label = if kind == SpecialistKind::Cad {
+                "CAD_ENGINE".into()
+            } else {
+                "SVG_BRUSH".into()
+            };
+            snap.active_task = goal.clone();
+        }
+        let _ = app.emit_to("island", "island://state", bridge.current_snapshot());
+
+        let routed_cfg = discover_local_specialist_config(&http, kind)
+            .await
+            .unwrap_or_else(|| cfg.clone());
+        let route_tag = routed_cfg.model.clone();
+
+        let outcome = match kind {
+            SpecialistKind::Cad => {
+                let raw = direct_specialist_completion(
+                    &http,
+                    &routed_cfg,
+                    CAD_SPECIALIST_PROMPT,
+                    &format!("请为以下需求生成精确 CAD 毫米级 JSON 蓝图：{goal}"),
+                )
+                .await?;
+                let bp = extract_cad_blueprint_from_text(&raw)?;
+                let rep = write_blueprint_to_dxf(&bp, None)?;
+                let msg = format!(
+                    "CAD 精确制图完成 [{route_tag}]：已生成 {} 个图元（{} 层，尺寸 {:.0}x{:.0}mm）-> {}",
+                    rep.entity_count,
+                    rep.layer_count,
+                    (rep.bbox_max[0] - rep.bbox_min[0]).abs(),
+                    (rep.bbox_max[1] - rep.bbox_min[1]).abs(),
+                    rep.dxf_path
+                );
+                let path_open = rep.dxf_path.clone();
+                let _ = std::process::Command::new("cmd")
+                    .args(["/C", "start", "", &path_open])
+                    .spawn();
+                msg
+            }
+            SpecialistKind::Svg => {
+                let raw = direct_specialist_completion(
+                    &http,
+                    &routed_cfg,
+                    SVG_SPECIALIST_PROMPT,
+                    &format!("请为以下绘画主题生成高精度 SVG 矢量线稿：{goal}"),
+                )
+                .await?;
+                let svg = extract_svg_from_text(&raw)
+                    .ok_or_else(|| "模型未返回有效 <svg>...</svg> 代码".to_string())?;
+                let svg_path = save_svg_artifact(&svg, &goal)?;
+                let snap = bridge.current_snapshot();
+                if snap.interaction_mode == "drive" && is_drawing_canvas_window(&fg_title_init) {
+                    let (sw, sh) = crate::win32_island::primary_screen_physical_size();
+                    let cw = (sw as f64 * 0.45) as i32;
+                    let ch = (sh as f64 * 0.48) as i32;
+                    let cx = (sw - cw) / 2;
+                    let cy = (sh - ch) / 2;
+                    let svg_draw = svg.clone();
+                    let (strokes, pts) = tokio::task::spawn_blocking(move || {
+                        draw_svg_on_screen_rect(&svg_draw, cx, cy, cw, ch, false)
+                    })
+                    .await
+                    .map_err(|e| format!("SVG draw join error: {e}"))??;
+                    format!(
+                        "贝塞尔绘笔绘制完成 [{route_tag}]：{strokes} 条平滑路径 / {pts} 采样点，SVG 已保存 -> {svg_path}"
+                    )
+                } else {
+                    let _ = std::process::Command::new("cmd")
+                        .args(["/C", "start", "", &svg_path])
+                        .spawn();
+                    format!(
+                        "高精度 SVG 矢量图已生成 [{route_tag}] -> {svg_path}（切到画图/PS 并在接管模式下会自动用贝塞尔绘笔实绘）"
+                    )
+                }
+            }
+        };
+
+        bridge.tts.speak(&outcome);
+        let _ = app.emit_to(
+            "island",
+            "island://bubble",
+            json!({ "text": outcome, "kind": "reply" }),
+        );
+        {
+            let mut snap = bridge.snapshot.lock().unwrap();
+            snap.active_task.clear();
+            snap.phase = if snap.live_mic { "idle".into() } else { "paused".into() };
+        }
+        let _ = app.emit_to("island", "island://state", bridge.current_snapshot());
+        return Ok(());
+    }
 
     let mut verifier = RustDinov2Verifier::new(None, 60, 0.06);
     let mut predictor = RustLatentPredictor::new(None, 0.45);

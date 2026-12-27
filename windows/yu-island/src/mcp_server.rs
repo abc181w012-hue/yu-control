@@ -5,6 +5,9 @@ use base64::Engine as _;
 use serde_json::{json, Value};
 
 use crate::action_parser::{resolve_anchor_command, AnchorRegistry};
+use crate::cad_draw_engine::{
+    draw_svg_on_screen_rect, save_svg_artifact, write_blueprint_to_dxf, CadBlueprint,
+};
 use crate::dxgi_capture::{capture_screen_with_fallback, DxgiScreenCapturer};
 use crate::macro_engine::{default_macros_path, match_local_macro};
 use crate::ort_engine::{RustDinov2Verifier, RustLatentPredictor};
@@ -128,6 +131,40 @@ fn tool_definitions() -> Value {
                     }
                 },
                 "required": ["keywords"]
+            }
+        },
+        {
+            "name": "cad_generate_dxf",
+            "description": "Generate a millimeter-accurate AC1009 DXF CAD drawing natively in Rust (zero Python dependency) from structured layers and geometric entities (line, rect, circle, arc, polyline, text).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "blueprint": {
+                        "type": "object",
+                        "description": "CadBlueprint JSON object with title, units, layers, and entities."
+                    },
+                    "out_path": {
+                        "type": "string",
+                        "description": "Optional output .dxf file path."
+                    }
+                },
+                "required": ["blueprint"]
+            }
+        },
+        {
+            "name": "canvas_draw_svg",
+            "description": "Parse standard <svg> markup (Bezier C/Q paths, circles, rects, polygons) and smoothly draw it onto a screen canvas rectangle via Win32 SendInput, also saving the .svg file.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "svg": { "type": "string", "description": "Valid <svg>...</svg> markup." },
+                    "canvas_x": { "type": "integer", "description": "Target canvas left X in screen pixels." },
+                    "canvas_y": { "type": "integer", "description": "Target canvas top Y in screen pixels." },
+                    "canvas_w": { "type": "integer", "description": "Target canvas width in pixels." },
+                    "canvas_h": { "type": "integer", "description": "Target canvas height in pixels." },
+                    "dry_run": { "type": "boolean", "description": "Parse and save SVG without real mouse drawing (default: false)." }
+                },
+                "required": ["svg"]
             }
         }
     ])
@@ -425,6 +462,74 @@ fn handle_tool_call(name: &str, args: &Value, state: &mut McpState) -> Value {
             })
         }
 
+        "cad_generate_dxf" => {
+            let Some(bp_val) = args.get("blueprint").cloned() else {
+                return json!({
+                    "isError": true,
+                    "content": [{ "type": "text", "text": "Missing required parameter: blueprint" }]
+                });
+            };
+            let bp: CadBlueprint = match serde_json::from_value(bp_val) {
+                Ok(v) => v,
+                Err(e) => {
+                    return json!({
+                        "isError": true,
+                        "content": [{ "type": "text", "text": format!("Invalid CAD blueprint: {e}") }]
+                    });
+                }
+            };
+            let out_path = args
+                .get("out_path")
+                .and_then(Value::as_str)
+                .map(std::path::PathBuf::from);
+            match write_blueprint_to_dxf(&bp, out_path.as_deref()) {
+                Ok(rep) => json!({
+                    "content": [{
+                        "type": "text",
+                        "text": serde_json::to_string_pretty(&rep).unwrap_or_default()
+                    }]
+                }),
+                Err(e) => json!({
+                    "isError": true,
+                    "content": [{ "type": "text", "text": format!("DXF generation failed: {e}") }]
+                }),
+            }
+        }
+
+        "canvas_draw_svg" => {
+            let svg = args.get("svg").and_then(Value::as_str).unwrap_or("");
+            if svg.trim().is_empty() {
+                return json!({
+                    "isError": true,
+                    "content": [{ "type": "text", "text": "Missing required parameter: svg" }]
+                });
+            }
+            let cx = args.get("canvas_x").and_then(Value::as_i64).unwrap_or(400) as i32;
+            let cy = args.get("canvas_y").and_then(Value::as_i64).unwrap_or(200) as i32;
+            let cw = args.get("canvas_w").and_then(Value::as_i64).unwrap_or(560) as i32;
+            let ch = args.get("canvas_h").and_then(Value::as_i64).unwrap_or(480) as i32;
+            let dry_run = args.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
+            let svg_path = save_svg_artifact(svg, "mcp_sketch").unwrap_or_default();
+            match draw_svg_on_screen_rect(svg, cx, cy, cw, ch, dry_run) {
+                Ok((strokes, points)) => json!({
+                    "content": [{
+                        "type": "text",
+                        "text": serde_json::to_string_pretty(&json!({
+                            "ok": true,
+                            "dry_run": dry_run,
+                            "strokes": strokes,
+                            "points": points,
+                            "svg_path": svg_path
+                        })).unwrap_or_default()
+                    }]
+                }),
+                Err(e) => json!({
+                    "isError": true,
+                    "content": [{ "type": "text", "text": format!("SVG draw failed: {e}") }]
+                }),
+            }
+        }
+
         _ => json!({
             "isError": true,
             "content": [{ "type": "text", "text": format!("Unknown tool: {name}") }]
@@ -554,7 +659,7 @@ mod tests {
         let list_req = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
         let list_resp = handle_jsonrpc_message(&list_req, &mut state).expect("tools/list response");
         let tools = list_resp["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 5);
+        assert_eq!(tools.len(), 7);
     }
 
     #[test]

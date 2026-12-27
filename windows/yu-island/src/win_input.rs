@@ -253,6 +253,27 @@ fn move_abs(px: i32, py: i32) -> Result<(), String> {
     )])
 }
 
+/// Smoothly draw a continuous polyline stroke using Win32 SendInput (for SVG Bezier brush engine).
+pub fn execute_stroke_polyline(points: &[(i32, i32)]) -> Result<(), String> {
+    if points.len() < 2 {
+        return Ok(());
+    }
+    let first = points[0];
+    guard_uipi_target(Some(first))?;
+    move_abs(first.0, first.1)?;
+    thread::sleep(Duration::from_millis(12));
+    send_inputs(&[make_mouse_input(MOUSEEVENTF_LEFTDOWN, 0, 0, 0)])?;
+    thread::sleep(Duration::from_millis(8));
+    for &(px, py) in &points[1..] {
+        let _ = move_abs(px, py);
+        thread::sleep(Duration::from_millis(4));
+    }
+    thread::sleep(Duration::from_millis(8));
+    send_inputs(&[make_mouse_input(MOUSEEVENTF_LEFTUP, 0, 0, 0)])?;
+    thread::sleep(Duration::from_millis(14));
+    Ok(())
+}
+
 fn scroll_pixels_to_ticks(delta: i32) -> i32 {
     let n = delta.abs();
     if n == 0 {

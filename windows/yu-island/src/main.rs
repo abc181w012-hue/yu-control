@@ -4,6 +4,7 @@ mod action_parser;
 mod audio_io;
 mod bench;
 mod brain_supervisor;
+mod cad_draw_engine;
 mod dpapi_store;
 mod dxgi_capture;
 mod llm_client;
