@@ -271,10 +271,10 @@ pub fn foreground_window_bounds() -> Option<(i32, i32, i32, i32)> {
             core::mem::size_of::<RECT>() as u32,
         )
         .is_ok();
-        if !dwm_ok || (rc.right - rc.left) < 80 || (rc.bottom - rc.top) < 80 {
-            if GetWindowRect(hwnd, &mut rc).is_err() {
-                return None;
-            }
+        if (!dwm_ok || (rc.right - rc.left) < 80 || (rc.bottom - rc.top) < 80)
+            && GetWindowRect(hwnd, &mut rc).is_err()
+        {
+            return None;
         }
         let w = rc.right - rc.left;
         let h = rc.bottom - rc.top;
@@ -346,14 +346,16 @@ fn grab_gdi_bgra(bx: i32, by: i32, bw: i32, bh: i32) -> Result<(u32, u32, Vec<u8
             return Err("CreateCompatibleDC failed".into());
         }
 
-        let mut bmi = BITMAPINFO::default();
-        bmi.bmiHeader = BITMAPINFOHEADER {
-            biSize: core::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: w,
-            biHeight: -h, // top-down DIB
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: core::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h, // top-down DIB
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
             ..Default::default()
         };
 

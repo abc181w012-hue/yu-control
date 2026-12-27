@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from skydive_agent.agent.latent_predictor import (
     ACTION_VEC_DIM,
@@ -23,6 +24,7 @@ def test_encode_action_vector_captures_verb_and_coords() -> None:
 
 
 def test_train_export_and_infer_latent_predictor_end_to_end(tmp_path) -> None:
+    pytest.importorskip("torch")
     rng = np.random.default_rng(42)
     # Build synthetic deterministic transitions: clicking shifts embedding along a learned direction
     shift_click = rng.normal(size=384).astype(np.float32)

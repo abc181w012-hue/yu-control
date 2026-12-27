@@ -232,12 +232,7 @@ fn resolve_python_exe(repo_root: &Path) -> Option<PathBuf> {
         repo_root.join("python").join("python.exe"),
         repo_root.join("venv").join("Scripts").join("python.exe"),
     ];
-    for cand in candidates {
-        if cand.is_file() {
-            return Some(cand);
-        }
-    }
-    None
+    candidates.into_iter().find(|cand| cand.is_file())
 }
 
 fn rotate_log_if_needed(path: &Path) {

@@ -37,11 +37,12 @@ pub fn run_cli_benchmark(out_file: Option<&Path>) {
         let _ = AttachConsole(ATTACH_PARENT_PROCESS);
     }
 
-    let mut lines: Vec<String> = Vec::new();
-    lines.push("# yu-control Native Rust Benchmark Report".to_string());
-    lines.push(String::new());
-    lines.push("| Subsystem | Metric / Latency | Details |".to_string());
-    lines.push("| --- | --- | --- |".to_string());
+    let mut lines: Vec<String> = vec![
+        "# yu-control Native Rust Benchmark Report".to_string(),
+        String::new(),
+        "| Subsystem | Metric / Latency | Details |".to_string(),
+        "| --- | --- | --- |".to_string(),
+    ];
 
     // 1. DXGI / GDI Screen Capture
     let mut slot: Option<DxgiScreenCapturer> = None;

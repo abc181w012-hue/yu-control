@@ -42,12 +42,7 @@ pub fn locate_ort_dylib() -> Option<PathBuf> {
         PathBuf::from("../.venv/Lib/site-packages/onnxruntime/capi/onnxruntime.dll"),
         PathBuf::from("../../.venv/Lib/site-packages/onnxruntime/capi/onnxruntime.dll"),
     ];
-    for c in candidates {
-        if c.is_file() {
-            return Some(c);
-        }
-    }
-    None
+    candidates.into_iter().find(|c| c.is_file())
 }
 
 pub fn ensure_ort_env() -> Result<&'static Environment, String> {
@@ -295,7 +290,7 @@ impl RustSileroVad {
         };
         Self {
             session,
-            state: vec![0.0f32; 2 * 1 * 128],
+            state: vec![0.0f32; 2 * 128],
             threshold: threshold.clamp(0.1, 0.95),
         }
     }
@@ -358,8 +353,9 @@ pub fn resample_pcm24k_bytes_to_16k_i16(pcm24k_le: &[u8]) -> Vec<i16> {
         return Vec::new();
     }
     let mut s24 = Vec::with_capacity(n24);
-    for ch in pcm24k_le.chunks_exact(2) {
-        s24.push(i16::from_le_bytes([ch[0], ch[1]]) as f32);
+    let (chunks, _) = pcm24k_le.as_chunks::<2>();
+    for ch in chunks {
+        s24.push(i16::from_le_bytes(*ch) as f32);
     }
     let n16 = (n24 * 2) / 3;
     let mut out = Vec::with_capacity(n16);
@@ -428,21 +424,21 @@ fn build_mel_filterbank_80() -> Vec<[f32; 257]> {
     let m_low = hz_to_mel(20.0);
     let m_high = hz_to_mel(sr * 0.5);
     let mut bins = [0.0f32; 82];
-    for i in 0..82 {
+    for (i, slot) in bins.iter_mut().enumerate() {
         let m = m_low + (m_high - m_low) * (i as f32) / 81.0;
-        bins[i] = mel_to_hz(m) * 512.0 / sr;
+        *slot = mel_to_hz(m) * 512.0 / sr;
     }
     let mut fb = vec![[0.0f32; 257]; 80];
-    for m in 0..80 {
+    for (m, row) in fb.iter_mut().enumerate() {
         let left = bins[m];
         let center = bins[m + 1];
         let right = bins[m + 2];
-        for k in 0..257 {
+        for (k, val) in row.iter_mut().enumerate() {
             let kf = k as f32;
             if kf > left && kf < center {
-                fb[m][k] = (kf - left) / (center - left).max(1e-6);
+                *val = (kf - left) / (center - left).max(1e-6);
             } else if kf >= center && kf < right {
-                fb[m][k] = (right - kf) / (right - center).max(1e-6);
+                *val = (right - kf) / (right - center).max(1e-6);
             }
         }
     }
@@ -457,8 +453,8 @@ fn compute_fbank_80(pcm16: &[i16], mel_fb: &[[f32; 257]]) -> Vec<[f32; 80]> {
     }
     let n_frames = 1 + (pcm16.len() - win_len) / hop;
     let mut hamming = [0.0f32; 400];
-    for i in 0..win_len {
-        hamming[i] = 0.54 - 0.46 * (2.0 * std::f32::consts::PI * (i as f32) / ((win_len - 1) as f32)).cos();
+    for (i, w) in hamming.iter_mut().enumerate() {
+        *w = 0.54 - 0.46 * (2.0 * std::f32::consts::PI * (i as f32) / ((win_len - 1) as f32)).cos();
     }
     let mut feats = Vec::with_capacity(n_frames);
     for f in 0..n_frames {
