@@ -2,6 +2,14 @@
 
 All notable changes to **yu-control** are documented in this file.
 
+## [0.5.0] - 2026-12-27
+
+### Added
+- **Pure-Rust Native CAD DXF Engine (`cad_draw_engine.rs`)**: Generates millimeter-accurate AC1009 (R12) `.dxf` files (layers, lines, rects, circles, arcs, polylines, text annotations) compatible with AutoCAD, SketchUp, FreeCAD, and LibreCAD with zero Python dependency.
+- **Pure-Rust SVG Bezier Brush Engine (`cad_draw_engine.rs`, `win_input.rs`)**: Parses `<svg>` primitives and `M/L/H/V/C/Q/Z` cubic/quadratic Bezier paths into smooth screen-space polylines and draws directly onto Paint/Photoshop/Krita/Figma/Whiteboard canvases via `execute_stroke_polyline`, while archiving `.svg` vector outputs.
+- **Automatic Local LM Studio Specialist Routing (`llm_client.rs`, `rust_brain.rs`)**: Auto-probes `http://127.0.0.1:1234/v1/models` to route CAD tasks to `CADmium` / `CAD-Coder` / `Qwen2.5-Coder` and drawing tasks to `OmniSVG` / `StarVector` / `Qwen2.5-Coder` / `Qwen2.5-VL` at zero API cost, falling back seamlessly to the primary configured endpoint.
+- **Expanded MCP Server (`mcp_server.rs`)**: Added `cad_generate_dxf` and `canvas_draw_svg` (7 native Rust MCP tools total).
+
 ## [0.4.0] - 2026-12-27
 
 ### Added

@@ -9,12 +9,12 @@
 **You Speak, I Act — 当操作系统内核级工程、纯 Rust 离线多模态推理与 JEPA 潜空间世界模型汇于一粒 36px 灵动岛。**
 
 [![CI](https://img.shields.io/github/actions/workflow/status/abc181w012-hue/yu-control/ci.yml?branch=main&style=flat-square&label=CI%20Windows%20x64)](.github/workflows/ci.yml)
-[![Rust](https://img.shields.io/badge/Rust-2021%20%7C%2016%20Native%20Modules-000000?style=flat-square&logo=rust)](windows/yu-island)
+[![Rust](https://img.shields.io/badge/Rust-2021%20%7C%2017%20Native%20Modules-000000?style=flat-square&logo=rust)](windows/yu-island)
 [![Tauri 2](https://img.shields.io/badge/Tauri-2.x%20%2B%20Win32%2FDWM-24C8D8?style=flat-square&logo=tauri)](windows/yu-island/Cargo.toml)
-[![MCP](https://img.shields.io/badge/MCP%20Server-Native%20Rust%20stdio%20(--mcp)-EA580C?style=flat-square)](windows/yu-island/src/mcp_server.rs)
+[![MCP](https://img.shields.io/badge/MCP%20Server-7%20Native%20Rust%20Tools%20(--mcp)-EA580C?style=flat-square)](windows/yu-island/src/mcp_server.rs)
 [![ONNX Runtime](https://img.shields.io/badge/ONNX%20Runtime-ort%20v2%20%7C%200%20VRAM%20Default-005CED?style=flat-square&logo=onnx)](windows/yu-island/src/ort_engine.rs)
 [![JEPA](https://img.shields.io/badge/World%20Model-DINOv2--small%20%2B%20Residual%20Predictor-7C3AED?style=flat-square)](src/skydive_agent/agent/latent_predictor.py)
-[![Tests](https://img.shields.io/badge/Tests-22%20Rust%20%2B%20193%20Python%20Passing-16A34A?style=flat-square)](tests)
+[![Tests](https://img.shields.io/badge/Tests-24%20Rust%20%2B%20193%20Python%20Passing-16A34A?style=flat-square)](tests)
 [![License](https://img.shields.io/badge/License-Apache%202.0-475569?style=flat-square)](LICENSE)
 
 <p>
@@ -34,7 +34,7 @@
 3. **验证昂贵且显存冲突**：动作后靠纯像素 diff 会被光标闪烁、聊天滚动、视频动效误导；每步调用慢速 Reflector LLM 又慢又烧钱；常驻视觉/语音大模型直接挤爆中端显卡（如 RTX 3060 12GB）留给专业软件的显存。
 4. **缺少不可绕过的安全边界**：AI 一旦误判，在微信里直接回车发错消息、在资源管理器误删文件、或在未保存文档上触发 `Alt+F4`，后果不可逆。
 
-**鱼control (`v0.4.0`)** 从 Windows 操作系统底层、纯 Rust DSP/ONNX 推理与 JEPA 潜空间表征三个维度正面击穿上述四堵墙，不仅实现 **脱离 Python 亦可独立运行的多步视觉+语音桌面代理闭环**，更通过 **`yu-island.exe --mcp`** 将整套 DXGI + UIA (`@u1..`) + WinRT OCR (`@t1..`) + 安全闸门能力以零依赖原生 MCP Server 形态开放给 Claude Code、Cursor、Windsurf 等全生态客户端。
+**鱼control (`v0.5.0`)** 从 Windows 操作系统底层、纯 Rust DSP/ONNX 推理、JEPA 潜空间表征与 **专业 CAD/矢量绘图引擎** 四个维度正面击穿上述难题：内置纯 Rust 零依赖 AC1009 DXF 毫米级制图引擎、SVG 贝塞尔绘笔执行器、本地 LM Studio 专用模型自动路由（`CADmium` / `OmniSVG` / `Qwen2.5-Coder`），并通过 **`yu-island.exe --mcp`** 将 7 个原生 Windows Computer-Use / CAD / 绘图工具开放给 Claude Code、Cursor 与 Windsurf。
 
 ### 架构代差量化对比
 
@@ -179,7 +179,7 @@ flowchart TB
    - `latent_predictor.onnx`（个人迷你 JEPA 预测器）
 
 ### 2. 接入 Claude Code / Cursor / Windsurf（原生 Rust MCP Server）
-同一个 `yu-island.exe` 二进制内置标准 JSON-RPC 2.0 `stdio` MCP Server（协议 `2024-11-05`），暴露 `desktop_observe`（`@uN`/`@tN` 结构化句柄）、`desktop_act`（带高危安全闸门）、`desktop_verify_latent`（DINOv2 + Mini-JEPA 惊奇度）、`desktop_macro` 与 `desktop_watch_check` 5 个工具：
+同一个 `yu-island.exe` 二进制内置标准 JSON-RPC 2.0 `stdio` MCP Server（协议 `2024-11-05`），暴露 `desktop_observe`（`@uN`/`@tN` 结构化句柄）、`desktop_act`（带高危安全闸门）、`desktop_verify_latent`（DINOv2 + Mini-JEPA 惊奇度）、`desktop_macro`、`desktop_watch_check`、`cad_generate_dxf`（毫米级原生 DXF 生成）与 `canvas_draw_svg`（贝塞尔平滑绘笔）共 7 个工具：
 
 ```json
 {
