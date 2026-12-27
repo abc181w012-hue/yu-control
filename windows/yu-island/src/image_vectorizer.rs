@@ -349,7 +349,7 @@ fn trace_skeleton_strokes(skel: &[u8], w: usize, h: usize, max_strokes: usize) -
     }
 
     // Sort longest major contours first so drawing looks natural and human-like
-    strokes.sort_by(|a, b| b.len().cmp(&a.len()));
+    strokes.sort_by_key(|a| std::cmp::Reverse(a.len()));
     strokes.truncate(max_strokes);
     strokes
 }

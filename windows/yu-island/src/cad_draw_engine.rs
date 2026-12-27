@@ -545,6 +545,7 @@ fn draw_text_rgb(img: &mut RgbImage, x0: i32, y0: i32, text: &str, scale: i32, c
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_styled_line_rgb(
     img: &mut RgbImage,
     x0: i32,
