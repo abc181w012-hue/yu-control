@@ -61,9 +61,19 @@ class DualModeLLM(Protocol):
 
 
 def _resolve_system_proxy(base_url: str) -> str | None:
-    """Resolve Windows/OS system proxy via urllib.request.getproxies() for non-loopback endpoints."""
+    """Resolve Windows/OS system proxy via urllib.request.getproxies() for non-loopback/non-CN endpoints."""
     low = (base_url or "").lower()
-    if "127.0.0.1" in low or "localhost" in low or "::1" in low:
+    direct_hosts = (
+        "127.0.0.1",
+        "localhost",
+        "::1",
+        "api.deepseek.com",
+        "api.siliconflow.cn",
+        "dashscope.aliyuncs.com",
+        "open.bigmodel.cn",
+        "ark.cn-beijing.volces.com",
+    )
+    if any(h in low for h in direct_hosts):
         return None
     for env_key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
         val = (os.environ.get(env_key) or "").strip()

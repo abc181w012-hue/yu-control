@@ -12,7 +12,7 @@ allowed_origins = []
 allowed_hosts = []
 
 [llm]
-dialect = "openai"
+dialect = "deepseek_anthropic"
 base_url = "https://api.deepseek.com/anthropic"
 model = "DeepSeek-V4.1-Flash"
 api_key_env = "SKYDIVE_API_TOKEN"
