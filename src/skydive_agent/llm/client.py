@@ -14,6 +14,7 @@ Supports two execution modes against the SAME deployed model & shared KV-cache p
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -471,9 +472,28 @@ class UnifiedDualModeLLM:
                         self._uploaded_img_keys.difference_update(missing)
                         force_keys = missing or set(self._uploaded_img_keys)
                         continue
-                    if resp.status_code in (502, 503, 504) and self._activate_fallback(f"HTTP {resp.status_code}"):
-                        force_keys = None
-                        continue
+                    if resp.status_code in (429, 502, 503, 504):
+                        if self._activate_fallback(f"HTTP {resp.status_code}"):
+                            force_keys = None
+                            continue
+                        # Auto-downgrade Gemini 3.5/3.6/3.7/3.8 Flash on 503 high-demand spike to flash-lite
+                        if (
+                            resp.status_code in (429, 503)
+                            and "generativelanguage.googleapis.com" in self.cfg.base_url.lower()
+                            and self.cfg.model.lower().startswith("gemini-")
+                            and not self.cfg.model.lower().endswith("-lite")
+                        ):
+                            print(
+                                f"[LLM RETRY] {self.cfg.model} HTTP {resp.status_code} -> switching to gemini-3.5-flash-lite",
+                                flush=True,
+                            )
+                            self.cfg.model = "gemini-3.5-flash-lite"
+                            force_keys = None
+                            await asyncio.sleep(0.4)
+                            continue
+                        if attempt < 2:
+                            await asyncio.sleep(0.6 * (attempt + 1))
+                            continue
                     if resp.status_code >= 400:
                         body = (await resp.aread()).decode("utf-8", errors="replace")[:300]
                         raise RuntimeError(f"Fast action LLM HTTP {resp.status_code}: {body}")
@@ -505,9 +525,14 @@ class UnifiedDualModeLLM:
                             yield content
                     break
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError, httpx.ReadTimeout) as exc:
-                if not yielded_any and self._activate_fallback(type(exc).__name__):
-                    force_keys = None
-                    continue
+                if not yielded_any:
+                    if self._activate_fallback(type(exc).__name__):
+                        force_keys = None
+                        continue
+                    if attempt < 2:
+                        print(f"[LLM RETRY] {type(exc).__name__} on attempt {attempt + 1}, retrying...", flush=True)
+                        await asyncio.sleep(0.6 * (attempt + 1))
+                        continue
                 raise
 
     async def _stream_fast_action_anthropic(self, messages: list[dict[str, Any]]) -> AsyncIterator[str]:
