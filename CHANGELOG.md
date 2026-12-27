@@ -2,6 +2,13 @@
 
 All notable changes to **yu-control** are documented in this file.
 
+## [0.6.0] - 2026-12-27
+
+### Added
+- **Pure-Rust Image-to-Strokes Vectorizer (`image_vectorizer.rs`)**: Zero-OpenCV Canny edge detection + Zhang-Suen single-pixel skeleton thinning + endpoint-first 8-neighbor contour tracing + Douglas-Peucker simplification + Chaikin smoothing. Converts any illustration/photo into ordered drawable vector strokes (`canvas_trace_image` MCP tool).
+- **Industrial-Grade 2D CAD Standard (`cad_draw_engine.rs`)**: Added DXF `LTYPE` table (`CONTINUOUS`, `CENTER`, `DASHED`), parametric `rounded_rect` (fillet arcs), `hatch_rect` (45-deg section hatching), `title_block` (engineering sheet frame + 4-cell title block), 15-deg dimension arrowheads, and a 1024x768 blueprint rasterizer with embedded 5x7 vector engineering font and dash-dot centerline rendering.
+- **Pure-Rust Local Long-Horizon Memory (`memory_store.rs`)**: Zero-C-dependency rolling JSONL timeline with hybrid keyword + 384-dim DINOv2 visual vector retrieval (`desktop_memory_search` MCP tool, 9 native Rust MCP tools total).
+
 ## [0.5.0] - 2026-12-27
 
 ### Added
