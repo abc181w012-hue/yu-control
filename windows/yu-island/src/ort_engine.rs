@@ -652,9 +652,163 @@ pub fn ctc_greedy_decode(ids: &[usize], tokens: &HashMap<usize, String>) -> Stri
     out.trim().to_string()
 }
 
+pub const ACTION_VEC_DIM: usize = 16;
+
+/// Encode a desktop wire action into the 16-dim normalized vector matching Python Mini-JEPA predictor.
+pub fn encode_action_vec_16(action: &str) -> [f32; ACTION_VEC_DIM] {
+    let mut vec = [0.0f32; ACTION_VEC_DIM];
+    let parts: Vec<&str> = action.trim().split_whitespace().collect();
+    if parts.is_empty() {
+        return vec;
+    }
+    let verb = parts[0].to_ascii_lowercase();
+    let verb_idx = match verb.as_str() {
+        "click" => Some(0),
+        "double_click" => Some(1),
+        "right_click" => Some(2),
+        "move" => Some(3),
+        "drag" => Some(4),
+        "scroll" => Some(5),
+        "type" => Some(6),
+        "hotkey" => Some(7),
+        "press" => Some(8),
+        "open_app" | "open_url" => Some(9),
+        _ => None,
+    };
+    if let Some(i) = verb_idx {
+        vec[i] = 1.0;
+    }
+
+    if matches!(verb.as_str(), "click" | "double_click" | "right_click" | "move") && parts.len() >= 3
+    {
+        if let (Ok(x), Ok(y)) = (parts[1].parse::<f32>(), parts[2].parse::<f32>()) {
+            vec[10] = (x / 1920.0).clamp(0.0, 1.0);
+            vec[11] = (y / 1080.0).clamp(0.0, 1.0);
+        }
+    } else if verb == "scroll" && parts.len() >= 3 {
+        if let (Ok(dx), Ok(dy)) = (parts[1].parse::<f32>(), parts[2].parse::<f32>()) {
+            vec[12] = (dx / 1000.0).clamp(-1.0, 1.0);
+            vec[13] = (dy / 1000.0).clamp(-1.0, 1.0);
+        }
+    } else if verb == "type" && parts.len() >= 2 {
+        let rest = action.trim().strip_prefix(parts[0]).unwrap_or("").trim();
+        vec[14] = (rest.chars().count() as f32 / 64.0).clamp(0.0, 1.0);
+    } else if verb == "hotkey" && parts.len() >= 2 {
+        let low = parts[1].to_ascii_lowercase();
+        if low.contains("ctrl") || low.contains("alt") || low.contains("win") {
+            vec[15] = 1.0;
+        }
+    }
+    vec
+}
+
+#[derive(Debug, Clone)]
+pub struct RustLatentSurprise {
+    pub surprise: f32,
+    pub anomalous: bool,
+    #[allow(dead_code)]
+    pub elapsed_ms: f32,
+}
+
+pub struct RustLatentPredictor {
+    model_path: PathBuf,
+    session: Option<Session>,
+    surprise_threshold: f32,
+}
+
+impl RustLatentPredictor {
+    pub fn new(model_path: Option<PathBuf>, surprise_threshold: f32) -> Self {
+        let resolved = model_path.unwrap_or_else(|| {
+            let home = std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into());
+            PathBuf::from(home)
+                .join(".yu-control")
+                .join("models")
+                .join("latent_predictor.onnx")
+        });
+        Self {
+            model_path: resolved,
+            session: None,
+            surprise_threshold: surprise_threshold.clamp(0.1, 1.5),
+        }
+    }
+
+    pub fn is_model_present(&self) -> bool {
+        self.model_path.is_file()
+    }
+
+    pub fn unload(&mut self) {
+        self.session = None;
+    }
+
+    fn ensure_session(&mut self) -> Result<&mut Session, String> {
+        if self.session.is_none() {
+            if !self.model_path.is_file() {
+                return Err(format!(
+                    "Mini-JEPA predictor ONNX not found: {}",
+                    self.model_path.display()
+                ));
+            }
+            let env = ensure_ort_env()?;
+            let mut builder = Session::builder(env)
+                .map_err(|e| format!("ort predictor builder failed: {e}"))?
+                .with_intra_threads(1)
+                .map_err(|e| format!("ort predictor threads failed: {e}"))?;
+            let sess = builder
+                .commit_from_file(&self.model_path)
+                .map_err(|e| format!("ort load predictor failed: {e}"))?;
+            self.session = Some(sess);
+        }
+        self.session
+            .as_mut()
+            .ok_or_else(|| "predictor session missing".into())
+    }
+
+    pub fn compute_surprise(
+        &mut self,
+        z_pre: &[f32],
+        action: &str,
+        z_post: &[f32],
+    ) -> Result<RustLatentSurprise, String> {
+        let t0 = Instant::now();
+        if z_pre.len() != 384 || z_post.len() != 384 {
+            return Err(format!(
+                "expected 384-dim embeddings, got {} and {}",
+                z_pre.len(),
+                z_post.len()
+            ));
+        }
+        let mut concat = Vec::with_capacity(384 + ACTION_VEC_DIM);
+        concat.extend_from_slice(z_pre);
+        concat.extend_from_slice(&encode_action_vec_16(action));
+
+        let threshold = self.surprise_threshold;
+        let input_tensor = Tensor::from_array(([1usize, 384 + ACTION_VEC_DIM], concat))
+            .map_err(|e| format!("predictor input tensor failed: {e}"))?;
+        let sess = self.ensure_session()?;
+        let outputs = sess
+            .run(ort::inputs![input_tensor])
+            .map_err(|e| format!("predictor run failed: {e}"))?;
+        let (_, pred_data) = outputs[0]
+            .try_extract_tensor::<f32>()
+            .map_err(|e| format!("predictor extract failed: {e}"))?;
+        let mut z_pred = pred_data.to_vec();
+        l2_normalize(&mut z_pred);
+
+        let surprise = cosine_distance(&z_pred, z_post);
+        Ok(RustLatentSurprise {
+            surprise,
+            anomalous: surprise > threshold,
+            elapsed_ms: t0.elapsed().as_secs_f32() * 1000.0,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{ctc_greedy_decode, RustDinov2Verifier, RustSileroVad};
+    use super::{
+        ctc_greedy_decode, encode_action_vec_16, RustDinov2Verifier, RustLatentPredictor,
+        RustSileroVad, ACTION_VEC_DIM,
+    };
     use image::{codecs::jpeg::JpegEncoder, ColorType, RgbImage};
     use std::collections::HashMap;
     use std::io::Cursor;
@@ -723,5 +877,24 @@ mod tests {
             let txt = asr.transcribe_pcm16(&pcm).unwrap();
             assert!(txt.len() <= 64);
         }
+    }
+
+    #[test]
+    fn action_vector_encoding_and_predictor_missing_check_work() {
+        let v_click = encode_action_vec_16("click 960 540");
+        assert_eq!(v_click.len(), ACTION_VEC_DIM);
+        assert_eq!(v_click[0], 1.0);
+        assert!((v_click[10] - 0.5).abs() < 1e-3);
+        assert!((v_click[11] - 0.5).abs() < 1e-3);
+
+        let v_hk = encode_action_vec_16("hotkey ctrl+s");
+        assert_eq!(v_hk[7], 1.0);
+        assert_eq!(v_hk[15], 1.0);
+
+        let pred = RustLatentPredictor::new(
+            Some(std::path::PathBuf::from("nonexistent_predictor.onnx")),
+            0.45,
+        );
+        assert!(!pred.is_model_present());
     }
 }

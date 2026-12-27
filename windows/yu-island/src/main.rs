@@ -8,6 +8,7 @@ mod dpapi_store;
 mod dxgi_capture;
 mod llm_client;
 mod macro_engine;
+mod mcp_server;
 mod ort_engine;
 mod rust_brain;
 mod session_bridge;
@@ -32,7 +33,7 @@ use brain_supervisor::BrainSupervisor;
 use dpapi_store::{load_local_settings, save_local_settings};
 use llm_client::DirectLlmConfig;
 use macro_engine::{default_macros_path, match_local_macro, record_macro_failure};
-use rust_brain::run_standalone_rust_goal;
+use rust_brain::{run_standalone_rust_goal, run_watch_sentinel};
 use session_bridge::{assess_command_risk, spawn_session_worker, IslandSnapshot, SessionBridge};
 use win32_island::{
     acquire_single_instance, configure_floating_window, focus_island_window,
@@ -92,8 +93,18 @@ async fn send_user_text(
         return Ok(());
     }
 
-    // 1. 纯 Rust 本地 Macro 快路径（仅 drive 模式且无高危动作时直接毫秒级回放）
+    // 0. 盯屏模式：启动零成本 WinRT OCR 视觉哨兵（0 Token / 0 VRAM）
     let snap = state.bridge.current_snapshot();
+    if snap.interaction_mode == "watch" {
+        let app_bg = app.clone();
+        let bridge_bg = state.bridge.clone();
+        tauri::async_runtime::spawn(async move {
+            run_watch_sentinel(app_bg, bridge_bg, clean).await;
+        });
+        return Ok(());
+    }
+
+    // 1. 纯 Rust 本地 Macro 快路径（仅 drive 模式且无高危动作时直接毫秒级回放）
     if snap.interaction_mode == "drive" {
         let macros_path = default_macros_path();
         if let Some(entry) = match_local_macro(&macros_path, &clean, 2) {
@@ -363,6 +374,10 @@ async fn quit_island(app: AppHandle, state: tauri::State<'_, AppContext>) -> Res
 
 fn main() {
     let args: Vec<String> = env::args().collect();
+    if args.iter().any(|a| a == "--mcp") {
+        mcp_server::run_mcp_stdio_server();
+        return;
+    }
     if args.iter().any(|a| a == "--bench") {
         let out_path = args
             .windows(2)

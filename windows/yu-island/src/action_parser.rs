@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParsedAction {
     Say(String),
@@ -5,6 +7,41 @@ pub enum ParsedAction {
     Noop,
     Wait(u64),
     Wire(String),
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AnchorRegistry {
+    coords: HashMap<String, (i32, i32)>,
+}
+
+impl AnchorRegistry {
+    pub fn from_map(coords: HashMap<String, (i32, i32)>) -> Self {
+        Self { coords }
+    }
+
+    #[cfg(test)]
+    pub fn insert(&mut self, handle: String, xy: (i32, i32)) {
+        self.coords.insert(handle.to_ascii_lowercase(), xy);
+    }
+
+    pub fn get(&self, handle: &str) -> Option<(i32, i32)> {
+        self.coords.get(&handle.to_ascii_lowercase()).copied()
+    }
+}
+
+/// Resolve structured handle commands such as `click @u3` or `double_click @t2` into pixel coordinates.
+pub fn resolve_anchor_command(raw: &str, registry: &AnchorRegistry) -> String {
+    let trimmed = raw.trim();
+    let parts: Vec<&str> = trimmed.split_whitespace().collect();
+    if parts.len() == 2 && parts[1].starts_with('@') {
+        let verb = parts[0].to_ascii_lowercase();
+        if matches!(verb.as_str(), "click" | "double_click" | "right_click" | "move") {
+            if let Some((x, y)) = registry.get(parts[1]) {
+                return format!("{verb} {x} {y}");
+            }
+        }
+    }
+    trimmed.to_string()
 }
 
 fn unquote(s: &str) -> String {
@@ -51,7 +88,7 @@ pub fn parse_action_line(raw: &str) -> Option<ParsedAction> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_action_line, ParsedAction};
+    use super::{parse_action_line, resolve_anchor_command, AnchorRegistry, ParsedAction};
 
     #[test]
     fn parser_handles_say_done_wait_and_wire_actions() {
@@ -66,5 +103,18 @@ mod tests {
             Some(ParsedAction::Wire("click 640 360".into()))
         );
         assert_eq!(parse_action_line("```text"), None);
+    }
+
+    #[test]
+    fn anchor_registry_resolves_uia_and_ocr_handles() {
+        let mut reg = AnchorRegistry::default();
+        reg.insert("@u2".into(), (320, 180));
+        reg.insert("@t5".into(), (910, 540));
+        assert_eq!(resolve_anchor_command("click @u2", &reg), "click 320 180");
+        assert_eq!(
+            resolve_anchor_command("double_click @T5", &reg),
+            "double_click 910 540"
+        );
+        assert_eq!(resolve_anchor_command("click 100 200", &reg), "click 100 200");
     }
 }

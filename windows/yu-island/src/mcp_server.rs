@@ -1,0 +1,592 @@
+use std::collections::HashMap;
+use std::io::{self, BufRead, Write};
+
+use base64::Engine as _;
+use serde_json::{json, Value};
+
+use crate::action_parser::{resolve_anchor_command, AnchorRegistry};
+use crate::dxgi_capture::{capture_screen_with_fallback, DxgiScreenCapturer};
+use crate::macro_engine::{default_macros_path, match_local_macro};
+use crate::ort_engine::{RustDinov2Verifier, RustLatentPredictor};
+use crate::session_bridge::assess_command_risk;
+use crate::win32_island::foreground_window_title;
+use crate::win_input::{execute_wire_command, FrameMapping};
+use crate::win_uia::capture_foreground_uia_anchors;
+use crate::winrt_ocr::extract_som_markers_from_jpeg;
+
+const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
+
+struct McpState {
+    dxgi_slot: Option<DxgiScreenCapturer>,
+    last_frame_jpg: Option<Vec<u8>>,
+    last_mapping: Option<FrameMapping>,
+    anchors: AnchorRegistry,
+    verifier: RustDinov2Verifier,
+    predictor: RustLatentPredictor,
+}
+
+impl McpState {
+    fn new() -> Self {
+        Self {
+            dxgi_slot: None,
+            last_frame_jpg: None,
+            last_mapping: None,
+            anchors: AnchorRegistry::default(),
+            verifier: RustDinov2Verifier::new(None, 60, 0.06),
+            predictor: RustLatentPredictor::new(None, 0.45),
+        }
+    }
+}
+
+fn tool_definitions() -> Value {
+    json!([
+        {
+            "name": "desktop_observe",
+            "description": "Capture the current Windows desktop via DXGI/GDI and extract structured IUIAutomation controls (@u1..) and zero-VRAM WinRT OCR text anchors (@t1..).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "include_image": {
+                        "type": "boolean",
+                        "description": "Include base64-encoded JPEG screenshot in the response (default: false to save tokens)."
+                    },
+                    "capture_mode": {
+                        "type": "string",
+                        "enum": ["primary", "active_window", "display"],
+                        "description": "Screen capture scope (default: primary)."
+                    },
+                    "max_edge": {
+                        "type": "integer",
+                        "description": "Max image edge in pixels (default: 1280)."
+                    }
+                }
+            }
+        },
+        {
+            "name": "desktop_act",
+            "description": "Execute a Windows desktop action (supports @uN / @tN handles from desktop_observe, e.g. 'click @u3', or raw wire commands like 'click 640 360', 'type \"hello\"', 'hotkey ctrl+s', 'press enter'). Enforces Rust high-risk safety gate by default.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "command": {
+                        "type": "string",
+                        "description": "Action command to execute."
+                    },
+                    "dry_run": {
+                        "type": "boolean",
+                        "description": "Validate and resolve handles without injecting real input (default: false)."
+                    },
+                    "allow_high_risk": {
+                        "type": "boolean",
+                        "description": "Explicitly bypass the Rust high-risk gate (default: false)."
+                    }
+                },
+                "required": ["command"]
+            }
+        },
+        {
+            "name": "desktop_verify_latent",
+            "description": "Capture a post-action frame and compute zero-VRAM DINOv2-small semantic drift (and Mini-JEPA surprise when latent_predictor.onnx is installed) against the last observed frame.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "description": "Optional action command just executed (used for local focus patch and Mini-JEPA surprise)."
+                    }
+                }
+            }
+        },
+        {
+            "name": "desktop_macro",
+            "description": "Match or execute a zero-VLM local macro recorded by yu-control.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "goal": {
+                        "type": "string",
+                        "description": "Natural language task description to match against local macros."
+                    },
+                    "execute": {
+                        "type": "boolean",
+                        "description": "Execute matched macro immediately (default: false, inspect only)."
+                    }
+                },
+                "required": ["goal"]
+            }
+        },
+        {
+            "name": "desktop_watch_check",
+            "description": "Zero-token visual sentinel check: inspect foreground window title and WinRT OCR text for any target keywords.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "keywords": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Keywords to search for on screen (case-insensitive)."
+                    }
+                },
+                "required": ["keywords"]
+            }
+        }
+    ])
+}
+
+fn handle_tool_call(name: &str, args: &Value, state: &mut McpState) -> Value {
+    match name {
+        "desktop_observe" => {
+            let include_image = args
+                .get("include_image")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let mode = args
+                .get("capture_mode")
+                .and_then(Value::as_str)
+                .unwrap_or("primary");
+            let max_edge = args
+                .get("max_edge")
+                .and_then(Value::as_u64)
+                .unwrap_or(1280)
+                .clamp(640, 1920) as u32;
+
+            let frame = match capture_screen_with_fallback(&mut state.dxgi_slot, mode, 0, max_edge, 64) {
+                Ok(f) => f,
+                Err(e) => {
+                    return json!({
+                        "isError": true,
+                        "content": [{ "type": "text", "text": format!("Screen capture failed: {e}") }]
+                    });
+                }
+            };
+
+            let fg_title = foreground_window_title();
+            let uia = capture_foreground_uia_anchors(frame.mapping, 32, 120);
+            let ocr = extract_som_markers_from_jpeg(&frame.jpeg_bytes, 48);
+
+            let mut map: HashMap<String, (i32, i32)> = HashMap::new();
+            let mut uia_items = Vec::with_capacity(uia.len());
+            for (idx, a) in uia.iter().enumerate() {
+                let handle = format!("@u{}", idx + 1);
+                map.insert(handle.clone(), (a.cx, a.cy));
+                uia_items.push(json!({
+                    "handle": handle,
+                    "role": a.role,
+                    "name": a.name,
+                    "x": a.cx,
+                    "y": a.cy
+                }));
+            }
+
+            let mut ocr_items = Vec::with_capacity(ocr.len());
+            for (idx, m) in ocr.iter().enumerate() {
+                let handle = format!("@t{}", idx + 1);
+                map.insert(handle.clone(), (m.cx, m.cy));
+                ocr_items.push(json!({
+                    "handle": handle,
+                    "text": m.text,
+                    "x": m.cx,
+                    "y": m.cy
+                }));
+            }
+
+            state.anchors = AnchorRegistry::from_map(map);
+            state.last_mapping = Some(frame.mapping);
+            state.last_frame_jpg = Some(frame.jpeg_bytes.clone());
+
+            let summary = json!({
+                "backend": frame.backend,
+                "foreground_window": fg_title,
+                "frame_w": frame.mapping.frame_w,
+                "frame_h": frame.mapping.frame_h,
+                "uia_controls": uia_items,
+                "ocr_anchors": ocr_items
+            });
+
+            let mut content = vec![json!({
+                "type": "text",
+                "text": serde_json::to_string_pretty(&summary).unwrap_or_default()
+            })];
+            if include_image {
+                let b64 = base64::engine::general_purpose::STANDARD.encode(&frame.jpeg_bytes);
+                content.push(json!({
+                    "type": "image",
+                    "data": b64,
+                    "mimeType": "image/jpeg"
+                }));
+            }
+            json!({ "content": content })
+        }
+
+        "desktop_act" => {
+            let raw_cmd = args
+                .get("command")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if raw_cmd.is_empty() {
+                return json!({
+                    "isError": true,
+                    "content": [{ "type": "text", "text": "Missing required parameter: command" }]
+                });
+            }
+            let dry_run = args.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
+            let allow_high_risk = args
+                .get("allow_high_risk")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+
+            let resolved = resolve_anchor_command(raw_cmd, &state.anchors);
+            let fg_title = foreground_window_title();
+            if !dry_run && !allow_high_risk {
+                if let Some((risk_title, detail)) = assess_command_risk(&resolved, &fg_title) {
+                    return json!({
+                        "isError": true,
+                        "content": [{
+                            "type": "text",
+                            "text": format!("BLOCKED by Rust high-risk gate ({risk_title}): {detail}. Resolved command: `{resolved}`. Pass allow_high_risk=true only with explicit user confirmation.")
+                        }]
+                    });
+                }
+            }
+
+            match execute_wire_command(&resolved, state.last_mapping, dry_run) {
+                Ok(()) => json!({
+                    "content": [{
+                        "type": "text",
+                        "text": serde_json::to_string(&json!({
+                            "ok": true,
+                            "dry_run": dry_run,
+                            "input": raw_cmd,
+                            "resolved": resolved,
+                            "foreground_window": fg_title
+                        })).unwrap_or_default()
+                    }]
+                }),
+                Err(e) => json!({
+                    "isError": true,
+                    "content": [{ "type": "text", "text": format!("Action failed: {e}") }]
+                }),
+            }
+        }
+
+        "desktop_verify_latent" => {
+            let Some(pre_jpg) = state.last_frame_jpg.clone() else {
+                return json!({
+                    "isError": true,
+                    "content": [{ "type": "text", "text": "No baseline frame cached. Call desktop_observe first." }]
+                });
+            };
+            let action = args.get("action").and_then(Value::as_str).unwrap_or("");
+            let post_frame = match capture_screen_with_fallback(&mut state.dxgi_slot, "primary", 0, 1280, 64) {
+                Ok(f) => f,
+                Err(e) => {
+                    return json!({
+                        "isError": true,
+                        "content": [{ "type": "text", "text": format!("Post-action capture failed: {e}") }]
+                    });
+                }
+            };
+
+            let focus_xy = extract_focus_norm_xy(action, state.last_mapping);
+            let delta = match state
+                .verifier
+                .compare_frames(&pre_jpg, &post_frame.jpeg_bytes, focus_xy)
+            {
+                Ok(d) => d,
+                Err(e) => {
+                    return json!({
+                        "isError": true,
+                        "content": [{ "type": "text", "text": format!("DINOv2 verification unavailable: {e}") }]
+                    });
+                }
+            };
+
+            let surprise = if !action.is_empty() && state.predictor.is_model_present() {
+                if let (Ok(e_pre), Ok(e_post)) = (
+                    state.verifier.encode_jpeg(&pre_jpg),
+                    state.verifier.encode_jpeg(&post_frame.jpeg_bytes),
+                ) {
+                    state
+                        .predictor
+                        .compute_surprise(&e_pre.cls, action, &e_post.cls)
+                        .ok()
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            state.last_frame_jpg = Some(post_frame.jpeg_bytes);
+            state.last_mapping = Some(post_frame.mapping);
+
+            let out = json!({
+                "global_distance": delta.global_distance,
+                "local_distance": delta.local_distance,
+                "effective_distance": delta.effective_distance,
+                "meaningful_change": delta.meaningful_change,
+                "elapsed_ms": delta.elapsed_ms,
+                "jepa_surprise": surprise.as_ref().map(|s| s.surprise),
+                "jepa_anomalous": surprise.as_ref().map(|s| s.anomalous),
+                "vram_mb": 0
+            });
+            json!({
+                "content": [{
+                    "type": "text",
+                    "text": serde_json::to_string_pretty(&out).unwrap_or_default()
+                }]
+            })
+        }
+
+        "desktop_macro" => {
+            let goal = args.get("goal").and_then(Value::as_str).unwrap_or("").trim();
+            let execute = args.get("execute").and_then(Value::as_bool).unwrap_or(false);
+            let macros_path = default_macros_path();
+            let Some(entry) = match_local_macro(&macros_path, goal, 2) else {
+                return json!({
+                    "content": [{ "type": "text", "text": json!({ "matched": false, "goal": goal }).to_string() }]
+                });
+            };
+            if execute {
+                let fg_title = foreground_window_title();
+                for cmd in &entry.actions {
+                    if let Some((risk_title, _)) = assess_command_risk(cmd, &fg_title) {
+                        return json!({
+                            "isError": true,
+                            "content": [{ "type": "text", "text": format!("Macro blocked by high-risk gate ({risk_title}): {cmd}") }]
+                        });
+                    }
+                    if let Err(e) = execute_wire_command(cmd, state.last_mapping, false) {
+                        return json!({
+                            "isError": true,
+                            "content": [{ "type": "text", "text": format!("Macro step `{cmd}` failed: {e}") }]
+                        });
+                    }
+                }
+            }
+            json!({
+                "content": [{
+                    "type": "text",
+                    "text": serde_json::to_string_pretty(&json!({
+                        "matched": true,
+                        "executed": execute,
+                        "goal": entry.raw_goal,
+                        "actions": entry.actions
+                    })).unwrap_or_default()
+                }]
+            })
+        }
+
+        "desktop_watch_check" => {
+            let keywords: Vec<String> = args
+                .get("keywords")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(|s| s.trim().to_ascii_lowercase())
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let frame = match capture_screen_with_fallback(&mut state.dxgi_slot, "primary", 0, 1280, 62) {
+                Ok(f) => f,
+                Err(e) => {
+                    return json!({
+                        "isError": true,
+                        "content": [{ "type": "text", "text": format!("Watch capture failed: {e}") }]
+                    });
+                }
+            };
+            let fg_title = foreground_window_title();
+            let ocr = extract_som_markers_from_jpeg(&frame.jpeg_bytes, 60);
+            let mut hits = Vec::new();
+            for kw in &keywords {
+                if fg_title.to_ascii_lowercase().contains(kw) {
+                    hits.push(json!({ "keyword": kw, "source": "window_title", "text": fg_title }));
+                }
+                for m in &ocr {
+                    if m.text.to_ascii_lowercase().contains(kw) {
+                        hits.push(json!({ "keyword": kw, "source": "ocr", "text": m.text, "x": m.cx, "y": m.cy }));
+                        break;
+                    }
+                }
+            }
+            json!({
+                "content": [{
+                    "type": "text",
+                    "text": serde_json::to_string_pretty(&json!({
+                        "triggered": !hits.is_empty(),
+                        "foreground_window": fg_title,
+                        "hits": hits
+                    })).unwrap_or_default()
+                }]
+            })
+        }
+
+        _ => json!({
+            "isError": true,
+            "content": [{ "type": "text", "text": format!("Unknown tool: {name}") }]
+        }),
+    }
+}
+
+fn extract_focus_norm_xy(action: &str, mapping: Option<FrameMapping>) -> Option<(f32, f32)> {
+    let parts: Vec<&str> = action.split_whitespace().collect();
+    if parts.len() >= 3 {
+        let verb = parts[0].to_ascii_lowercase();
+        if matches!(verb.as_str(), "click" | "double_click" | "right_click" | "move") {
+            if let (Ok(x), Ok(y)) = (parts[1].parse::<f32>(), parts[2].parse::<f32>()) {
+                let (fw, fh) = mapping
+                    .map(|m| (m.frame_w.max(1) as f32, m.frame_h.max(1) as f32))
+                    .unwrap_or((1280.0, 720.0));
+                return Some(((x / fw).clamp(0.0, 0.999), (y / fh).clamp(0.0, 0.999)));
+            }
+        }
+    }
+    None
+}
+
+fn handle_jsonrpc_message(req: &Value, state: &mut McpState) -> Option<Value> {
+    let id = req.get("id").cloned();
+    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+
+    match method {
+        "initialize" => Some(json!({
+            "jsonrpc": "2.0",
+            "id": id.unwrap_or(Value::Null),
+            "result": {
+                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "capabilities": {
+                    "tools": {}
+                },
+                "serverInfo": {
+                    "name": "yu-control",
+                    "version": env!("CARGO_PKG_VERSION")
+                }
+            }
+        })),
+        "notifications/initialized" => None,
+        "ping" => Some(json!({
+            "jsonrpc": "2.0",
+            "id": id.unwrap_or(Value::Null),
+            "result": {}
+        })),
+        "tools/list" => Some(json!({
+            "jsonrpc": "2.0",
+            "id": id.unwrap_or(Value::Null),
+            "result": {
+                "tools": tool_definitions()
+            }
+        })),
+        "tools/call" => {
+            let params = req.get("params").cloned().unwrap_or(Value::Null);
+            let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let result = handle_tool_call(tool_name, &args, state);
+            Some(json!({
+                "jsonrpc": "2.0",
+                "id": id.unwrap_or(Value::Null),
+                "result": result
+            }))
+        }
+        _ => id.map(|req_id| {
+            json!({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {
+                    "code": -32601,
+                    "message": format!("Method not found: {method}")
+                }
+            })
+        }),
+    }
+}
+
+/// Run native Rust MCP server over stdio JSON-RPC 2.0 (`yu-island.exe --mcp`).
+pub fn run_mcp_stdio_server() {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut out = io::BufWriter::new(stdout.lock());
+    let mut state = McpState::new();
+
+    for line in stdin.lock().lines() {
+        let Ok(raw) = line else {
+            break;
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let req: Value = match serde_json::from_str(trimmed) {
+            Ok(v) => v,
+            Err(e) => {
+                let err_resp = json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": { "code": -32700, "message": format!("Parse error: {e}") }
+                });
+                let _ = writeln!(out, "{err_resp}");
+                let _ = out.flush();
+                continue;
+            }
+        };
+        if let Some(resp) = handle_jsonrpc_message(&req, &mut state) {
+            let _ = writeln!(out, "{resp}");
+            let _ = out.flush();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mcp_initialize_and_tools_list_conform_to_jsonrpc() {
+        let mut state = McpState::new();
+        let init_req = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} });
+        let init_resp = handle_jsonrpc_message(&init_req, &mut state).expect("init response");
+        assert_eq!(init_resp["result"]["protocolVersion"], MCP_PROTOCOL_VERSION);
+        assert_eq!(init_resp["result"]["serverInfo"]["name"], "yu-control");
+
+        let list_req = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
+        let list_resp = handle_jsonrpc_message(&list_req, &mut state).expect("tools/list response");
+        let tools = list_resp["result"]["tools"].as_array().expect("tools array");
+        assert_eq!(tools.len(), 5);
+    }
+
+    #[test]
+    fn mcp_desktop_act_blocks_high_risk_and_resolves_handles_in_dry_run() {
+        let mut state = McpState::new();
+        let mut map = HashMap::new();
+        map.insert("@u3".to_string(), (420, 310));
+        state.anchors = AnchorRegistry::from_map(map);
+
+        let dry_req = json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "desktop_act",
+                "arguments": { "command": "click @u3", "dry_run": true }
+            }
+        });
+        let dry_resp = handle_jsonrpc_message(&dry_req, &mut state).expect("dry response");
+        let txt = dry_resp["result"]["content"][0]["text"].as_str().unwrap_or("");
+        assert!(txt.contains("click 420 310"), "unexpected dry response: {txt}");
+
+        let risk_req = json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "desktop_act",
+                "arguments": { "command": "hotkey alt+f4", "dry_run": false }
+            }
+        });
+        let risk_resp = handle_jsonrpc_message(&risk_req, &mut state).expect("risk response");
+        assert_eq!(risk_resp["result"]["isError"], true);
+    }
+}

@@ -1,14 +1,15 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::json;
 use tauri::{AppHandle, Emitter};
 
-use crate::action_parser::{parse_action_line, ParsedAction};
+use crate::action_parser::{parse_action_line, resolve_anchor_command, AnchorRegistry, ParsedAction};
 use crate::dxgi_capture::{capture_screen_with_fallback, DxgiScreenCapturer};
 use crate::llm_client::{stream_vision_actions, DirectLlmConfig};
 use crate::macro_engine::{default_macros_path, record_macro_success};
-use crate::ort_engine::RustDinov2Verifier;
+use crate::ort_engine::{RustDinov2Verifier, RustLatentPredictor};
 use crate::session_bridge::{assess_command_risk, SessionBridge};
 use crate::win32_island::foreground_window_title;
 use crate::win_input::execute_wire_command;
@@ -16,11 +17,11 @@ use crate::win_uia::{capture_foreground_uia_anchors, format_uia_context};
 use crate::winrt_ocr::{extract_som_markers_from_jpeg, format_som_context};
 
 const STANDALONE_SYSTEM_PROMPT: &str = "\
-你是 鱼control 纯 Rust 原生桌面智能体。根据当前桌面截图、UIA 控件坐标与 WinRT OCR 坐标锚点，逐行输出极简动作指令：
+你是 鱼control 纯 Rust 原生桌面智能体。根据当前桌面截图、UIA 控件句柄 (@u1..) 与 WinRT OCR 锚点 (@t1..)，逐行输出极简动作指令：
 可用指令（每行一条，不要输出解释文本）：
-- click X Y
-- double_click X Y
-- right_click X Y
+- click @u1 / click @t2 / click X Y
+- double_click @u1 / double_click X Y
+- right_click @u1 / right_click X Y
 - type \"文本\"
 - press enter / tab / esc / backspace
 - hotkey ctrl+c / ctrl+v / ctrl+s
@@ -44,6 +45,7 @@ pub async fn run_standalone_rust_goal(
         .map_err(|e| format!("Standalone HTTP client error: {e}"))?;
 
     let mut verifier = RustDinov2Verifier::new(None, 60, 0.06);
+    let mut predictor = RustLatentPredictor::new(None, 0.45);
     let mut executed_wires: Vec<String> = Vec::new();
     let mut step_notes: Vec<String> = Vec::new();
     let max_steps: usize = 6;
@@ -71,10 +73,21 @@ pub async fn run_standalone_rust_goal(
 
         let mapping = frame.mapping;
         let pre_jpg = frame.jpeg_bytes.clone();
-        let (uia_text, ocr_text) = tokio::task::spawn_blocking(move || {
+        let (uia_text, ocr_text, anchors) = tokio::task::spawn_blocking(move || {
             let uia = capture_foreground_uia_anchors(mapping, 28, 120);
             let ocr = extract_som_markers_from_jpeg(&pre_jpg, 42);
-            (format_uia_context(&uia), format_som_context(&ocr))
+            let mut reg_map: HashMap<String, (i32, i32)> = HashMap::new();
+            for (idx, a) in uia.iter().enumerate() {
+                reg_map.insert(format!("@u{}", idx + 1), (a.cx, a.cy));
+            }
+            for (idx, m) in ocr.iter().enumerate() {
+                reg_map.insert(format!("@t{}", idx + 1), (m.cx, m.cy));
+            }
+            (
+                format_uia_context(&uia),
+                format_som_context(&ocr),
+                AnchorRegistry::from_map(reg_map),
+            )
         })
         .await
         .unwrap_or_default();
@@ -132,6 +145,7 @@ pub async fn run_standalone_rust_goal(
 
         let mut finished = false;
         let mut ran_wire_in_step = false;
+        let mut last_wire_cmd = String::new();
         for act in parsed_actions {
             match act {
                 ParsedAction::Say(text) => {
@@ -158,7 +172,8 @@ pub async fn run_standalone_rust_goal(
                 ParsedAction::Wait(ms) => {
                     tokio::time::sleep(Duration::from_millis(ms)).await;
                 }
-                ParsedAction::Wire(line) => {
+                ParsedAction::Wire(raw_line) => {
+                    let line = resolve_anchor_command(&raw_line, &anchors);
                     let cur_snap = bridge.current_snapshot();
                     let is_dry = cur_snap.interaction_mode != "drive";
                     if !is_dry && cur_snap.confirm_high_risk {
@@ -186,6 +201,7 @@ pub async fn run_standalone_rust_goal(
                             if !is_dry {
                                 executed_wires.push(line.clone());
                             }
+                            last_wire_cmd = line.clone();
                             ran_wire_in_step = true;
                             step_notes.push(format!("已执行 `{line}`"));
                         }
@@ -218,17 +234,33 @@ pub async fn run_standalone_rust_goal(
             .await
             {
                 if let Ok(delta) = verifier.compare_frames(&frame.jpeg_bytes, &post_fr.jpeg_bytes, None) {
-                    step_notes.push(format!(
+                    let mut note = format!(
                         "DINOv2 语义变化={:.3} ({})",
                         delta.effective_distance,
                         if delta.meaningful_change { "界面已更新" } else { "界面无明显变化" }
-                    ));
+                    );
+                    if !last_wire_cmd.is_empty() && predictor.is_model_present() {
+                        if let (Ok(e_pre), Ok(e_post)) = (
+                            verifier.encode_jpeg(&frame.jpeg_bytes),
+                            verifier.encode_jpeg(&post_fr.jpeg_bytes),
+                        ) {
+                            if let Ok(surp) = predictor.compute_surprise(&e_pre.cls, &last_wire_cmd, &e_post.cls) {
+                                note.push_str(&format!(
+                                    "；JEPA 惊奇度={:.3}{}",
+                                    surp.surprise,
+                                    if surp.anomalous { " (异常跳变，请复查弹窗/落点)" } else { "" }
+                                ));
+                            }
+                        }
+                    }
+                    step_notes.push(note);
                 }
             }
         }
     }
 
     verifier.unload();
+    predictor.unload();
     {
         let mut snap = bridge.snapshot.lock().unwrap();
         snap.active_task.clear();
@@ -240,4 +272,87 @@ pub async fn run_standalone_rust_goal(
     }
     let _ = app.emit_to("island", "island://state", bridge.current_snapshot());
     Ok(())
+}
+
+/// Zero-token visual sentinel for `watch` mode: monitors foreground title and WinRT OCR keywords.
+pub async fn run_watch_sentinel(
+    app: AppHandle,
+    bridge: Arc<SessionBridge>,
+    raw_query: String,
+) {
+    let cleaned = raw_query
+        .trim()
+        .trim_start_matches("盯屏:")
+        .trim_start_matches("盯屏：")
+        .trim_start_matches("watch:")
+        .trim();
+    let keywords: Vec<String> = cleaned
+        .split(|c: char| matches!(c, ',' | '，' | '、' | ';' | '；' | '|'))
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if keywords.is_empty() {
+        return;
+    }
+
+    {
+        let mut snap = bridge.snapshot.lock().unwrap();
+        snap.phase = "working".into();
+        snap.status_label = "WATCH_SENTINEL".into();
+        snap.active_task = format!("盯屏哨兵：{}", keywords.join(" / "));
+    }
+    let _ = app.emit_to("island", "island://state", bridge.current_snapshot());
+    let _ = app.emit_to(
+        "island",
+        "island://bubble",
+        json!({
+            "text": format!("零成本盯屏哨兵已启动，监控关键词：{}（切换模式或双击 Esc 退出）", keywords.join(" / ")),
+            "kind": "reply"
+        }),
+    );
+
+    // Poll up to 10 minutes (300 ticks * 2s), 0 API tokens, 0 VRAM
+    for _ in 0..300 {
+        let cur = bridge.current_snapshot();
+        if cur.interaction_mode != "watch" || cur.active_task.is_empty() {
+            break;
+        }
+        let kws = keywords.clone();
+        let hit = tokio::task::spawn_blocking(move || {
+            let mut slot: Option<DxgiScreenCapturer> = None;
+            let frame = capture_screen_with_fallback(&mut slot, "primary", 0, 1280, 62).ok()?;
+            let fg = foreground_window_title();
+            let fg_low = fg.to_ascii_lowercase();
+            for kw in &kws {
+                if fg_low.contains(kw) {
+                    return Some((kw.clone(), format!("窗口标题命中：{fg}")));
+                }
+            }
+            let ocr = extract_som_markers_from_jpeg(&frame.jpeg_bytes, 60);
+            for kw in &kws {
+                if let Some(m) = ocr.iter().find(|m| m.text.to_ascii_lowercase().contains(kw)) {
+                    return Some((kw.clone(), format!("屏幕文字命中：{}", m.text)));
+                }
+            }
+            None
+        })
+        .await
+        .ok()
+        .flatten();
+
+        if let Some((kw, detail)) = hit {
+            let msg = format!("盯屏触发 [{kw}]：{detail}");
+            bridge.tts.speak(&msg);
+            let _ = app.emit_to("island", "island://bubble", json!({ "text": msg, "kind": "reply" }));
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+
+    {
+        let mut snap = bridge.snapshot.lock().unwrap();
+        snap.active_task.clear();
+        snap.phase = if snap.live_mic { "idle".into() } else { "paused".into() };
+    }
+    let _ = app.emit_to("island", "island://state", bridge.current_snapshot());
 }
