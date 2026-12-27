@@ -110,7 +110,11 @@ class UnifiedDualModeLLM:
         sys_proxy = _resolve_system_proxy(self.cfg.base_url)
         client_kwargs: dict[str, Any] = {
             "timeout": httpx.Timeout(self.cfg.timeout_s, connect=10.0),
-            "limits": httpx.Limits(max_keepalive_connections=4, keepalive_expiry=15.0),
+            # Disable idle keepalive reuse when going through local HTTP proxy to avoid half-closed TLS ConnectError
+            "limits": httpx.Limits(
+                max_keepalive_connections=0 if sys_proxy else 4,
+                keepalive_expiry=15.0,
+            ),
         }
         if sys_proxy:
             client_kwargs["proxy"] = sys_proxy
