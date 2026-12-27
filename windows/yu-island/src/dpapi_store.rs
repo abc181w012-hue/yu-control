@@ -91,7 +91,9 @@ pub fn load_local_settings(data_dir: &Path) -> Map<String, Value> {
     let Ok(raw) = fs::read_to_string(&path) else {
         return Map::new();
     };
-    let Ok(Value::Object(mut obj)) = serde_json::from_str::<Value>(&raw) else {
+    let Ok(Value::Object(mut obj)) =
+        serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}'))
+    else {
         return Map::new();
     };
     for &key in SENSITIVE_KEYS {

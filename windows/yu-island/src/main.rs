@@ -444,8 +444,8 @@ fn main() {
                 .resizable(false)
                 .focused(false)
                 .build()?;
-                let _ = overlay_win.set_size(Size::Physical(PhysicalSize::new(vw as u32, vh as u32)));
-                let _ = overlay_win.set_position(Position::Physical(PhysicalPosition::new(vx, vy)));
+                let _ = overlay_win.set_size(Size::Physical(PhysicalSize::new(vw as u32, (vh + 2) as u32)));
+                let _ = overlay_win.set_position(Position::Physical(PhysicalPosition::new(vx, vy - 2)));
 
                 let island_win = WebviewWindowBuilder::new(
                     app,
@@ -470,7 +470,7 @@ fn main() {
                 let phys_h = ((ISLAND_STAGE_HEIGHT as f64) * scale).round() as i32;
                 let pos_x = ((screen_w - phys_w) / 2).max(0);
                 let _ = island_win.set_size(Size::Physical(PhysicalSize::new(phys_w as u32, phys_h as u32)));
-                let _ = island_win.set_position(Position::Physical(PhysicalPosition::new(pos_x, 0)));
+                let _ = island_win.set_position(Position::Physical(PhysicalPosition::new(pos_x, -2)));
 
                 configure_floating_window(overlay_hwnd, true, init_stealth);
                 configure_floating_window(island_hwnd, false, init_stealth);

@@ -188,11 +188,13 @@ pub fn configure_floating_window(raw_hwnd: isize, permanent_click_through: bool,
             &color_none as *const u32 as *const core::ffi::c_void,
             core::mem::size_of::<u32>() as u32,
         );
+        // Windows 11 上 DwmExtendFrameIntoClientArea(-1) 会在无边框窗口顶部绘制 1px 亮色玻璃线，
+        // Tauri 2 transparent(true) 使用 DirectComposition 合成透明通道，传 0 边距即可彻底消除顶边线。
         let margins = MARGINS {
-            cxLeftWidth: -1,
-            cxRightWidth: -1,
-            cyTopHeight: -1,
-            cyBottomHeight: -1,
+            cxLeftWidth: 0,
+            cxRightWidth: 0,
+            cyTopHeight: 0,
+            cyBottomHeight: 0,
         };
         let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
 
