@@ -12,6 +12,7 @@ mod llm_client;
 mod macro_engine;
 mod mcp_server;
 mod memory_store;
+mod office_engine;
 mod ort_engine;
 mod rust_brain;
 mod session_bridge;

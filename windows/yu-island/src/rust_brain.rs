@@ -17,6 +17,7 @@ use crate::llm_client::{
     DirectLlmConfig, SpecialistKind,
 };
 use crate::macro_engine::{default_macros_path, record_macro_success};
+use crate::office_engine::generate_office_artifact;
 use crate::ort_engine::{RustDinov2Verifier, RustLatentPredictor};
 use crate::session_bridge::{assess_command_risk, SessionBridge};
 use crate::win32_island::foreground_window_title;
@@ -81,9 +82,74 @@ const SVG_SPECIALIST_PROMPT: &str = "\
 </svg>
 请按同等几何精度与对称美学，根据用户主题全新创作。";
 
+const PPT_SPECIALIST_PROMPT: &str = "\
+你是咨询公司级 PPT 演示文稿架构师。严格输出纯 JSON 对象（不要解释文字），包含 5-7 页高信息密度幻灯片，禁止空洞套话：
+{
+  \"title\": \"主标题\",
+  \"subtitle\": \"副标题\",
+  \"theme\": \"obsidian\",
+  \"slides\": [
+    {\"layout\": \"cover\", \"title\": \"主标题\", \"subtitle\": \"副标题\", \"meta\": \"2026 年度方案\"},
+    {\"layout\": \"metrics\", \"title\": \"核心量化成果\", \"metrics\": [{\"label\": \"指标名\", \"value\": \"99.2%\", \"detail\": \"说明\"}]},
+    {\"layout\": \"two_column\", \"title\": \"现状痛点与重构方案\", \"left\": {\"heading\": \"现状痛点\", \"bullets\": [\"点1\"]}, \"right\": {\"heading\": \"解决方案\", \"bullets\": [\"点1\"]}},
+    {\"layout\": \"timeline\", \"title\": \"实施路线图\", \"steps\": [{\"title\": \"阶段1\", \"detail\": \"说明\"}]},
+    {\"layout\": \"table\", \"title\": \"关键数据对比\", \"headers\": [\"维度\", \"旧方案\", \"新方案\"], \"rows\": [[\"耗时\", \"3s\", \"64ms\"]]},
+    {\"layout\": \"bullets\", \"title\": \"下一步行动\", \"bullets\": [\"行动1\"]}
+  ]
+}";
+
+const DOC_SPECIALIST_PROMPT: &str = "\
+你是资深行业研究员与专业写手。严格输出纯 JSON 对象（不要解释文字），观点锋利、数据具体、杜绝「综上所述/随着科技发展」等 AI 套话：
+{
+  \"title\": \"文档标题\",
+  \"summary\": \"三句话以内高密度核心结论\",
+  \"sections\": [
+    {
+      \"heading\": \"一、核心背景与问题拆解\",
+      \"paragraphs\": [\"逻辑严密、有具体事实支撑的段落\"],
+      \"bullets\": [\"可执行要点1\", \"可执行要点2\"],
+      \"table\": {\"headers\": [\"维度\", \"指标\"], \"rows\": [[\"项1\", \"值1\"]]}
+    }
+  ]
+}";
+
+const EXCEL_SPECIALIST_PROMPT: &str = "\
+你是高级财务与数据分析师。严格输出纯 JSON 对象（不要解释文字），支持原生 Excel 公式（如 =SUM(B2:B5)）与自动内嵌图表：
+{
+  \"title\": \"报表标题\",
+  \"sheets\": [
+    {
+      \"name\": \"汇总表\",
+      \"headers\": [\"项目\", \"Q1\", \"Q2\", \"合计\"],
+      \"rows\": [[\"研发\", 120, 150, \"=SUM(B2:C2)\"], [\"总计\", \"=SUM(B2:B2)\", \"=SUM(C2:C2)\", \"=SUM(D2:D2)\"]],
+      \"chart\": true,
+      \"chart_title\": \"季度对比\"
+    }
+  ]
+}";
+
+fn extract_json_object(raw: &str) -> Result<serde_json::Value, String> {
+    let t = raw.trim();
+    let s = t.find('{').ok_or_else(|| "JSON start `{` not found".to_string())?;
+    let e = t.rfind('}').ok_or_else(|| "JSON end `}` not found".to_string())?;
+    serde_json::from_str::<serde_json::Value>(&t[s..=e]).map_err(|err| format!("JSON parse failed: {err}"))
+}
+
 fn detect_specialist_intent(goal: &str, fg_title: &str) -> Option<SpecialistKind> {
     let g = goal.to_ascii_lowercase();
     let fg = fg_title.to_ascii_lowercase();
+    if ["ppt", "幻灯片", "演示文稿", "汇报课件", "deck"].iter().any(|w| g.contains(w)) {
+        return Some(SpecialistKind::Ppt);
+    }
+    if ["excel", "xlsx", "表格", "财务表", "统计表", "预算表", "报表"].iter().any(|w| g.contains(w)) {
+        return Some(SpecialistKind::Excel);
+    }
+    if ["word", "docx", "写一篇", "写份", "撰写", "方案书", "报告", "总结", "文章", "公文", "演讲稿"]
+        .iter()
+        .any(|w| g.contains(w))
+    {
+        return Some(SpecialistKind::Doc);
+    }
     let cad_words = [
         "cad", "dxf", "dwg", "平面图", "户型", "机械图", "零件", "法兰", "支架", "立面图", "图纸", "工程图",
     ];
@@ -128,10 +194,12 @@ pub async fn run_standalone_rust_goal(
         {
             let mut snap = bridge.snapshot.lock().unwrap();
             snap.phase = "working".into();
-            snap.status_label = if kind == SpecialistKind::Cad {
-                "CAD_ENGINE".into()
-            } else {
-                "SVG_BRUSH".into()
+            snap.status_label = match kind {
+                SpecialistKind::Cad => "CAD_ENGINE".into(),
+                SpecialistKind::Svg => "SVG_BRUSH".into(),
+                SpecialistKind::Ppt => "PPT_STUDIO".into(),
+                SpecialistKind::Doc => "DOC_WRITER".into(),
+                SpecialistKind::Excel => "EXCEL_STUDIO".into(),
             };
             snap.active_task = goal.clone();
         }
@@ -255,6 +323,43 @@ pub async fn run_standalone_rust_goal(
                         "高精度 SVG 矢量图已生成（已通过越界校验与视觉自评）[{route_tag}] -> {svg_path}"
                     )
                 }
+            }
+            SpecialistKind::Ppt | SpecialistKind::Doc | SpecialistKind::Excel => {
+                let (sys_p, kind_str, label) = match kind {
+                    SpecialistKind::Ppt => (PPT_SPECIALIST_PROMPT, "ppt", "商业 PPT 演示文稿"),
+                    SpecialistKind::Doc => (DOC_SPECIALIST_PROMPT, "doc", "专业 Word/Markdown 文档"),
+                    _ => (EXCEL_SPECIALIST_PROMPT, "excel", "带公式与图表的 Excel 报表"),
+                };
+                let raw = direct_specialist_completion(
+                    &http,
+                    &routed_cfg,
+                    sys_p,
+                    &format!("请为以下办公/写作需求生成完整高质量结构化内容：{goal}"),
+                )
+                .await?;
+                let spec_val = extract_json_object(&raw)?;
+                let kind_owned = kind_str.to_string();
+                let res = tokio::task::spawn_blocking(move || {
+                    generate_office_artifact(&kind_owned, &spec_val, None)
+                })
+                .await
+                .map_err(|e| format!("Office join error: {e}"))??;
+                let primary_path = res
+                    .get("pptx_path")
+                    .or_else(|| res.get("docx_path"))
+                    .or_else(|| res.get("xlsx_path"))
+                    .or_else(|| res.get("html_path"))
+                    .or_else(|| res.get("md_path"))
+                    .or_else(|| res.get("csv_path"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                if !primary_path.is_empty() {
+                    let _ = std::process::Command::new("cmd")
+                        .args(["/C", "start", "", &primary_path])
+                        .spawn();
+                }
+                format!("{label}已生成 [{route_tag}] -> {primary_path}")
             }
         };
 

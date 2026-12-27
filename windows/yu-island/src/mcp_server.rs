@@ -12,6 +12,7 @@ use crate::dxgi_capture::{capture_screen_with_fallback, DxgiScreenCapturer};
 use crate::image_vectorizer::vectorize_image_file;
 use crate::macro_engine::{default_macros_path, match_local_macro};
 use crate::memory_store::{append_memory_entry, default_memory_path, search_memory};
+use crate::office_engine::generate_office_artifact;
 use crate::ort_engine::{RustDinov2Verifier, RustLatentPredictor};
 use crate::session_bridge::assess_command_risk;
 use crate::win32_island::foreground_window_title;
@@ -198,6 +199,42 @@ fn tool_definitions() -> Value {
                     "limit": { "type": "integer", "description": "Maximum results (default: 8)." }
                 },
                 "required": ["query"]
+            }
+        },
+        {
+            "name": "office_create_ppt",
+            "description": "Generate a styled 16:9 PowerPoint (.pptx) + interactive HTML deck supporting 6 commercial layouts (cover, metrics, two_column, timeline, table, bullets) and 3 themes (obsidian, executive, editorial).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "spec": { "type": "object", "description": "Presentation JSON spec with title, theme, and slides array." },
+                    "out_path": { "type": "string", "description": "Optional output .pptx path." }
+                },
+                "required": ["spec"]
+            }
+        },
+        {
+            "name": "office_create_doc",
+            "description": "Generate a structured Word (.docx) + Markdown (.md) report/article with executive summary, headings, paragraphs, bullets, and tables.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "spec": { "type": "object", "description": "Document JSON spec with title, summary, and sections array." },
+                    "out_path": { "type": "string", "description": "Optional output .docx path." }
+                },
+                "required": ["spec"]
+            }
+        },
+        {
+            "name": "office_create_excel",
+            "description": "Generate a styled Excel (.xlsx) workbook with frozen headers, zebra rows, auto-widths, native formulas, and embedded charts.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "spec": { "type": "object", "description": "Workbook JSON spec with title and sheets array." },
+                    "out_path": { "type": "string", "description": "Optional output .xlsx path." }
+                },
+                "required": ["spec"]
             }
         }
     ])
@@ -628,6 +665,33 @@ fn handle_tool_call(name: &str, args: &Value, state: &mut McpState) -> Value {
             })
         }
 
+        "office_create_ppt" | "office_create_doc" | "office_create_excel" => {
+            let kind = match name {
+                "office_create_ppt" => "ppt",
+                "office_create_doc" => "doc",
+                _ => "excel",
+            };
+            let Some(spec) = args.get("spec") else {
+                return json!({
+                    "isError": true,
+                    "content": [{ "type": "text", "text": "Missing required parameter: spec" }]
+                });
+            };
+            let out_path = args.get("out_path").and_then(Value::as_str);
+            match generate_office_artifact(kind, spec, out_path) {
+                Ok(val) => json!({
+                    "content": [{
+                        "type": "text",
+                        "text": serde_json::to_string_pretty(&val).unwrap_or_default()
+                    }]
+                }),
+                Err(e) => json!({
+                    "isError": true,
+                    "content": [{ "type": "text", "text": format!("Office {kind} generation failed: {e}") }]
+                }),
+            }
+        }
+
         _ => json!({
             "isError": true,
             "content": [{ "type": "text", "text": format!("Unknown tool: {name}") }]
@@ -757,7 +821,7 @@ mod tests {
         let list_req = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
         let list_resp = handle_jsonrpc_message(&list_req, &mut state).expect("tools/list response");
         let tools = list_resp["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 9);
+        assert_eq!(tools.len(), 12);
     }
 
     #[test]

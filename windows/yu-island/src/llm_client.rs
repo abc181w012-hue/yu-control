@@ -258,6 +258,9 @@ pub fn extract_openai_text(val: &Value) -> Option<String> {
 pub enum SpecialistKind {
     Cad,
     Svg,
+    Ppt,
+    Doc,
+    Excel,
 }
 
 /// Auto-discover a local specialist model hosted on LM Studio (`127.0.0.1:1234/v1/models`).
@@ -287,6 +290,9 @@ pub async fn discover_local_specialist_config(
     let preferred: &[&str] = match kind {
         SpecialistKind::Cad => &["cadmium", "cad-coder", "cadquery", "qwen2.5-coder", "deepseek-coder"],
         SpecialistKind::Svg => &["omnisvg", "starvector", "star-vector", "qwen2.5-coder", "qwen2.5-vl"],
+        SpecialistKind::Ppt | SpecialistKind::Doc | SpecialistKind::Excel => {
+            &["gpt-oss", "qwen2.5-vl", "gemma-4", "qwen2.5-coder"]
+        }
     };
     let chosen = preferred
         .iter()

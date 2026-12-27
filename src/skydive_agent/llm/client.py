@@ -396,7 +396,11 @@ class UnifiedDualModeLLM:
             "max_tokens": self.cfg.reflect_max_tokens,
         }
         base_low = (self.cfg.base_url or "").lower()
-        if "127.0.0.1" not in base_low and "localhost" not in base_low:
+        is_local_lmstudio = (":1234" in base_low) or (
+            self.cfg.dialect.lower() == "openai"
+            and ("127.0.0.1" in base_low or "localhost" in base_low)
+        )
+        if not is_local_lmstudio:
             payload["response_format"] = {"type": "json_object"}
         if self._supports_template_kwargs():
             template_kwargs: dict[str, Any] = {
