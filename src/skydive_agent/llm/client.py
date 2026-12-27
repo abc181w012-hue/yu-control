@@ -101,6 +101,7 @@ class UnifiedDualModeLLM:
         sys_proxy = _resolve_system_proxy(cfg.base_url)
         client_kwargs: dict[str, Any] = {
             "timeout": httpx.Timeout(cfg.timeout_s, connect=10.0),
+            "limits": httpx.Limits(max_keepalive_connections=6, keepalive_expiry=90.0),
         }
         if sys_proxy:
             client_kwargs["proxy"] = sys_proxy
@@ -311,7 +312,9 @@ class UnifiedDualModeLLM:
         return payload
 
     async def _ensure_dedup_probe(self) -> bool:
-        if self._is_anthropic_endpoint():
+        base_low = (self.cfg.base_url or "").lower()
+        is_local = "127.0.0.1" in base_low or "localhost" in base_low or "::1" in base_low
+        if self._is_anthropic_endpoint() or not is_local:
             self._dedup_checked = True
             self._dedup_enabled = False
             return False
