@@ -1115,8 +1115,8 @@ class SkydiveAppSession:
                 self.runtime._latest_frame = archived
             return
 
-        eff_min_ratio = max(ag.watch_min_change_ratio, 0.22) if self._consecutive_watch_noops >= 1 else ag.watch_min_change_ratio
-        eff_min_interval = max(ag.watch_min_interval_s, 12.0) if self._consecutive_watch_noops >= 1 else ag.watch_min_interval_s
+        eff_min_ratio = max(ag.watch_min_change_ratio, 0.22) if self._consecutive_watch_noops >= 3 else ag.watch_min_change_ratio
+        eff_min_interval = max(ag.watch_min_interval_s, 12.0) if self._consecutive_watch_noops >= 3 else ag.watch_min_interval_s
         if ratio < eff_min_ratio:
             return
         if (now - self._last_watch_at) < eff_min_interval:
