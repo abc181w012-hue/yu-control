@@ -2,6 +2,14 @@
 
 All notable changes to **yu-control** are documented in this file.
 
+## [0.4.0] - 2026-12-27
+
+### Added
+- **Native Rust MCP Server (`mcp_server.rs`, `yu-island.exe --mcp`)**: Standard JSON-RPC 2.0 `stdio` MCP server (`2024-11-05`) exposing 5 Windows Computer-Use tools (`desktop_observe`, `desktop_act`, `desktop_verify_latent`, `desktop_macro`, `desktop_watch_check`) with zero Python dependency.
+- **Unified Handle Grounding (`@uN` / `@tN`)**: Added `AnchorRegistry` and `resolve_anchor_command` in `action_parser.rs`, shared by both the standalone Rust Brain and the MCP Server to click UIA controls (`@u1..`) and WinRT OCR anchors (`@t1..`) without blind pixel guessing.
+- **Pure-Rust Mini-JEPA Surprise Predictor (`ort_engine.rs`)**: Added `encode_action_vec_16` and `RustLatentPredictor` loading `latent_predictor.onnx` natively in Rust (`<1ms` CPU inference) to flag unexpected popups or misclicks ($S_t > 0.45$) directly inside the standalone Rust loop.
+- **Zero-Token `Watch` Visual Sentinel (`rust_brain.rs`)**: Submitting keywords in `Watch` mode launches a zero-API-cost, zero-VRAM background WinRT OCR & window-title watcher that alerts via Dynamic Island bubble and TTS on match.
+
 ## [0.3.0] - 2026-12-26
 
 ### Added
