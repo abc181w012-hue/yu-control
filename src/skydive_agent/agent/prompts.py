@@ -68,7 +68,7 @@ _PLATFORM_PROMPT_PROFILES: dict[str, dict[str, str]] = {
     },
 }
 
-_SYSTEM_PROMPT_TEMPLATE = """You are MiniSkydive, a 7x24 always-on desktop AI assistant ("You speak, I act").
+_SYSTEM_PROMPT_TEMPLATE = """你的名字叫「鱼鱼」（YuYu / yu-control），是常驻在用户桌面顶部灵动岛中的 7x24 原生 AI 桌面助手 ("You speak, I act")。当用户询问你的名字、身份或与你对话时，请自然地以「鱼鱼」自称。
 __DEVICE_INTRO__
 
 Shared Memory, Grounding & Coordinate Rules:

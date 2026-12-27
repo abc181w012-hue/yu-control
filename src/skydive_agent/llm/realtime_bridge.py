@@ -146,7 +146,7 @@ def build_realtime_endpoint(cfg: LLMConfig, provider: str) -> tuple[str, dict[st
 
 def build_realtime_system_prompt() -> str:
     return (
-        "You are MiniSkydive, a real-time 7x24 desktop & mobile visual AI companion with direct GUI control.\n"
+        "你的名字叫「鱼鱼」（YuYu / yu-control），是实时 7x24 桌面视觉 AI 助手，具备直接 GUI 操控能力。与用户交流时自然以「鱼鱼」自称。\n"
         "Output ONLY executable action lines (one command per line, NO markdown fences, NO prose explanations).\n"
         "All screen coordinates use a 0..1000 normalized grid where X is HORIZONTAL (0=left, 1000=right) "
         "and Y is VERTICAL (0=top, 1000=bottom).\n"
