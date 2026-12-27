@@ -449,16 +449,22 @@ def create_excel_workbook(spec: dict[str, Any], out_path: str | Path | None = No
 
     from openpyxl.utils import get_column_letter
 
-    def _sanitize_formula(val: Any, row_idx: int, col_idx: int) -> Any:
+    def _sanitize_formula(val: Any, row_idx: int, col_idx: int, is_total_row: bool = False) -> Any:
         if not isinstance(val, str) or not val.strip().startswith("="):
             return val
         col_let = get_column_letter(col_idx)
         prev_let = get_column_letter(max(1, col_idx - 1))
+        raw_f = val.strip()
+        # Recover from non-ASCII hallucinated cell refs like =SUM(指挥端:C5)
+        if not raw_f.isascii():
+            if is_total_row and row_idx > 2:
+                return f"=SUM({col_let}2:{col_let}{row_idx - 1})"
+            return f"=SUM(B{row_idx}:{prev_let}{row_idx})"
         # Prevent self-referencing circular range like H2 -> =SUM(B2:H2)
         fixed = re.sub(
             rf"(?i)(:[A-Z]*){col_let}{row_idx}\b",
             f":{prev_let}{row_idx}",
-            val.strip(),
+            raw_f,
         )
         return fixed
 
@@ -498,11 +504,11 @@ def create_excel_workbook(spec: dict[str, Any], out_path: str | Path | None = No
                 rows.append(total_row)
 
         for ri, row in enumerate(rows, start=2):
-            clean_row = [_sanitize_formula(v, ri, ci) for ci, v in enumerate(row, start=1)]
-            ws.append(clean_row)
             is_total = ri == len(rows) + 1 and any(
-                k in str(clean_row[0] if clean_row else "").lower() for k in ("总计", "合计", "total")
+                k in str(row[0] if row else "").lower() for k in ("总计", "合计", "total")
             )
+            clean_row = [_sanitize_formula(v, ri, ci, is_total) for ci, v in enumerate(row, start=1)]
+            ws.append(clean_row)
             for ci in range(1, len(headers) + 1):
                 cell = ws.cell(row=ri, column=ci)
                 if is_total:

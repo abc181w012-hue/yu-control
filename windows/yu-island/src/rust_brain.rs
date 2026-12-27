@@ -267,9 +267,17 @@ pub async fn run_standalone_rust_goal(
         }
         let _ = app.emit_to("island", "island://state", bridge.current_snapshot());
 
-        let routed_cfg = discover_local_specialist_config(&http, kind)
-            .await
-            .unwrap_or_else(|| cfg.clone());
+        let base_low = cfg.base_url.to_ascii_lowercase();
+        let is_cloud_configured = !base_low.contains("127.0.0.1")
+            && !base_low.contains("localhost")
+            && !cfg.api_key.trim().is_empty();
+        let routed_cfg = if is_cloud_configured {
+            cfg.clone()
+        } else {
+            discover_local_specialist_config(&http, kind)
+                .await
+                .unwrap_or_else(|| cfg.clone())
+        };
         let route_tag = routed_cfg.model.clone();
 
         let outcome = match kind {
