@@ -17,6 +17,7 @@ use crate::llm_client::{
     DirectLlmConfig, SpecialistKind,
 };
 use crate::macro_engine::{default_macros_path, record_macro_success};
+use crate::memory_store::{default_memory_path, search_memory};
 use crate::office_engine::generate_office_artifact;
 use crate::ort_engine::{RustDinov2Verifier, RustLatentPredictor};
 use crate::session_bridge::{assess_command_risk, SessionBridge};
@@ -26,7 +27,8 @@ use crate::win_uia::{capture_foreground_uia_anchors, format_uia_context};
 use crate::winrt_ocr::{extract_som_markers_from_jpeg, format_som_context};
 
 const STANDALONE_SYSTEM_PROMPT: &str = "\
-你是 鱼control 纯 Rust 原生桌面智能体。根据当前桌面截图、UIA 控件句柄 (@u1..) 与 WinRT OCR 锚点 (@t1..)，逐行输出极简动作指令：
+你的名字叫「鱼鱼」（yu-control），是驻留在用户 Windows 桌面顶部灵动岛中的纯 Rust 原生桌面智能体。与用户对话或被问到身份/名字时，自然地以「鱼鱼」自称。
+根据当前桌面截图、UIA 控件句柄 (@u1..) 与 WinRT OCR 锚点 (@t1..)，逐行输出极简动作指令：
 可用指令（每行一条，不要输出解释文本）：
 - click @u1 / click @t2 / click X Y
 - double_click @u1 / double_click X Y
@@ -527,6 +529,13 @@ pub async fn run_standalone_rust_goal(
         }
         if !ocr_text.is_empty() {
             user_prompt.push_str(&ocr_text);
+        }
+        let mem_hits = search_memory(&default_memory_path(), &goal, None, None, 3);
+        if !mem_hits.is_empty() {
+            user_prompt.push_str("本地长期记忆：\n");
+            for hit in mem_hits {
+                user_prompt.push_str(&format!("- [{}] {}\n", hit.window_title, hit.snippet));
+            }
         }
         if !step_notes.is_empty() {
             user_prompt.push_str("已执行步骤反馈：\n");
