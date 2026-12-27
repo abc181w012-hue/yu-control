@@ -59,6 +59,28 @@ class DualModeLLM(Protocol):
     async def aclose(self) -> None: ...
 
 
+def _resolve_system_proxy(base_url: str) -> str | None:
+    """Resolve Windows/OS system proxy via urllib.request.getproxies() for non-loopback endpoints."""
+    low = (base_url or "").lower()
+    if "127.0.0.1" in low or "localhost" in low or "::1" in low:
+        return None
+    for env_key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        val = (os.environ.get(env_key) or "").strip()
+        if val:
+            return val
+    try:
+        import urllib.request
+        proxies = urllib.request.getproxies()
+        proxy = (proxies.get("https") or proxies.get("http") or "").strip()
+        if proxy:
+            if "://" not in proxy:
+                proxy = f"http://{proxy}"
+            return proxy
+    except Exception:
+        pass
+    return None
+
+
 class UnifiedDualModeLLM:
     def __init__(
         self,
@@ -71,9 +93,13 @@ class UnifiedDualModeLLM:
         self.session_id: str = session_id or f"s_{uuid.uuid4().hex[:16]}"
         _ensure_loopback_no_proxy()
         self._owns_client = http_client is None
-        self._client = http_client or httpx.AsyncClient(
-            timeout=httpx.Timeout(cfg.timeout_s, connect=10.0),
-        )
+        sys_proxy = _resolve_system_proxy(cfg.base_url)
+        client_kwargs: dict[str, Any] = {
+            "timeout": httpx.Timeout(cfg.timeout_s, connect=10.0),
+        }
+        if sys_proxy:
+            client_kwargs["proxy"] = sys_proxy
+        self._client = http_client or httpx.AsyncClient(**client_kwargs)
         self.last_usage: dict[str, Any] = {}
         self.last_ttft_ms: float | None = None
         self._dedup_checked: bool = False
