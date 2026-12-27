@@ -1025,11 +1025,21 @@ async fn handle_brain_event(
                         .to_string();
                     let is_dry = force_dry || item.get("mode").and_then(Value::as_str) == Some("dry-run");
 
-                    if let (Some(tgt), Some(map)) = (item.get("target"), mapping) {
-                        if let (Some(tx_px), Some(ty_px)) = (
-                            tgt.get("x").and_then(Value::as_f64),
-                            tgt.get("y").and_then(Value::as_f64),
-                        ) {
+                    if let Some(map) = mapping {
+                        let target_xy = item.get("target").and_then(|tgt| {
+                            Some((tgt.get("x")?.as_f64()?, tgt.get("y")?.as_f64()?))
+                        }).or_else(|| {
+                            let mut parts = line.split_whitespace();
+                            let verb = parts.next()?.to_ascii_lowercase();
+                            if matches!(verb.as_str(), "click" | "double_click" | "right_click" | "move" | "hover" | "middle_click") {
+                                let x = parts.next()?.parse::<f64>().ok()?;
+                                let y = parts.next()?.parse::<f64>().ok()?;
+                                Some((x, y))
+                            } else {
+                                None
+                            }
+                        });
+                        if let Some((tx_px, ty_px)) = target_xy {
                             let nx = (tx_px / (map.frame_w.max(1) as f64)).clamp(0.0, 1.0);
                             let ny = (ty_px / (map.frame_h.max(1) as f64)).clamp(0.0, 1.0);
                             let verb_head = line.split_whitespace().next().unwrap_or("move");
