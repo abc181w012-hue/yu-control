@@ -967,6 +967,7 @@ def test_clear_skips_llm_and_capture(tmp_path, source):
     rt = _runtime(tmp_path, frame_provider=frames)
     rt.llm.detect_max_model_len = AsyncMock()
     if source == "partial":
+        rt.cfg.agent.early_action_on_partial = True
         result = asyncio.run(rt.submit_partial_speech("清空画笔", wait=True))
         assert result["status"] == "early_acted"
     else:
@@ -980,6 +981,7 @@ def test_clear_skips_llm_and_capture(tmp_path, source):
 
 def test_overlay_allowed_during_partial_speech(tmp_path):
     rt = _runtime(tmp_path, 'caption "绘制中"')
+    rt.cfg.agent.early_action_on_partial = True
     result = asyncio.run(rt.submit_partial_speech("给屏幕打字幕", wait=True))
     assert result["status"] == "early_acted" and rt.llm.calls == ["fast"]
     assert [cmd.verb for cmd in rt.executor.executed] == ["caption"]
