@@ -98,21 +98,34 @@ class UnifiedDualModeLLM:
         self.session_id: str = session_id or f"s_{uuid.uuid4().hex[:16]}"
         _ensure_loopback_no_proxy()
         self._owns_client = http_client is None
-        sys_proxy = _resolve_system_proxy(cfg.base_url)
-        client_kwargs: dict[str, Any] = {
-            "timeout": httpx.Timeout(cfg.timeout_s, connect=10.0),
-            "limits": httpx.Limits(max_keepalive_connections=6, keepalive_expiry=90.0),
-        }
-        if sys_proxy:
-            client_kwargs["proxy"] = sys_proxy
-            client_kwargs["trust_env"] = False
-        self._client = http_client or httpx.AsyncClient(**client_kwargs)
+        self._client = http_client or self._build_http_client()
         self.last_usage: dict[str, Any] = {}
         self.last_ttft_ms: float | None = None
         self._dedup_checked: bool = False
         self._dedup_enabled: bool = False
         self._uploaded_img_keys: set[str] = set()
         self._fallback_active: bool = False
+
+    def _build_http_client(self) -> httpx.AsyncClient:
+        sys_proxy = _resolve_system_proxy(self.cfg.base_url)
+        client_kwargs: dict[str, Any] = {
+            "timeout": httpx.Timeout(self.cfg.timeout_s, connect=10.0),
+            "limits": httpx.Limits(max_keepalive_connections=4, keepalive_expiry=15.0),
+        }
+        if sys_proxy:
+            client_kwargs["proxy"] = sys_proxy
+            client_kwargs["trust_env"] = False
+        return httpx.AsyncClient(**client_kwargs)
+
+    async def _reset_http_client(self) -> None:
+        if not self._owns_client:
+            return
+        old = self._client
+        self._client = self._build_http_client()
+        try:
+            await old.aclose()
+        except Exception:
+            pass
 
     def for_session(self, session_id: str) -> "UnifiedDualModeLLM":
         """Create a lightweight session-isolated client sharing the underlying HTTP pool."""
@@ -460,7 +473,7 @@ class UnifiedDualModeLLM:
         t0 = time.perf_counter()
 
         force_keys: set[str] | None = None
-        for attempt in range(3):
+        for attempt in range(4):
             wire_msgs, newly_sent = self._compress_images(messages, force_upload_keys=force_keys)
             payload = self.build_fast_action_payload(wire_msgs)
             yielded_any = False
@@ -530,10 +543,12 @@ class UnifiedDualModeLLM:
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError, httpx.ReadTimeout) as exc:
                 if not yielded_any:
                     if self._activate_fallback(type(exc).__name__):
+                        await self._reset_http_client()
                         force_keys = None
                         continue
-                    if attempt < 2:
-                        print(f"[LLM RETRY] {type(exc).__name__} on attempt {attempt + 1}, retrying...", flush=True)
+                    if attempt < 3:
+                        print(f"[LLM RETRY] {type(exc).__name__} on attempt {attempt + 1}, rebuilding pool...", flush=True)
+                        await self._reset_http_client()
                         await asyncio.sleep(0.15 * (attempt + 1))
                         continue
                 raise
@@ -601,14 +616,20 @@ class UnifiedDualModeLLM:
         t0 = time.perf_counter()
         force_keys: set[str] | None = None
         resp: httpx.Response | None = None
-        for attempt in range(3):
+        for attempt in range(4):
             wire_msgs, newly_sent = self._compress_images(messages, force_upload_keys=force_keys)
             payload = self.build_low_reflect_payload(wire_msgs)
             try:
                 resp = await self._client.post(self._endpoint(), headers=self._headers(), json=payload)
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError, httpx.ReadTimeout) as exc:
                 if self._activate_fallback(type(exc).__name__):
+                    await self._reset_http_client()
                     force_keys = None
+                    continue
+                if attempt < 3:
+                    print(f"[REFLECT RETRY] {type(exc).__name__} on attempt {attempt + 1}, rebuilding pool...", flush=True)
+                    await self._reset_http_client()
+                    await asyncio.sleep(0.15 * (attempt + 1))
                     continue
                 raise
             if resp.status_code == 409 and attempt == 0:
@@ -619,9 +640,23 @@ class UnifiedDualModeLLM:
                 self._uploaded_img_keys.difference_update(missing)
                 force_keys = missing or set(self._uploaded_img_keys)
                 continue
-            if resp.status_code in (502, 503, 504) and self._activate_fallback(f"HTTP {resp.status_code}"):
-                force_keys = None
-                continue
+            if resp.status_code in (429, 502, 503, 504):
+                if self._activate_fallback(f"HTTP {resp.status_code}"):
+                    force_keys = None
+                    continue
+                if (
+                    resp.status_code in (429, 503)
+                    and "generativelanguage.googleapis.com" in self.cfg.base_url.lower()
+                    and self.cfg.model.lower().startswith("gemini-")
+                    and not self.cfg.model.lower().endswith("-lite")
+                ):
+                    self.cfg.model = "gemini-3.5-flash-lite"
+                    force_keys = None
+                    await asyncio.sleep(0.3)
+                    continue
+                if attempt < 3:
+                    await asyncio.sleep(0.3 * (attempt + 1))
+                    continue
             if resp.status_code < 400:
                 self._uploaded_img_keys.update(newly_sent)
             break
