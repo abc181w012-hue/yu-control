@@ -287,7 +287,7 @@ pub async fn run_watch_sentinel(
         .trim_start_matches("watch:")
         .trim();
     let keywords: Vec<String> = cleaned
-        .split(|c: char| matches!(c, ',' | '，' | '、' | ';' | '；' | '|'))
+        .split([',', '，', '、', ';', '；', '|'])
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty())
         .collect();

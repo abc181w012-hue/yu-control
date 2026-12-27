@@ -657,7 +657,7 @@ pub const ACTION_VEC_DIM: usize = 16;
 /// Encode a desktop wire action into the 16-dim normalized vector matching Python Mini-JEPA predictor.
 pub fn encode_action_vec_16(action: &str) -> [f32; ACTION_VEC_DIM] {
     let mut vec = [0.0f32; ACTION_VEC_DIM];
-    let parts: Vec<&str> = action.trim().split_whitespace().collect();
+    let parts: Vec<&str> = action.split_whitespace().collect();
     if parts.is_empty() {
         return vec;
     }
