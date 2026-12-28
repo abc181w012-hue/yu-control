@@ -496,11 +496,28 @@ fn main() {
                     let _ = app_esc.emit_to("island", "island://confirm-clear", json!({}));
                     let _ = app_esc.emit_to("island", "island://state", bridge_esc.current_snapshot());
                 });
+                let bridge_take = bridge.clone();
+                let app_take = app.handle().clone();
+                let on_takeover = Arc::new(move |touch: &'static str| {
+                    let _ = bridge_take.stop_active();
+                    let _ = app_take.emit_to("island", "island://confirm-clear", json!({}));
+                    let _ = app_take.emit_to(
+                        "island",
+                        "island://bubble",
+                        json!({
+                            "text": format!("检测到你的{touch}接管，鱼鱼已暂停操作。"),
+                            "kind": "info"
+                        }),
+                    );
+                    let _ = app_take.emit_to("island", "island://state", bridge_take.current_snapshot());
+                });
                 spawn_hit_test_and_hotkey_workers(
                     app.handle().clone(),
                     island_hwnd,
                     hit_box.clone(),
+                    bridge.task_busy_atomic.clone(),
                     on_esc,
+                    on_takeover,
                 );
                 spawn_session_worker(app.handle().clone(), bridge.clone(), dry_run);
 

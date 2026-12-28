@@ -86,6 +86,45 @@ pub fn compute_grid_diff(
     (ratio, [rx, ry, rw, rh])
 }
 
+/// Compute fraction of changed cells (`|delta| >= 15`) inside a local box centered at `center`
+/// with half-size `half_extents` (in frame pixel coordinates), matching SayHand's ±60×±40 pre-click check.
+pub fn compute_local_region_diff(
+    prev: &[i16; GRID_W * GRID_H],
+    curr: &[i16; GRID_W * GRID_H],
+    frame_size: (u32, u32),
+    center: (f64, f64),
+    half_extents: (f64, f64),
+) -> f64 {
+    let fw = frame_size.0.max(1) as f64;
+    let fh = frame_size.1.max(1) as f64;
+    let x0 = (center.0 - half_extents.0).clamp(0.0, fw - 1.0);
+    let x1 = (center.0 + half_extents.0).clamp(0.0, fw - 1.0);
+    let y0 = (center.1 - half_extents.1).clamp(0.0, fh - 1.0);
+    let y1 = (center.1 + half_extents.1).clamp(0.0, fh - 1.0);
+
+    let gx0 = ((x0 / fw) * GRID_W as f64).floor() as usize;
+    let gx1 = (((x1 / fw) * GRID_W as f64).floor() as usize).min(GRID_W - 1);
+    let gy0 = ((y0 / fh) * GRID_H as f64).floor() as usize;
+    let gy1 = (((y1 / fh) * GRID_H as f64).floor() as usize).min(GRID_H - 1);
+
+    let mut total = 0usize;
+    let mut changed = 0usize;
+    for gy in gy0..=gy1 {
+        for gx in gx0..=gx1 {
+            let idx = gy * GRID_W + gx;
+            total += 1;
+            if (prev[idx] - curr[idx]).abs() >= 15 {
+                changed += 1;
+            }
+        }
+    }
+    if total == 0 {
+        0.0
+    } else {
+        (changed as f64) / (total as f64)
+    }
+}
+
 pub struct DxgiScreenCapturer {
     output_index: u32,
     device: ID3D11Device,
@@ -476,8 +515,8 @@ fn encode_bgra_to_frame(
 #[cfg(test)]
 mod tests {
     use super::{
-        capture_screen_with_fallback, compute_grid_diff, encode_bgra_to_frame, pack_media_packet,
-        GRID_H, GRID_W,
+        capture_screen_with_fallback, compute_grid_diff, compute_local_region_diff,
+        encode_bgra_to_frame, pack_media_packet, GRID_H, GRID_W,
     };
 
     #[test]
@@ -508,5 +547,21 @@ mod tests {
         let same = [42i16; GRID_W * GRID_H];
         let (ratio0, _) = compute_grid_diff(Some(&same), &same, 1280, 720);
         assert_eq!(ratio0, 0.0);
+    }
+
+    #[test]
+    fn local_region_diff_detects_target_change_and_ignores_distant_motion() {
+        let base = [100i16; GRID_W * GRID_H];
+        let mut modified = base;
+        // Change a patch near (640, 360) -> grid center (~32, 18)
+        for gy in 16..=20 {
+            for gx in 30..=34 {
+                modified[gy * GRID_W + gx] = 200;
+            }
+        }
+        let near_ratio = compute_local_region_diff(&base, &modified, (1280, 720), (640.0, 360.0), (60.0, 40.0));
+        let far_ratio = compute_local_region_diff(&base, &modified, (1280, 720), (120.0, 100.0), (60.0, 40.0));
+        assert!(near_ratio >= 0.5, "expected high local diff, got {near_ratio}");
+        assert_eq!(far_ratio, 0.0);
     }
 }

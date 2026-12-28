@@ -354,7 +354,9 @@ pub fn spawn_hit_test_and_hotkey_workers(
     app: AppHandle,
     island_hwnd: isize,
     hit_box: Arc<IslandHitBox>,
+    task_busy: Arc<AtomicBool>,
     on_double_esc: Arc<dyn Fn() + Send + Sync + 'static>,
+    on_user_takeover: Arc<dyn Fn(&'static str) + Send + Sync + 'static>,
 ) {
     let app_hit = app.clone();
     let hb = hit_box.clone();
@@ -365,6 +367,9 @@ pub fn spawn_hit_test_and_hotkey_workers(
             let mut currently_transparent = true;
             let mut cursor_inside_prev = false;
             let mut mouse_down_prev = false;
+            let mut rbutton_down_prev = false;
+            let mut prev_cursor: Option<(i32, i32)> = None;
+            let mut last_takeover_at: Option<Instant> = None;
             let mut last_esc_down = false;
             let mut last_esc_at: Option<Instant> = None;
 
@@ -438,12 +443,37 @@ pub fn spawn_hit_test_and_hotkey_workers(
                         );
                     }
 
+                    let ai_busy_injecting = crate::win_input::is_ai_injecting();
+                    if !ai_busy_injecting {
+                        if prev_cursor.is_some_and(|(px, py)| (pt.x - px).abs() + (pt.y - py).abs() >= 4) {
+                            crate::win_input::note_user_pointer_motion();
+                        }
+                        prev_cursor = Some((pt.x, pt.y));
+                    }
+
                     // Outside click auto-collapses open drawer/command bar just like macOS/iOS popovers
                     let lbutton_down = ((GetAsyncKeyState(0x01) as u16) & 0x8000) != 0;
-                    if lbutton_down && !mouse_down_prev && !inside && hb.pinned_open.load(Ordering::Relaxed) {
+                    let rbutton_down = ((GetAsyncKeyState(0x02) as u16) & 0x8000) != 0;
+                    let l_edge = lbutton_down && !mouse_down_prev;
+                    let r_edge = rbutton_down && !rbutton_down_prev;
+                    if l_edge && !inside && hb.pinned_open.load(Ordering::Relaxed) {
                         let _ = app_hit.emit_to("island", "island://outside-click", serde_json::json!({}));
                     }
+                    // Instant user takeover: if user physically clicks outside the island while AI is executing a task
+                    if (l_edge || r_edge)
+                        && !inside
+                        && !ai_busy_injecting
+                        && task_busy.load(Ordering::Relaxed)
+                    {
+                        let cooled = last_takeover_at
+                            .is_none_or(|t| t.elapsed() >= Duration::from_millis(800));
+                        if cooled {
+                            last_takeover_at = Some(Instant::now());
+                            on_user_takeover("鼠标点击");
+                        }
+                    }
                     mouse_down_prev = lbutton_down;
+                    rbutton_down_prev = rbutton_down;
                 }
             }
         })

@@ -17,8 +17,8 @@ use crate::audio_io::{
 use crate::brain_supervisor::BrainSupervisor;
 use crate::dpapi_store::{load_local_settings, save_local_settings};
 use crate::dxgi_capture::{
-    capture_screen_with_fallback, compute_grid_diff, pack_media_packet, DxgiScreenCapturer,
-    GRID_H, GRID_W,
+    capture_screen_with_fallback, compute_grid_diff, compute_local_region_diff, pack_media_packet,
+    DxgiScreenCapturer, GRID_H, GRID_W,
 };
 use crate::llm_client::DirectLlmConfig;
 use crate::ort_engine::{
@@ -39,6 +39,9 @@ use crate::winrt_ocr::{
 pub const STALE_CLICK_MAX_AGE_MS: u64 = 4500;
 pub const STALE_CLICK_MAX_SEQ_LAG: u32 = 4;
 pub const OCR_SNAP_MAX_DIST_PX: f64 = 22.0;
+pub const LOCAL_REGION_HALF_W_PX: f64 = 60.0;
+pub const LOCAL_REGION_HALF_H_PX: f64 = 40.0;
+pub const LOCAL_REGION_CHANGED_THRESHOLD: f64 = 0.15;
 
 #[derive(Debug, Clone, Copy)]
 pub struct FrameSnapshotMeta {
@@ -46,6 +49,7 @@ pub struct FrameSnapshotMeta {
     pub mapping: FrameMapping,
     pub fg_hwnd: isize,
     pub captured_at: Instant,
+    pub gray_grid: Option<[i16; GRID_W * GRID_H]>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -241,12 +245,18 @@ impl SessionBridge {
         self.session_t0.lock().unwrap().elapsed().as_secs_f64()
     }
 
-    pub fn record_captured_frame(&self, seq: u32, mapping: FrameMapping) -> FrameSnapshotMeta {
+    pub fn record_captured_frame(
+        &self,
+        seq: u32,
+        mapping: FrameMapping,
+        gray_grid: Option<[i16; GRID_W * GRID_H]>,
+    ) -> FrameSnapshotMeta {
         let meta = FrameSnapshotMeta {
             seq,
             mapping,
             fg_hwnd: foreground_window_hwnd(),
             captured_at: Instant::now(),
+            gray_grid,
         };
         *self.latest_mapping.lock().unwrap() = Some(mapping);
         self.latest_frame_seq.store(seq, Ordering::Release);
@@ -266,6 +276,10 @@ impl SessionBridge {
             }
         }
         hist.back().copied()
+    }
+
+    pub fn latest_frame_meta(&self) -> Option<FrameSnapshotMeta> {
+        self.frame_history.lock().unwrap().back().copied()
     }
 
     pub fn send_ws_json(&self, payload: Value) -> Result<(), String> {
@@ -914,7 +928,7 @@ fn spawn_dxgi_stream_thread(
                             seq = seq.wrapping_add(1).max(1);
                             prev_grid = Some(fr.gray_grid);
                             last_sent_at = Instant::now();
-                            let cap_meta = bridge.record_captured_frame(seq, fr.mapping);
+                            let cap_meta = bridge.record_captured_frame(seq, fr.mapping, Some(fr.gray_grid));
                             let bin = pack_media_packet(
                                 1,
                                 bridge.elapsed_session_secs(),
@@ -1016,7 +1030,7 @@ fn spawn_dxgi_stream_thread(
                         seq = seq.wrapping_add(1).max(1);
                         prev_grid = Some(fr.gray_grid);
                         last_sent_at = Instant::now();
-                        let _ = bridge.record_captured_frame(seq, fr.mapping);
+                        let _ = bridge.record_captured_frame(seq, fr.mapping, Some(fr.gray_grid));
 
                         let bin = pack_media_packet(
                             1,
@@ -1341,6 +1355,17 @@ async fn handle_brain_event(
 
                     let mut active_mapping = mapping;
                     let mut rewrite_note: Option<String> = None;
+                    if blocked_reason.is_none() && !is_dry && is_stale_guarded_pointer_cmd(&line) {
+                        let latest_meta = bridge.latest_frame_meta();
+                        if let Err(region_err) = check_local_region_stale(
+                            frame_meta.as_ref(),
+                            latest_meta.as_ref(),
+                            target_xy,
+                        ) {
+                            blocked_reason = Some(region_err);
+                        }
+                    }
+
                     if blocked_reason.is_none() {
                         if let Some(map) = active_mapping {
                             let ocr_cache = bridge.latest_ocr.lock().unwrap().clone();
@@ -1372,15 +1397,19 @@ async fn handle_brain_event(
                                             &mut slot, &cap_mode, cap_disp, cap_edge, cap_qual,
                                         )?;
                                         let markers = extract_som_markers_from_jpeg(&fr.jpeg_bytes, 48);
-                                        Ok::<(FrameMapping, Vec<OcrMarker>), String>((fr.mapping, markers))
+                                        Ok::<(FrameMapping, [i16; GRID_W * GRID_H], Vec<OcrMarker>), String>((
+                                            fr.mapping,
+                                            fr.gray_grid,
+                                            markers,
+                                        ))
                                     })
                                     .await
                                     .ok()
                                     .and_then(Result::ok);
 
-                                    if let Some((fresh_map, fresh_markers)) = fresh_ocr {
+                                    if let Some((fresh_map, fresh_grid, fresh_markers)) = fresh_ocr {
                                         let next_seq = bridge.latest_frame_seq.load(Ordering::Acquire).wrapping_add(1).max(1);
-                                        let fresh_meta = bridge.record_captured_frame(next_seq, fresh_map);
+                                        let fresh_meta = bridge.record_captured_frame(next_seq, fresh_map, Some(fresh_grid));
                                         let fresh_cache = OcrAnchorCache {
                                             seq: fresh_meta.seq,
                                             fg_hwnd: fresh_meta.fg_hwnd,
@@ -1684,6 +1713,41 @@ pub fn check_stale_click(
     Ok(())
 }
 
+/// Pre-click ±60×±40 local visual verification: if a newer frame arrived after the model's
+/// reference frame and the local area around `target_xy` changed by >= 15%, block the stale click
+/// (e.g. a WeChat context menu vanished or a list scrolled inside the same HWND).
+pub fn check_local_region_stale(
+    req_meta: Option<&FrameSnapshotMeta>,
+    latest_meta: Option<&FrameSnapshotMeta>,
+    target_xy: Option<(f64, f64)>,
+) -> Result<(), String> {
+    let (Some(req), Some(latest), Some((tx, ty))) = (req_meta, latest_meta, target_xy) else {
+        return Ok(());
+    };
+    if latest.seq <= req.seq {
+        return Ok(());
+    }
+    let (Some(req_grid), Some(latest_grid)) = (&req.gray_grid, &latest.gray_grid) else {
+        return Ok(());
+    };
+    let ratio = compute_local_region_diff(
+        req_grid,
+        latest_grid,
+        (req.mapping.frame_w, req.mapping.frame_h),
+        (tx, ty),
+        (LOCAL_REGION_HALF_W_PX, LOCAL_REGION_HALF_H_PX),
+    );
+    if ratio >= LOCAL_REGION_CHANGED_THRESHOLD {
+        return Err(format!(
+            "stale_frame: target_region_changed ({:.0}% around {},{})",
+            ratio * 100.0,
+            tx.round() as i32,
+            ty.round() as i32
+        ));
+    }
+    Ok(())
+}
+
 pub fn rewrite_pointer_with_ocr(
     line: &str,
     target_xy: Option<(f64, f64)>,
@@ -1781,8 +1845,8 @@ pub fn rewrite_pointer_with_ocr(
 #[cfg(test)]
 mod tests {
     use super::{
-        assess_command_risk, check_stale_click, map_label_to_phase, rewrite_pointer_with_ocr,
-        FrameSnapshotMeta, OcrAnchorCache,
+        assess_command_risk, check_local_region_stale, check_stale_click, map_label_to_phase,
+        rewrite_pointer_with_ocr, FrameSnapshotMeta, OcrAnchorCache, GRID_H, GRID_W,
     };
     use crate::win_input::FrameMapping;
     use crate::winrt_ocr::OcrMarker;
@@ -1836,6 +1900,7 @@ mod tests {
             mapping: map,
             fg_hwnd: 1001,
             captured_at: Instant::now(),
+            gray_grid: None,
         };
         assert!(check_stale_click(Some(10), Some(fresh), 11, 1001, 4500, 4).is_ok());
         assert!(check_stale_click(Some(10), Some(fresh), 11, 2002, 4500, 4)
@@ -1849,6 +1914,7 @@ mod tests {
             mapping: map,
             fg_hwnd: 1001,
             captured_at: Instant::now() - Duration::from_secs(6),
+            gray_grid: None,
         };
         // Static screen (no newer frame) stays allowed; newer frame + old age is blocked
         assert!(check_stale_click(Some(10), Some(old), 10, 1001, 4500, 4).is_ok());
@@ -1901,5 +1967,44 @@ mod tests {
                 .expect("far click should stay");
         assert_eq!(out3.line, "click 100 100");
         assert!(out3.note.is_none());
+    }
+
+    #[test]
+    fn local_region_stale_guard_catches_target_change_and_allows_distant_change() {
+        let map = FrameMapping {
+            frame_w: 1280,
+            frame_h: 720,
+            bounds_x: 0,
+            bounds_y: 0,
+            bounds_w: 1920,
+            bounds_h: 1080,
+        };
+        let g1 = [80i16; GRID_W * GRID_H];
+        let mut g2 = g1;
+        for gy in 15..=21 {
+            for gx in 28..=36 {
+                g2[gy * GRID_W + gx] = 220;
+            }
+        }
+        let m1 = FrameSnapshotMeta {
+            seq: 10,
+            mapping: map,
+            fg_hwnd: 1001,
+            captured_at: Instant::now(),
+            gray_grid: Some(g1),
+        };
+        let m2 = FrameSnapshotMeta {
+            seq: 11,
+            mapping: map,
+            fg_hwnd: 1001,
+            captured_at: Instant::now(),
+            gray_grid: Some(g2),
+        };
+        // Clicking inside changed target area (640, 360) must be rejected
+        let err = check_local_region_stale(Some(&m1), Some(&m2), Some((640.0, 360.0)))
+            .unwrap_err();
+        assert!(err.contains("target_region_changed"), "unexpected err: {err}");
+        // Clicking far away (120, 100) stays allowed
+        assert!(check_local_region_stale(Some(&m1), Some(&m2), Some((120.0, 100.0))).is_ok());
     }
 }

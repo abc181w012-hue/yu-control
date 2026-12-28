@@ -1,5 +1,7 @@
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::OnceLock;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, POINT};
 use windows::Win32::Security::{
@@ -18,12 +20,76 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::IsUserAnAdmin;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowThreadProcessId, WindowFromPoint, WHEEL_DELTA,
+    GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, WindowFromPoint, WHEEL_DELTA,
 };
 
 use crate::win32_island::virtual_screen_physical_bounds;
 
 const SYNTHETIC_TAG: usize = 0x534B_5944;
+const CLICK_HOLD_MS: u64 = 18;
+const CLICK_STAY_MS: u64 = 20;
+const RIGHT_CLICK_STAY_MS: u64 = 40;
+
+static AI_INJECTING: AtomicBool = AtomicBool::new(false);
+static LAST_USER_MOVE_MS: AtomicU64 = AtomicU64::new(0);
+static INPUT_EPOCH: OnceLock<Instant> = OnceLock::new();
+
+fn now_ms() -> u64 {
+    (INPUT_EPOCH
+        .get_or_init(Instant::now)
+        .elapsed()
+        .as_millis() as u64)
+        .saturating_add(1)
+}
+
+pub fn is_ai_injecting() -> bool {
+    AI_INJECTING.load(Ordering::Acquire)
+}
+
+pub fn note_user_pointer_motion() {
+    LAST_USER_MOVE_MS.store(now_ms(), Ordering::Release);
+}
+
+pub fn user_pointer_recently_moved(within_ms: u64) -> bool {
+    let last = LAST_USER_MOVE_MS.load(Ordering::Acquire);
+    last > 0 && now_ms().saturating_sub(last) < within_ms
+}
+
+fn wait_for_user_pointer_pause() {
+    // Politely wait up to 160ms if the user is actively moving the physical mouse
+    for _ in 0..8 {
+        if !user_pointer_recently_moved(140) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+pub fn get_cursor_pos() -> Option<(i32, i32)> {
+    unsafe {
+        let mut pt = POINT::default();
+        if GetCursorPos(&mut pt).is_ok() {
+            Some((pt.x, pt.y))
+        } else {
+            None
+        }
+    }
+}
+
+struct InjectGuard;
+
+impl InjectGuard {
+    fn enter() -> Self {
+        AI_INJECTING.store(true, Ordering::Release);
+        Self
+    }
+}
+
+impl Drop for InjectGuard {
+    fn drop(&mut self) {
+        AI_INJECTING.store(false, Ordering::Release);
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct FrameMapping {
@@ -374,6 +440,7 @@ pub fn execute_wire_command(line: &str, mapping: Option<FrameMapping>, dry_run: 
     }
     if verb_raw == "type" {
         guard_uipi_target(None)?;
+        let _guard = InjectGuard::enter();
         let txt = unquote_wire_arg(rest_raw);
         let events = make_unicode_inputs(&txt);
         for chunk in events.chunks(64) {
@@ -386,6 +453,7 @@ pub fn execute_wire_command(line: &str, mapping: Option<FrameMapping>, dry_run: 
     }
     if verb_raw == "press" || verb_raw == "hotkey" {
         guard_uipi_target(None)?;
+        let _guard = InjectGuard::enter();
         let keys: Vec<&str> = rest_raw.split('+').map(str::trim).filter(|k| !k.is_empty()).collect();
         if keys.is_empty() {
             return Ok(());
@@ -418,6 +486,7 @@ pub fn execute_wire_command(line: &str, mapping: Option<FrameMapping>, dry_run: 
             let fx: f64 = parts[0].parse().map_err(|_| "invalid x")?;
             let fy: f64 = parts[1].parse().map_err(|_| "invalid y")?;
             let (px, py) = map.map_to_screen(fx, fy);
+            let _guard = InjectGuard::enter();
             move_abs(px, py)
         }
         "click" | "double" | "double_click" | "right_click" if parts.len() >= 2 => {
@@ -425,6 +494,10 @@ pub fn execute_wire_command(line: &str, mapping: Option<FrameMapping>, dry_run: 
             let fy: f64 = parts[1].parse().map_err(|_| "invalid y")?;
             let (px, py) = map.map_to_screen(fx, fy);
             guard_uipi_target(Some((px, py)))?;
+            wait_for_user_pointer_pause();
+
+            let _guard = InjectGuard::enter();
+            let home_cursor = get_cursor_pos();
             move_abs(px, py)?;
             thread::sleep(Duration::from_millis(10));
 
@@ -440,10 +513,25 @@ pub fn execute_wire_command(line: &str, mapping: Option<FrameMapping>, dry_run: 
                 "middle" => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
                 _ => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
             };
-            send_inputs(&[make_mouse_input(down_f, 0, 0, 0), make_mouse_input(up_f, 0, 0, 0)])?;
+            send_inputs(&[make_mouse_input(down_f, 0, 0, 0)])?;
+            thread::sleep(Duration::from_millis(CLICK_HOLD_MS));
+            send_inputs(&[make_mouse_input(up_f, 0, 0, 0)])?;
             if verb_raw == "double" || verb_raw == "double_click" {
                 thread::sleep(Duration::from_millis(35));
-                send_inputs(&[make_mouse_input(down_f, 0, 0, 0), make_mouse_input(up_f, 0, 0, 0)])?;
+                send_inputs(&[make_mouse_input(down_f, 0, 0, 0)])?;
+                thread::sleep(Duration::from_millis(CLICK_HOLD_MS));
+                send_inputs(&[make_mouse_input(up_f, 0, 0, 0)])?;
+            }
+            // Keep pointer over target briefly so context menus/Electron apps read the click location cleanly,
+            // then restore the user's original cursor position (Pointer Lease).
+            let stay_ms = if btn == "right" {
+                RIGHT_CLICK_STAY_MS
+            } else {
+                CLICK_STAY_MS
+            };
+            thread::sleep(Duration::from_millis(stay_ms));
+            if let Some((hx, hy)) = home_cursor {
+                let _ = move_abs(hx, hy);
             }
             Ok(())
         }
@@ -455,6 +543,9 @@ pub fn execute_wire_command(line: &str, mapping: Option<FrameMapping>, dry_run: 
             let (px1, py1) = map.map_to_screen(x1, y1);
             let (px2, py2) = map.map_to_screen(x2, y2);
             guard_uipi_target(Some((px1, py1)))?;
+            wait_for_user_pointer_pause();
+            let _guard = InjectGuard::enter();
+            let home_cursor = get_cursor_pos();
             move_abs(px1, py1)?;
             thread::sleep(Duration::from_millis(15));
             send_inputs(&[make_mouse_input(MOUSEEVENTF_LEFTDOWN, 0, 0, 0)])?;
@@ -466,7 +557,12 @@ pub fn execute_wire_command(line: &str, mapping: Option<FrameMapping>, dry_run: 
                 let _ = move_abs(ix, iy);
                 thread::sleep(Duration::from_millis(10));
             }
-            send_inputs(&[make_mouse_input(MOUSEEVENTF_LEFTUP, 0, 0, 0)])
+            let res = send_inputs(&[make_mouse_input(MOUSEEVENTF_LEFTUP, 0, 0, 0)]);
+            thread::sleep(Duration::from_millis(CLICK_STAY_MS));
+            if let Some((hx, hy)) = home_cursor {
+                let _ = move_abs(hx, hy);
+            }
+            res
         }
         "scroll" if parts.len() >= 4 => {
             let fx: f64 = parts[0].parse().map_err(|_| "invalid x")?;
@@ -475,6 +571,9 @@ pub fn execute_wire_command(line: &str, mapping: Option<FrameMapping>, dry_run: 
             let dy: i32 = parts[3].parse::<f64>().unwrap_or(0.0).round() as i32;
             let (px, py) = map.map_to_screen(fx, fy);
             guard_uipi_target(Some((px, py)))?;
+            wait_for_user_pointer_pause();
+            let _guard = InjectGuard::enter();
+            let home_cursor = get_cursor_pos();
             move_abs(px, py)?;
             let mut evs = Vec::new();
             if dy != 0 {
@@ -487,8 +586,30 @@ pub fn execute_wire_command(line: &str, mapping: Option<FrameMapping>, dry_run: 
                 let signed = if dx > 0 { ticks } else { -ticks };
                 evs.push(make_mouse_input(MOUSEEVENTF_HWHEEL, 0, 0, signed * (WHEEL_DELTA as i32)));
             }
-            send_inputs(&evs)
+            let res = send_inputs(&evs);
+            thread::sleep(Duration::from_millis(12));
+            if let Some((hx, hy)) = home_cursor {
+                let _ = move_abs(hx, hy);
+            }
+            res
         }
         _ => Err("no_frame_mapping".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_ai_injecting, note_user_pointer_motion, user_pointer_recently_moved, InjectGuard};
+
+    #[test]
+    fn inject_guard_toggles_atomic_flag_cleanly() {
+        assert!(!is_ai_injecting());
+        {
+            let _g = InjectGuard::enter();
+            assert!(is_ai_injecting());
+        }
+        assert!(!is_ai_injecting());
+        note_user_pointer_motion();
+        assert!(user_pointer_recently_moved(500));
     }
 }
