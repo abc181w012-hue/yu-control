@@ -253,7 +253,7 @@ pub fn is_revoke_utterance(text: &str) -> bool {
     }
     const ZH_REVOKES: &[&str] = &[
         "停一下", "停下", "停止", "别动", "别点", "别发", "别删", "别开", "不要", "不对",
-        "错了", "取消", "算了", "等等", "等一下", "换一个", "重来", "撤回", "先别",
+        "错了", "取消", "算了", "等等", "等一下", "换一个", "重来", "先别",
     ];
     if ZH_REVOKES.iter().any(|kw| s.contains(kw)) {
         return true;
@@ -984,6 +984,7 @@ mod tests {
         assert!(is_revoke_utterance("算了换一个"));
         assert!(is_revoke_utterance("wait stop cancel that"));
         assert!(!is_revoke_utterance("帮我打开记事本写一段总结"));
+        assert!(!is_revoke_utterance("给我撤回上一条消息"));
     }
 
     #[test]
