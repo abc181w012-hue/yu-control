@@ -185,9 +185,9 @@ pub fn find_marker_by_text<'a>(
     best.map(|(_, _, _, m)| m)
 }
 
-/// Snap a coarse pointer coordinate `(fx, fy)` to the nearest compact OCR label center
-/// within `max_dist_px` (using edge-aware box distance so wide buttons/tabs match cleanly
-/// while avoiding snapping empty canvas clicks onto huge text blocks).
+/// Snap a near-miss pointer coordinate `(fx, fy)` onto the nearest compact OCR label center.
+/// Only snaps compact buttons/menu items (`w <= 120, h <= 44`) whose center is within `max_dist_px`,
+/// and never yanks a click that already lands inside the label bounding box.
 pub fn snap_point_to_marker<'a>(
     markers: &'a [OcrMarker],
     fx: f64,
@@ -198,21 +198,25 @@ pub fn snap_point_to_marker<'a>(
     let max_d2 = max_d * max_d;
     let mut best: Option<(f64, f64, &'a OcrMarker)> = None;
     for m in markers {
-        // Skip oversized paragraph lines so we only snap to compact UI buttons/menu items/tabs
-        if m.w > 220 || m.h > 64 {
+        // Only snap compact menu items / short buttons, never wide ribbons or sentences
+        if m.w > 120 || m.h > 44 {
             continue;
         }
         let half_w = (m.w.max(4) as f64) * 0.5;
         let half_h = (m.h.max(4) as f64) * 0.5;
         let dx_edge = ((fx - m.cx as f64).abs() - half_w).max(0.0);
         let dy_edge = ((fy - m.cy as f64).abs() - half_h).max(0.0);
-        let edge_d2 = dx_edge * dx_edge + dy_edge * dy_edge;
-        if edge_d2 > max_d2 {
-            continue;
+        // Already inside the target text box: no need to shift
+        if dx_edge == 0.0 && dy_edge == 0.0 {
+            return None;
         }
         let dx_c = fx - m.cx as f64;
         let dy_c = fy - m.cy as f64;
         let center_d2 = dx_c * dx_c + dy_c * dy_c;
+        if center_d2 > max_d2 {
+            continue;
+        }
+        let edge_d2 = dx_edge * dx_edge + dy_edge * dy_edge;
         match best {
             None => best = Some((edge_d2, center_d2, m)),
             Some((be, bc, _)) if (edge_d2, center_d2) < (be, bc) => {
@@ -331,8 +335,12 @@ mod tests {
                 h: 24,
             },
         ];
-        let snapped = snap_point_to_marker(&markers, 500.0, 262.0, 24.0).expect("should snap");
+        // Near-miss just outside the "撤回" box (cx=512, w=42 -> left edge 491, cy=268, h=20 -> top 258)
+        let snapped = snap_point_to_marker(&markers, 489.0, 264.0, 26.0).expect("should snap near-miss");
         assert_eq!(snapped.text, "撤回");
-        assert!(snap_point_to_marker(&markers, 100.0, 100.0, 24.0).is_none());
+        // Already inside box -> no pull
+        assert!(snap_point_to_marker(&markers, 510.0, 268.0, 26.0).is_none());
+        // Far away -> no snap
+        assert!(snap_point_to_marker(&markers, 100.0, 100.0, 26.0).is_none());
     }
 }

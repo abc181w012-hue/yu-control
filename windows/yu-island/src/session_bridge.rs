@@ -1664,10 +1664,11 @@ pub fn check_stale_click(
             }
         }
         let age_ms = m.captured_at.elapsed().as_millis() as u64;
-        if age_ms > max_age_ms {
+        let has_newer_frame = frame_seq.map_or(false, |req_seq| latest_seq > req_seq);
+        if has_newer_frame && age_ms > max_age_ms {
             return Err(format!(
-                "stale_frame: age_ms={} exceeds {}ms",
-                age_ms, max_age_ms
+                "stale_frame: age_ms={} exceeds {}ms with newer frame (latest_seq={})",
+                age_ms, max_age_ms, latest_seq
             ));
         }
     } else if let Some(req_seq) = frame_seq {
@@ -1849,7 +1850,9 @@ mod tests {
             fg_hwnd: 1001,
             captured_at: Instant::now() - Duration::from_secs(6),
         };
-        assert!(check_stale_click(Some(10), Some(old), 10, 1001, 4500, 4)
+        // Static screen (no newer frame) stays allowed; newer frame + old age is blocked
+        assert!(check_stale_click(Some(10), Some(old), 10, 1001, 4500, 4).is_ok());
+        assert!(check_stale_click(Some(10), Some(old), 11, 1001, 4500, 4)
             .unwrap_err()
             .contains("age_ms"));
     }
@@ -1884,8 +1887,9 @@ mod tests {
         assert_eq!(out1.line, "click 512 268");
         assert_eq!(out1.target_xy, Some((512.0, 268.0)));
 
+        // Near-miss just outside the "撤回" box (cx=512, cy=268, w=44, h=22 -> top edge 257)
         let out2 =
-            rewrite_pointer_with_ocr("click 502 260", Some((502.0, 260.0)), &cache, 1001, map, 22.0)
+            rewrite_pointer_with_ocr("click 502 254", Some((502.0, 254.0)), &cache, 1001, map, 22.0)
                 .expect("snap should succeed");
         assert_eq!(out2.line, "click 512 268");
         assert_eq!(out2.target_xy, Some((512.0, 268.0)));
