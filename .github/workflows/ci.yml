@@ -19,7 +19,7 @@ jobs:
         shell: pwsh
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Rust MSVC toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -48,10 +48,10 @@ jobs:
         shell: pwsh
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
           cache: pip
@@ -63,4 +63,4 @@ jobs:
           pip install --no-deps silero-vad
 
       - name: Run pytest suite
-        run: pytest -q -k "not test_independent_llm_and_asr_api_keys"
+        run: pytest -q

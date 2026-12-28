@@ -115,12 +115,33 @@ def test_independent_llm_and_asr_api_keys(tmp_path, monkeypatch):
     import asyncio
     import httpx
     from skydive_agent.audio.asr import HttpFastASR
+    from skydive_agent.config import ASRConfig, LLMConfig
     from skydive_agent.llm.client import UnifiedDualModeLLM
+
+    for env_name in (
+        "SKYDIVE_API_TOKEN",
+        "SKYDIVE_DS_LLM_API_KEY",
+        "OPENAI_API_KEY",
+        "SKYDIVE_ASR_TOKEN",
+        "SKYDIVE_DS_ASR_API_KEY",
+    ):
+        monkeypatch.delenv(env_name, raising=False)
 
     monkeypatch.setenv("SKYDIVE_LLM_API_KEY", "sk-env-llm-initial")
     monkeypatch.setenv("SKYDIVE_ASR_API_KEY", "sk-env-asr-initial")
 
-    cfg = AppConfig(vad=VADConfig(backend="energy"))
+    cfg = AppConfig(
+        vad=VADConfig(backend="energy"),
+        llm=LLMConfig(
+            dialect="deepseek",
+            base_url="http://127.0.0.1:8000/v1",
+            model="your-vision-model",
+        ),
+        asr=ASRConfig(
+            mode="http",
+            endpoint="http://127.0.0.1:8001/v1/audio/transcriptions",
+        ),
+    )
     rt = SkyDiveRuntime(
         cfg,
         llm=StubLLM(),
