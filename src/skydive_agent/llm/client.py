@@ -787,6 +787,62 @@ class UnifiedDualModeLLM:
             usage=usage,
         )
 
+    async def quick_text_gate(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        max_tokens: int = 4,
+        timeout_s: float = 2.5,
+    ) -> str | None:
+        """Fast text-only binary gate (no images, no thinking) for idle open-mic filtering."""
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ]
+        try:
+            if self._is_anthropic_endpoint():
+                payload = self._build_anthropic_fast_payload(messages)
+                payload["stream"] = False
+                payload["max_tokens"] = max(2, int(max_tokens))
+                payload.pop("stream_options", None)
+                resp = await self._client.post(
+                    self._endpoint(),
+                    headers=self._headers(),
+                    json=payload,
+                    timeout=timeout_s,
+                )
+                if resp.status_code >= 400:
+                    return None
+                data = resp.json()
+                blocks = data.get("content") if isinstance(data.get("content"), list) else []
+                text = "".join(
+                    str(b.get("text") or "") for b in blocks if isinstance(b, dict) and b.get("type") == "text"
+                ).strip()
+                return text or None
+
+            payload = self.build_fast_action_payload(messages)
+            payload["stream"] = False
+            payload["max_tokens"] = max(2, int(max_tokens))
+            payload.pop("stream_options", None)
+            resp = await self._client.post(
+                self._endpoint(),
+                headers=self._headers(),
+                json=payload,
+                timeout=timeout_s,
+            )
+            if resp.status_code >= 400:
+                return None
+            data = resp.json()
+            choices = data.get("choices") if isinstance(data.get("choices"), list) else []
+            if not choices:
+                return None
+            msg = choices[0].get("message") if isinstance(choices[0], dict) else {}
+            text = str((msg or {}).get("content") or "").strip()
+            return text or None
+        except Exception:
+            return None
+
     async def prefill_cache(self, messages: list[dict[str, Any]]) -> float:
         """Warm-up prefill request (max_tokens=1) to populate GPU KV cache after a window rollover.
 

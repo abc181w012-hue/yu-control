@@ -11,6 +11,7 @@ Quartz/AX Executor + floating Buddy/HUD overlay) directly to `SkyDiveRuntime`:
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import copy
 import json
 import math
@@ -115,6 +116,7 @@ class SkydiveAppSession:
         self._active_task_id: str | None = None
         self._tasks: dict[str, dict[str, Any]] = {}
         self._pending_asr_elapsed_ms: float | None = None
+        self._recent_voice_lines: deque[tuple[float, str, str]] = deque(maxlen=8)
         self._step_fast_said: bool = False
         self._has_emitted_ink: bool = False
         self._utterance_emitted_ink: bool = False
@@ -331,6 +333,10 @@ class SkydiveAppSession:
             self._fresh_frame_futures.pop(req_id, None)
 
     async def emit(self, kind: str, **data: Any) -> None:
+        if kind == "say":
+            said_text = str(data.get("text") or "").strip()
+            if said_text:
+                self._recent_voice_lines.append((time.monotonic(), "助手", said_text[:160]))
         if kind == "ink.draw":
             is_draw = data.get("shape") != "clear"
             self._has_emitted_ink = is_draw
@@ -722,6 +728,11 @@ class SkydiveAppSession:
                 print(f"{prefix} {asr_ev.elapsed_ms:.0f}ms -> {transcript!r}", flush=True)
                 self._log_metric("asr", elapsed_ms=round(float(asr_ev.elapsed_ms), 1), chars=len(transcript), speculative=spec_used)
                 if transcript and not _is_voice_filler(transcript):
+                    if not await self._should_accept_idle_voice(transcript):
+                        self.runtime.set_soft_pause(False)
+                        await self.set_label("Listening" if self.live_on else "Idle")
+                        return
+                    self._recent_voice_lines.append((time.monotonic(), "听到", transcript[:160]))
                     self._pending_asr_elapsed_ms = float(asr_ev.elapsed_ms)
                     await self.emit("live.transcript", role="user", text=transcript, final=True)
                     await self._start_task(transcript, source="voice")
@@ -745,6 +756,53 @@ class SkydiveAppSession:
         t = asyncio.create_task(_run())
         self._asr_tasks.add(t)
         t.add_done_callback(self._asr_tasks.discard)
+
+    async def _should_accept_idle_voice(self, transcript: str) -> bool:
+        """SayHand-inspired idle open-mic single-char gate ('是/否') to ignore video/ambient leakage."""
+        if not bool(getattr(self.runtime.cfg.agent, "idle_voice_gate_enabled", False)):
+            return True
+        if not self.runtime.is_idle:
+            return True
+        low = transcript.strip().lower()
+        # 0ms fast-pass for explicit wake/control/action commands
+        direct_cues = (
+            "鱼鱼", "小鱼", "助手", "帮我", "帮看", "请问", "打开", "关闭", "点一下", "点击",
+            "右键", "双击", "撤回", "发送", "删除", "搜索", "查一下", "切换", "最小化", "最大化",
+            "截图", "停", "停止", "取消", "算了", "确认", "继续", "重试", "画", "圈出",
+            "skydive", "stop", "cancel", "open ", "click ",
+        )
+        if any(cue in low for cue in direct_cues):
+            return True
+        gate_fn = getattr(self.runtime.llm, "quick_text_gate", None)
+        if not callable(gate_fn):
+            return True
+
+        now = time.monotonic()
+        recent = [
+            f"{role}: {txt}"
+            for ts, role, txt in self._recent_voice_lines
+            if (now - ts) <= 300.0
+        ][-6:]
+        recent.append(f"听到: {transcript[:200]}")
+        system_prompt = (
+            "你在帮 Windows 桌面语音助手（叫“鱼鱼”/SkyDive）过滤麦克风收到的环境杂音。"
+            "下面按时间列出最近的听写与助手回复。只判断最后一行是不是用户在对桌面助手说话："
+            "要它操作电脑、回答问题、追问/纠正助手刚才的回复、或者叫它，回答“是”；"
+            "电脑视频/B站/抖音外放旁白、跟旁人聊天、念稿、无意义碎片词，回答“否”。"
+            "只输出一个字：是 或 否。"
+        )
+        t0 = time.perf_counter()
+        verdict = await gate_fn(system_prompt, "\n".join(recent), max_tokens=4, timeout_s=2.2)
+        gate_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+        if isinstance(verdict, str):
+            v = verdict.strip().lower()
+            if v.startswith("否") or v.startswith("no") or v == "n":
+                print(f"[VOICE GATE] Dropped ambient/video speech ({gate_ms}ms): {transcript!r}", flush=True)
+                self._log_metric("voice_gate", accepted=False, elapsed_ms=gate_ms, text=transcript[:80])
+                self._recent_voice_lines.append((now, "旁白", transcript[:120]))
+                return False
+            self._log_metric("voice_gate", accepted=True, elapsed_ms=gate_ms, text=transcript[:80])
+        return True
 
     def _cancel_spec_asr(self) -> None:
         t = self._spec_asr_task

@@ -91,13 +91,21 @@ def annotate_pointer_marker(
                         draw.line(smooth, fill=col, width=5)
 
             if pt is not None:
+                # SayHand-inspired hollow red ring with white edge & 4 outward short pointers:
+                # keeps the exact center pixels completely unobstructed so VLM sees click precision clearly.
                 cx_i, cy_i = int(round(_map_xy(pt[0], pt[1])[0])), int(round(_map_xy(pt[0], pt[1])[1]))
-                rad = 14
-                draw.ellipse((cx_i - rad - 1, cy_i - rad - 1, cx_i + rad + 1, cy_i + rad + 1), outline=(255, 255, 255), width=2)
-                draw.ellipse((cx_i - rad, cy_i - rad, cx_i + rad, cy_i + rad), outline=(255, 32, 32), width=3)
-                draw.line((cx_i - rad - 7, cy_i, cx_i + rad + 7, cy_i), fill=(255, 32, 32), width=2)
-                draw.line((cx_i, cy_i - rad - 7, cx_i, cy_i + rad + 7), fill=(255, 32, 32), width=2)
-                draw.ellipse((cx_i - 3, cy_i - 3, cx_i + 3, cy_i + 3), fill=(255, 32, 32))
+                rad = 16
+                tick = 11
+                draw.ellipse((cx_i - rad - 2, cy_i - rad - 2, cx_i + rad + 2, cy_i + rad + 2), outline=(255, 255, 255), width=2)
+                draw.ellipse((cx_i - rad, cy_i - rad, cx_i + rad, cy_i + rad), outline=(235, 28, 28), width=3)
+                for seg in (
+                    (cx_i - rad - tick, cy_i, cx_i - rad - 1, cy_i),
+                    (cx_i + rad + 1, cy_i, cx_i + rad + tick, cy_i),
+                    (cx_i, cy_i - rad - tick, cx_i, cy_i - rad - 1),
+                    (cx_i, cy_i + rad + 1, cx_i, cy_i + rad + tick),
+                ):
+                    draw.line(seg, fill=(255, 255, 255), width=4)
+                    draw.line(seg, fill=(235, 28, 28), width=2)
             buf = io.BytesIO()
             im.save(buf, format="JPEG", quality=65)
             return ScreenFrame(
@@ -150,6 +158,57 @@ def crop_pointer_roi(
                 jpeg_bytes=buf.getvalue(),
                 width=cw,
                 height=ch,
+                seq=frame.seq,
+                ts=frame.ts,
+                mime_type="image/jpeg",
+            )
+            return roi_frame, (x0, y0, x1, y1)
+    except Exception:
+        return None, None
+
+
+def crop_second_look_roi(
+    frame: ScreenFrame | None,
+    marker_pt: tuple[int, int] | None,
+    *,
+    crop_w: int = 480,
+    crop_h: int = 270,
+    zoom: float = 2.0,
+    coord_space: str = "pixel",
+) -> tuple[ScreenFrame | None, tuple[int, int, int, int] | None]:
+    """Crop a 480×270 region around `marker_pt` and upscale 2× (aligned to DeepSeek 14px grain)."""
+    if frame is None or marker_pt is None or crop_w < 120 or crop_h < 90:
+        return None, None
+    try:
+        with Image.open(io.BytesIO(frame.jpeg_bytes)) as raw_im:
+            im = raw_im.convert("RGB")
+            w, h = im.size
+            if w <= crop_w and h <= crop_h:
+                return None, None
+            if coord_space == "pixel":
+                cx = int(round(max(0.0, min(float(w - 1), float(marker_pt[0])))))
+                cy = int(round(max(0.0, min(float(h - 1), float(marker_pt[1])))))
+            else:
+                cx = int(round(max(0.0, min(1000.0, float(marker_pt[0]))) / 1000.0 * max(1, w - 1)))
+                cy = int(round(max(0.0, min(1000.0, float(marker_pt[1]))) / 1000.0 * max(1, h - 1)))
+            cw = min(w, int(crop_w))
+            ch = min(h, int(crop_h))
+            x0 = max(0, min(w - cw, cx - cw // 2))
+            y0 = max(0, min(h - ch, cy - ch // 2))
+            x1 = x0 + cw
+            y1 = y0 + ch
+            cropped = im.crop((x0, y0, x1, y1))
+            z = max(1.0, min(3.0, float(zoom)))
+            out_w = max(14, int((cw * z) // 14) * 14)
+            out_h = max(14, int((ch * z) // 14) * 14)
+            if (out_w, out_h) != (cw, ch):
+                cropped = cropped.resize((out_w, out_h), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            cropped.save(buf, format="JPEG", quality=84)
+            roi_frame = ScreenFrame(
+                jpeg_bytes=buf.getvalue(),
+                width=out_w,
+                height=out_h,
                 seq=frame.seq,
                 ts=frame.ts,
                 mime_type="image/jpeg",

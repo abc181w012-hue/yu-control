@@ -77,7 +77,7 @@ partial_max_audio_s = 8.0  # stream partials over the latest 8s to cap O(n^2) de
 [agent]
 max_steps_per_task = 36
 fast_burst_max_steps = 12
-reflect_mode = "smart"  # "smart" (skip slow only for pure non-GUI Q&A; ALWAYS verify GUI tasks) | "always"
+reflect_mode = "fast_first"  # "fast_first" (skip 2.7s slow reflect on clean GUI done; reflect on errors/loops/escalate) | "smart" | "always"
 coord_space = "pixel"
 # Append Windows UI Automation interactive elements (with screenshot-mapped centers) to fast prompts.
 uia_first = true
@@ -109,6 +109,8 @@ jpeg_quality = 62
 early_action_on_partial = true
 early_action_min_chars = 3
 early_action_max_per_utterance = 5
+# Idle open-mic single-char ("是/否") text gate to suppress speaker/video leakage when no task is active
+idle_voice_gate_enabled = true
 # Slow-model memory interval recall & controlled bash tool
 allow_slow_bash = true
 slow_bash_timeout_s = 30.0

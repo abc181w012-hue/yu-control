@@ -313,3 +313,184 @@ def test_session_wire_preserves_model_frame_coord_space_for_local_exec_and_uia_c
     assert cursor_evs[0]["ny"] == 0.5
     assert cursor_evs[0]["x"] == 640
     assert cursor_evs[0]["y"] == 360
+def test_session_wire_logs_rust_ocr_note_and_stale_guard_metrics(capsys) -> None:
+    import asyncio
+    from types import SimpleNamespace
+    from skydive_agent.api.session_wire import _SkydiveWireExecutor
+
+    metrics: list[tuple[str, dict]] = []
+    replies = iter([
+        {"ok": True, "exec_ms": 12.4, "note": "ocr_snap:撤回@(512,268) shift=10.2px"},
+        {"ok": True, "exec_ms": 9.1, "note": "click_text:撤回->撤回@(512,268)[seq=7]"},
+        {"ok": False, "exec_ms": 0.4, "error": "stale_frame: foreground_window_changed (frame_hwnd=1, cur_hwnd=2)"},
+    ])
+    seq_counter = {"n": 0}
+
+    async def _emit(kind: str, **data: object) -> None:
+        return None
+
+    async def _set_label(label: str, detail: str | None = None) -> None:
+        return None
+
+    async def _request_cmd(cmd_id: str, item: dict, timeout: float = 30.0) -> dict:
+        return next(replies)
+
+    def _next_cmd_id() -> str:
+        seq_counter["n"] += 1
+        return f"cmd_{seq_counter['n']}"
+
+    def _log_metric(kind: str, **fields: object) -> None:
+        metrics.append((kind, dict(fields)))
+
+    app_frame = ScreenFrame(jpeg_bytes=_make_jpeg(1280, 720), width=1280, height=720, seq=7)
+    cfg = SimpleNamespace(
+        agent=SimpleNamespace(
+            coord_space="pixel",
+            virtual_cursor=False,
+            normalized_pointer_offset_x=0.0,
+            normalized_pointer_offset_y=0.0,
+        )
+    )
+    rt = SimpleNamespace(cfg=cfg, llm=SimpleNamespace(last_ttft_ms=120.0))
+    fake_session = SimpleNamespace(
+        base_runtime=rt,
+        runtime=rt,
+        _realtime=None,
+        latest_app_frame=app_frame,
+        latest_app_seq=7,
+        mode="drive",
+        display_id=0,
+        client_capabilities=set(),
+        _resolved_target=lambda: "windows",
+        emit=_emit,
+        set_label=_set_label,
+        request_cmd=_request_cmd,
+        next_cmd_id=_next_cmd_id,
+        consume_asr_elapsed_ms=lambda: None,
+        _log_metric=_log_metric,
+    )
+    wire_exec = _SkydiveWireExecutor(fake_session)  # type: ignore[arg-type]
+
+    async def _run() -> None:
+        r1 = await wire_exec.execute(ActionCommand(verb="click", args={"x": 502, "y": 265}, raw="click 502 265"), app_frame)
+        r2 = await wire_exec.execute(ActionCommand(verb="click_text", args={"text": "撤回"}, raw='click_text "撤回"'), app_frame)
+        r3 = await wire_exec.execute(ActionCommand(verb="click", args={"x": 300, "y": 200}, raw="click 300 200"), app_frame)
+        assert r1.ok and r2.ok and (not r3.ok)
+
+    asyncio.run(_run())
+    out = capsys.readouterr().out
+    assert "[OCR/CLICK] click (cmd_1): ocr_snap:撤回@(512,268) shift=10.2px" in out
+    assert "[OCR/CLICK] click_text (cmd_2): click_text:撤回->撤回@(512,268)[seq=7]" in out
+    assert "[CLICK GUARD] click (cmd_3) blocked: stale_frame:" in out
+
+    assert len(metrics) == 3
+    assert metrics[0][0] == "click_grounding"
+    assert metrics[0][1]["event"] == "ocr_snap"
+    assert metrics[0][1]["shift_px"] == 10.2
+    assert metrics[1][1]["event"] == "ocr_click_text"
+    assert metrics[2][1]["event"] == "stale_frame"
+    assert metrics[2][1]["ok"] is False
+def test_hollow_red_ring_keeps_center_pixel_unobstructed_and_second_look_zoom() -> None:
+    from PIL import Image as _Img
+    from skydive_agent.agent.frame_ops import annotate_pointer_marker, crop_second_look_roi
+
+    # Solid blue canvas (20, 40, 220): hollow ring must leave exact click center blue (not red-filled!)
+    im = _Img.new("RGB", (1280, 720), (20, 40, 220))
+    buf = io.BytesIO()
+    im.save(buf, format="JPEG", quality=92)
+    frame = ScreenFrame(jpeg_bytes=buf.getvalue(), width=1280, height=720, seq=1)
+    cmd = ActionCommand(verb="click", args={"x": 640, "y": 360}, raw="click 640 360")
+    annotated, pt = annotate_pointer_marker(frame, [ActionResult(command=cmd, ok=True)], coord_space="pixel")
+    assert annotated is not None and pt == (640, 360)
+
+    out_im = _Img.open(io.BytesIO(annotated.jpeg_bytes)).convert("RGB")
+    center_r, _, center_b = out_im.getpixel((640, 360))
+    assert center_b > 150 and center_r < 80, f"center pixel should stay unobstructed blue, got {(center_r, center_b)}"
+    # Ring edge at radius 16 should be red
+    ring_r, _, ring_b = out_im.getpixel((640 + 16, 360))
+    assert ring_r > 160 and ring_b < 80, f"ring perimeter should be red, got {(ring_r, ring_b)}"
+
+    zoom_frame, box = crop_second_look_roi(annotated, pt, crop_w=480, crop_h=270, zoom=2.0)
+    assert zoom_frame is not None and box == (400, 225, 880, 495)
+    assert zoom_frame.width % 14 == 0 and zoom_frame.height % 14 == 0
+    assert zoom_frame.width >= 952 and zoom_frame.height >= 532
+
+
+def test_fast_first_reflect_mode_skips_slow_reflect_on_clean_gui_done(tmp_path: Path) -> None:
+    import asyncio
+    from typing import Any, AsyncIterator
+    from skydive_agent.audio.asr import MockASR
+    from skydive_agent.config import AppConfig
+    from skydive_agent.llm.client import LLMCallResult
+
+    class _CleanFastLLM:
+        def __init__(self) -> None:
+            self.last_usage: dict[str, Any] = {}
+            self.last_ttft_ms: float | None = 15.0
+            self.slow_calls = 0
+
+        async def stream_fast_action(self, messages: list[dict[str, Any]]) -> AsyncIterator[str]:
+            yield 'click 640 360\ndone "clicked"\n'
+
+        async def reflect_low_thinking(self, messages: list[dict[str, Any]]) -> LLMCallResult:
+            self.slow_calls += 1
+            return LLMCallResult(content='{"task_completed": true, "should_continue": false, "next_action_plan": ""}')
+
+        async def aclose(self) -> None:
+            return None
+
+    cfg = AppConfig()
+    cfg.context.runs_dir = str(tmp_path / "runs")
+    cfg.agent.dry_run = True
+    cfg.agent.auto_capture_screen = False
+    cfg.agent.reflect_mode = "fast_first"
+
+    llm = _CleanFastLLM()
+    rt = SkyDiveRuntime(cfg, llm=llm, asr=MockASR())
+    res = asyncio.run(rt.submit_text("Click center", source="text", wait=True))
+    assert res["status"] == "completed"
+    assert llm.slow_calls == 0
+
+
+def test_idle_voice_gate_drops_ambient_and_passes_direct_commands() -> None:
+    import asyncio
+    from collections import deque
+    from types import SimpleNamespace
+    from skydive_agent.api.session_wire import _is_voice_filler
+    from skydive_agent.api.skydive_session import SkydiveAppSession
+
+    # Expanded 0ms filler filter drops ambient fragments observed in brain.log
+    for frag in ("The", "PP", "PPP", "So", "By"):
+        assert _is_voice_filler(frag)
+
+    gate_calls: list[str] = []
+    metrics: list[tuple[str, dict]] = []
+
+    async def _fake_gate(sys_p: str, user_p: str, *, max_tokens: int = 4, timeout_s: float = 2.5) -> str:
+        gate_calls.append(user_p)
+        last_line = user_p.splitlines()[-1] if user_p else ""
+        return "否" if "36像素" in last_line else "是"
+
+    fake_self = SimpleNamespace(
+        runtime=SimpleNamespace(
+            cfg=SimpleNamespace(agent=SimpleNamespace(idle_voice_gate_enabled=True)),
+            is_idle=True,
+            llm=SimpleNamespace(quick_text_gate=_fake_gate),
+        ),
+        _recent_voice_lines=deque(maxlen=8),
+        _log_metric=lambda kind, **fields: metrics.append((kind, fields)),
+    )
+
+    async def _run() -> None:
+        # 1) Direct command bypasses LLM gate with 0ms
+        assert await SkydiveAppSession._should_accept_idle_voice(fake_self, "帮我打开微信") is True
+        assert len(gate_calls) == 0
+        # 2) Video narration rejected by binary gate
+        assert await SkydiveAppSession._should_accept_idle_voice(fake_self, "这就是36像素顶部磨砂灵动岛") is False
+        assert len(gate_calls) == 1
+        assert metrics[-1][0] == "voice_gate" and metrics[-1][1]["accepted"] is False
+        # 3) Genuine question accepted by binary gate
+        assert await SkydiveAppSession._should_accept_idle_voice(fake_self, "明天天气怎么样") is True
+        assert metrics[-1][0] == "voice_gate" and metrics[-1][1]["accepted"] is True
+
+    asyncio.run(_run())

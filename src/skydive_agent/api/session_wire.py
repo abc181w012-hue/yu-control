@@ -26,8 +26,9 @@ if TYPE_CHECKING:
 MEDIA_HEADER = struct.Struct(">BdI")
 MODES = {"dry-run", "background", "drive"}
 _VOICE_FILLERS = {
-    "嗯", "啊", "呃", "哦", "唉", "喂", "うん", "ん", "あ",
-    "uh", "um", "hm", "hmm", "ah", "oh", "okay", "ok", "yeah", "yep", "yes", "no", "can", "too", "p", "a", "i",
+    "嗯", "啊", "呃", "哦", "唉", "喂", "うん", "ん", "あ", "は", "な", "の",
+    "uh", "um", "hm", "hmm", "ah", "oh", "okay", "ok", "yeah", "yep", "yes", "no",
+    "can", "too", "p", "pp", "ppp", "a", "i", "the", "so", "by", "to", "it", "is", "in", "on", "at", "of", "and", "or",
 }
 _INCOMPLETE_PARTIAL_PREFIXES = {
     "你好", "你好帮", "你好帮我", "你好帮我把", "你好请", "你好请帮我",
@@ -579,6 +580,48 @@ class _SkydiveWireExecutor:
             if isinstance(raw_exec_ms, (int, float)) and not isinstance(raw_exec_ms, bool) and raw_exec_ms >= 0
             else None
         )
+        raw_note = (reply or {}).get("note")
+        client_note = str(raw_note).strip() if isinstance(raw_note, str) and raw_note.strip() else None
+        log_metric = getattr(self._session, "_log_metric", None)
+        if client_note:
+            print(f"[OCR/CLICK] {cmd.verb} ({cmd_id}): {client_note}", flush=True)
+            note_kind = (
+                "ocr_click_text"
+                if client_note.startswith("click_text:")
+                else ("ocr_snap" if client_note.startswith("ocr_snap:") else "client_note")
+            )
+            if callable(log_metric):
+                metric_fields: dict[str, Any] = {
+                    "event": note_kind,
+                    "cmd_id": cmd_id,
+                    "verb": verb,
+                    "wire_line": wire_line,
+                    "note": client_note,
+                    "ok": ok,
+                    "exec_ms": client_exec_ms,
+                    "frame_seq": self._session.latest_app_seq,
+                }
+                if m_shift := re.search(r"shift=([0-9.]+)px", client_note):
+                    try:
+                        metric_fields["shift_px"] = round(float(m_shift.group(1)), 1)
+                    except ValueError:
+                        pass
+                log_metric("click_grounding", **metric_fields)
+        elif not ok and isinstance(err, str) and (err.startswith("stale_frame:") or err.startswith("ocr_text_")):
+            print(f"[CLICK GUARD] {cmd.verb} ({cmd_id}) blocked: {err}", flush=True)
+            guard_kind = "stale_frame" if err.startswith("stale_frame:") else "ocr_text_miss"
+            if callable(log_metric):
+                log_metric(
+                    "click_grounding",
+                    event=guard_kind,
+                    cmd_id=cmd_id,
+                    verb=verb,
+                    wire_line=wire_line,
+                    error=err,
+                    ok=False,
+                    exec_ms=client_exec_ms,
+                    frame_seq=self._session.latest_app_seq,
+                )
         local_fb_ms: float | None = None
 
         if not ok and err in ("no_frame_mapping", "accessibility_not_granted") and self._session.mode != "dry-run":

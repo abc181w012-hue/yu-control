@@ -1389,7 +1389,7 @@ class SkyDiveRuntime:
                         f"{r.command.raw} -> {'OK' if r.ok else f'ERR({r.error})'}" for r in step_results
                     )
                     if marker_pt is not None:
-                        summary += f" (red crosshair marks exact landing point {marker_pt[0]}, {marker_pt[1]})"
+                        summary += f" (hollow red ring marks exact landing point {marker_pt[0]}, {marker_pt[1]})"
                     pending_fast_summary = summary
                     from_reflect = False
                     all_steps.append({
@@ -1409,9 +1409,13 @@ class SkyDiveRuntime:
                 hit_burst_cap = (burst_steps >= max(1, self.cfg.agent.fast_burst_max_steps)) and not fast_emitted_done
                 empty_stop = not step_results
                 fast_gave_up_noop = (not has_real_action) and (not proactive_watch)
+                reflect_mode_low = self.cfg.agent.reflect_mode.lower()
+                gui_needs_reflect = any_gui_executed_in_task and not (
+                    reflect_mode_low == "fast_first" and fast_emitted_done and not had_error
+                )
                 needs_reflect = (
-                    self.cfg.agent.reflect_mode.lower() == "always"
-                    or any_gui_executed_in_task
+                    reflect_mode_low == "always"
+                    or gui_needs_reflect
                     or fast_escalated
                     or fast_gave_up_noop
                     or had_error
