@@ -124,9 +124,10 @@ class PostActionReflector:
             f"{bounds_note}"
             f"{loop_block}"
             "Critically verify from the screenshot whether the ENTIRE goal (including visual quality and completeness) is truly achieved. "
-            "If you need earlier interactions/screenshots or local shell info, invoke `recall_history ...` or `run_bash ...` in next_action_plan. "
-            "Otherwise write a clear ordered milestone plan in next_action_plan (with exact pixel coordinates for the immediate next step). "
-            "Return strict JSON with exact keys: task_completed, should_continue, next_action_plan."
+            "If you need local shell info, combine checks into ONE concise `run_bash ...` command in next_action_plan (avoid multiple sequential shell rounds). "
+            "If you can answer the user right now without further GUI actions, set `task_completed: true, should_continue: false` and put `say \"<concise answer>\"` in `next_action_plan`. "
+            "Otherwise write a concise next-step plan in next_action_plan (with exact pixel coordinates for the immediate next step). "
+            "Return strict JSON immediately with exact keys: task_completed, should_continue, next_action_plan."
         )
         return await self._run_reflect_turn(
             prompt=reflect_prompt,
@@ -183,9 +184,10 @@ class PostActionReflector:
             f"Goal: {goal}\n"
             f"[BASH TOOL RESULT]\n"
             f"{bash_result.format_text()}\n"
-            "Use the command result above to decide whether the goal is now complete, invoke another `run_bash ...` / `recall_history ...`, "
-            "or provide the next concrete action plan (including `say \"...\"` if the user needs the result shown on screen). "
-            "Return strict JSON with exact keys: task_completed, should_continue, next_action_plan."
+            "If the command result above already answers the user's request and no further GUI action is required, "
+            "IMMEDIATELY set `task_completed: true, should_continue: false` with `next_action_plan: 'say \"<concise spoken answer>\"'` so it is delivered in 0 extra turns. "
+            "Only invoke another `run_bash ...` or set `should_continue: true` if critical info is missing or GUI interaction is still needed. "
+            "Return strict JSON immediately with exact keys: task_completed, should_continue, next_action_plan."
         )
         return await self._run_reflect_turn(
             prompt=bash_prompt,

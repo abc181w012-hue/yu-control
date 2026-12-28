@@ -306,8 +306,27 @@ class UnifiedDualModeLLM:
             "cache_read_input_tokens": cache_read,
         }
 
+    @staticmethod
+    def _apply_anthropic_cache_control(
+        system: str,
+        wire: list[dict[str, Any]],
+    ) -> tuple[str | list[dict[str, Any]], list[dict[str, Any]]]:
+        """Attach ephemeral cache_control breakpoints to large system prompts (>=1000 chars) & multi-turn prefix."""
+        sys_out: str | list[dict[str, Any]] = system
+        if system and len(system) >= 1000:
+            sys_out = [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
+        if len(wire) >= 3:
+            prev_content = wire[-2].get("content")
+            if isinstance(prev_content, list) and prev_content:
+                for block in reversed(prev_content):
+                    if isinstance(block, dict) and block.get("type") == "text":
+                        block["cache_control"] = {"type": "ephemeral"}
+                        break
+        return sys_out, wire
+
     def _build_anthropic_fast_payload(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
         system, wire = self._anthropic_wire(messages)
+        sys_field, wire = self._apply_anthropic_cache_control(system, wire)
         payload: dict[str, Any] = {
             "model": self._effective_model(),
             "max_tokens": self.cfg.action_max_tokens,
@@ -315,14 +334,15 @@ class UnifiedDualModeLLM:
             "stream": True,
             "messages": wire,
         }
-        if system:
-            payload["system"] = system
+        if sys_field:
+            payload["system"] = sys_field
         if self._anthropic_deepseek():
             payload["thinking"] = {"type": "disabled"}
         return payload
 
     def _build_anthropic_reflect_payload(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
         system, wire = self._anthropic_wire(messages)
+        sys_field, wire = self._apply_anthropic_cache_control(system, wire)
         payload: dict[str, Any] = {
             "model": self._effective_model(),
             "max_tokens": self.cfg.reflect_max_tokens,
@@ -330,12 +350,17 @@ class UnifiedDualModeLLM:
             "stream": False,
             "messages": wire,
         }
-        if system:
-            payload["system"] = system
+        if sys_field:
+            payload["system"] = sys_field
         if self._anthropic_deepseek():
-            budget = min(1024, max(128, int(self.cfg.reflect_max_tokens) // 8))
-            if budget < int(self.cfg.reflect_max_tokens):
-                payload["thinking"] = {"type": "enabled", "budget_tokens": budget}
+            effort = (self.cfg.reflect_reasoning_effort or "low").strip().lower()
+            if effort in ("none", "off", "disabled", "0"):
+                payload["thinking"] = {"type": "disabled"}
+            else:
+                cap = 256 if effort in ("minimal", "min") else 1024
+                budget = min(cap, max(128, int(self.cfg.reflect_max_tokens) // 8))
+                if budget < int(self.cfg.reflect_max_tokens):
+                    payload["thinking"] = {"type": "enabled", "budget_tokens": budget}
         return payload
 
     async def _ensure_dedup_probe(self) -> bool:
@@ -465,14 +490,20 @@ class UnifiedDualModeLLM:
         if not is_local_lmstudio:
             payload["response_format"] = {"type": "json_object"}
         if self._supports_template_kwargs():
-            template_kwargs: dict[str, Any] = {
-                "enable_thinking": True,
-                "reasoning_effort": self.cfg.reflect_reasoning_effort,
-            }
-            if self.cfg.dialect.lower() == "deepseek":
-                template_kwargs["thinking_mode"] = "thinking"
+            effort = (self.cfg.reflect_reasoning_effort or "low").strip().lower()
+            if effort in ("none", "off", "disabled", "0"):
+                template_kwargs: dict[str, Any] = {"enable_thinking": False}
+                if self.cfg.dialect.lower() == "deepseek":
+                    template_kwargs["thinking_mode"] = "chat"
             else:
-                payload["reasoning_effort"] = self.cfg.reflect_reasoning_effort
+                template_kwargs = {
+                    "enable_thinking": True,
+                    "reasoning_effort": self.cfg.reflect_reasoning_effort,
+                }
+                if self.cfg.dialect.lower() == "deepseek":
+                    template_kwargs["thinking_mode"] = "thinking"
+                else:
+                    payload["reasoning_effort"] = self.cfg.reflect_reasoning_effort
             payload["chat_template_kwargs"] = template_kwargs
         return payload
 
@@ -756,7 +787,11 @@ class UnifiedDualModeLLM:
                 }
             ]
             rescue_payload = self._build_anthropic_fast_payload(rescue_messages)
-            base_system = str(rescue_payload.get("system") or "")
+            raw_sys = rescue_payload.get("system")
+            if isinstance(raw_sys, list):
+                base_system = "\n".join(str(b.get("text") or "") for b in raw_sys if isinstance(b, dict))
+            else:
+                base_system = str(raw_sys or "")
             rescue_payload["system"] = (
                 base_system
                 + "\n\n[SLOW VERIFIER MODE] You are only verifying whether the task is complete. "

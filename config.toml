@@ -18,18 +18,18 @@ model = "DeepSeek-V4.1-Flash"
 api_key_env = "SKYDIVE_API_TOKEN"
 timeout_s = 60.0
 action_max_tokens = 768
-reflect_max_tokens = 6144
-reflect_reasoning_effort = "low"
+reflect_max_tokens = 2048
+reflect_reasoning_effort = "none"  # "none" disables slow CoT thinking in reflect for sub-2s tool replies
 
 [context]
-max_tokens = 32768  # 32K sliding window keeps image/token cost and TTFT lower
-reserve_output_tokens = 4096
+max_tokens = 16384  # 16K compact sliding window minimizes WAN prefill latency & image overhead
+reserve_output_tokens = 2048
 # Pure append-only until crossing threshold -> 100% KV-cache prefix hit!
 # Once full (or right after model finishes outputting above 85%), compact older history into a summary,
 # retain recent fast/slow history tail, and immediately warm-prefill the fresh prefix in GPU KV cache.
 evict_high_ratio = 0.90
 rollover_idle_ratio = 0.85
-evict_target_ratio = 0.50
+evict_target_ratio = 0.40
 pin_prefix_tokens = 0
 keep_initial_frame = false
 compact_evicted_summary = true
@@ -49,7 +49,7 @@ frame_ms = 30
 speech_dbfs = -50.0
 silero_threshold = 0.50
 start_ms = 90
-hangover_ms = 220
+hangover_ms = 450
 speculative_pause_ms = 128  # emit early pause after 128ms silence so English final ASR can start early
 streaming_partial = true
 partial_min_ms = 300
@@ -92,8 +92,8 @@ capture_display = 0  # 0 = first/primary monitor, 1 = second monitor, ... when c
 # When the foreground window title contains one of these keywords, skip screen capture/watch uploads.
 privacy_blocked_titles = ["1Password", "Bitwarden", "KeePass", "LastPass", "Dashlane", "Manage passwords", "密码"]
 dry_run = false
-post_action_settle_ms = 100
-post_action_fresh_timeout_ms = 220
+post_action_settle_ms = 40
+post_action_fresh_timeout_ms = 120
 auto_capture_screen = true
 # Continuous visual screen-change trigger (disabled by default so idle screen moves never clog LLM queue)
 proactive_screen_watch = false
@@ -114,7 +114,7 @@ idle_voice_gate_enabled = true
 # Slow-model memory interval recall & controlled bash tool
 allow_slow_bash = true
 slow_bash_timeout_s = 30.0
-slow_max_tool_rounds = 12
+slow_max_tool_rounds = 4
 # Optional strict allowlist mode (regex matched against the whole command). Off by default so slow-model
 # file/CLI tasks keep working; enable and extend the read-only patterns below for maximum lockdown.
 slow_bash_allowlist_enabled = false

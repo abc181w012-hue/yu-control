@@ -7,6 +7,7 @@ c) Shared 32K KV-cache memory (immutable system prompt + append-only timestamped
 from __future__ import annotations
 
 import asyncio
+import re
 import inspect
 import time
 from typing import Any, Awaitable, Callable
@@ -1775,20 +1776,32 @@ class SkyDiveRuntime:
                     "reflection_usage": report.usage,
                 })
 
-                if decision.task_completed:
-                    # If the slow model returned `task_completed=true` WITH a user-facing `say "..."` in
-                    # `next_action_plan` (e.g. right after `run_bash` or `recall_history`), deliver that
-                    # bubble directly to the user so the answer is never silently dropped!
-                    plan_txt = (decision.next_action_plan or "").strip()
-                    if plan_txt:
-                        say_cmd = parse_action_line(plan_txt.splitlines()[0])
-                        if say_cmd is not None and say_cmd.verb == "say" and say_cmd.args.get("text"):
-                            say_text = str(say_cmd.args["text"])
-                            await self._emit("assistant.reply", step=step, text=say_text)
-                            await self._emit("action.emit", step=step, raw=say_cmd.raw, verb=say_cmd.verb, args=say_cmd.args)
-                            say_res = await self.executor.execute(say_cmd, post_frame or initial_frame)
-                            await self._emit("action.result", step=step, **say_res.to_dict())
-                            self.history.log_actions(step, say_cmd.raw, [say_res])
+                plan_txt = (decision.next_action_plan or "").strip()
+                terminal_say_cmd: ActionCommand | None = None
+                if plan_txt:
+                    # Match `say "..."` optionally followed by `and done` / `then done` / `| done` / newline `done`
+                    m_say = re.match(
+                        r'^\s*say\s+"((?:[^"\\]|\\.)*)"\s*(?:(?:and|then|&|;|\||\n)\s*done(?:\b.*)?)?$',
+                        plan_txt,
+                        flags=re.IGNORECASE | re.DOTALL,
+                    )
+                    if m_say:
+                        terminal_say_cmd = parse_action_line(f'say "{m_say.group(1)}"')
+                    elif decision.task_completed:
+                        cand = parse_action_line(plan_txt.splitlines()[0])
+                        if cand is not None and cand.verb == "say" and cand.args.get("text"):
+                            terminal_say_cmd = cand
+
+                if decision.task_completed or (terminal_say_cmd is not None and decision.should_continue):
+                    # Deliver terminal `say "..."` directly from the reflection output without wasting
+                    # an extra 1.4s FAST LLM round-trip just to echo the same reply!
+                    if terminal_say_cmd is not None and terminal_say_cmd.args.get("text"):
+                        say_text = str(terminal_say_cmd.args["text"])
+                        await self._emit("assistant.reply", step=step, text=say_text)
+                        await self._emit("action.emit", step=step, raw=terminal_say_cmd.raw, verb=terminal_say_cmd.verb, args=terminal_say_cmd.args)
+                        say_res = await self.executor.execute(terminal_say_cmd, post_frame or initial_frame)
+                        await self._emit("action.result", step=step, **say_res.to_dict())
+                        self.history.log_actions(step, terminal_say_cmd.raw, [say_res])
                     final_status = "completed"
                     break
                 if not decision.should_continue:
@@ -1805,9 +1818,9 @@ class SkyDiveRuntime:
                     and not getattr(self.llm, "_dedup_enabled", False)
                     and not early_partial
                     and not proactive_watch
-                    and self.memory.stats()["attached_images"] > 6
+                    and self.memory.stats()["attached_images"] > 2
                 ):
-                    self.memory.prune_old_images(keep_recent_frames=3)
+                    self.memory.prune_old_images(keep_recent_frames=2)
                 if self.memory.should_idle_rollover():
                     if self.memory.rollover_for_prefill():
                         st = self.memory.stats()

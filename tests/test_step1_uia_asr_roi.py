@@ -490,7 +490,107 @@ def test_idle_voice_gate_drops_ambient_and_passes_direct_commands() -> None:
         assert len(gate_calls) == 1
         assert metrics[-1][0] == "voice_gate" and metrics[-1][1]["accepted"] is False
         # 3) Genuine question accepted by binary gate
-        assert await SkydiveAppSession._should_accept_idle_voice(fake_self, "明天天气怎么样") is True
+        assert await SkydiveAppSession._should_accept_idle_voice(fake_self, "顺便问下今天股市收盘了吗") is True
         assert metrics[-1][0] == "voice_gate" and metrics[-1][1]["accepted"] is True
 
     asyncio.run(_run())
+def test_speed_wave_anthropic_cache_control_and_zero_thinking_reflect() -> None:
+    from skydive_agent.config import LLMConfig
+    from skydive_agent.llm.client import UnifiedDualModeLLM
+
+    cfg = LLMConfig(
+        base_url="https://api.deepseek.com/anthropic",
+        model="DeepSeek-V4.1-Flash",
+        dialect="deepseek_anthropic",
+        api_key_value="k",
+        reflect_reasoning_effort="none",
+        reflect_max_tokens=2048,
+    )
+    llm = UnifiedDualModeLLM(cfg)
+    long_sys = "System rule. " * 120  # >1000 chars -> gets cache_control breakpoint
+    msgs = [
+        {"role": "system", "content": long_sys},
+        {"role": "user", "content": "turn 1"},
+        {"role": "assistant", "content": "reply 1"},
+        {"role": "user", "content": "turn 2"},
+    ]
+    fast_p = llm.build_fast_action_payload(msgs)
+    assert isinstance(fast_p["system"], list)
+    assert fast_p["system"][0]["cache_control"] == {"type": "ephemeral"}
+    assert fast_p["messages"][-2]["content"][-1]["cache_control"] == {"type": "ephemeral"}
+    assert fast_p["thinking"] == {"type": "disabled"}
+
+    ref_p = llm.build_low_reflect_payload(msgs)
+    assert ref_p["thinking"] == {"type": "disabled"}
+    assert isinstance(ref_p["system"], list)
+
+
+def test_speed_wave_reflect_terminal_say_skips_extra_fast_roundtrip(tmp_path: Path) -> None:
+    import asyncio
+    import json
+    from typing import Any, AsyncIterator
+    from skydive_agent.audio.asr import MockASR
+    from skydive_agent.config import AppConfig
+    from skydive_agent.llm.client import LLMCallResult
+
+    class _ReflectTerminalSayLLM:
+        def __init__(self) -> None:
+            self.last_usage: dict[str, Any] = {}
+            self.last_ttft_ms: float | None = 10.0
+            self.fast_calls = 0
+            self.slow_calls = 0
+
+        async def stream_fast_action(self, messages: list[dict[str, Any]]) -> AsyncIterator[str]:
+            self.fast_calls += 1
+            yield 'escalate "check info"\n'
+
+        async def reflect_low_thinking(self, messages: list[dict[str, Any]]) -> LLMCallResult:
+            self.slow_calls += 1
+            return LLMCallResult(
+                content=json.dumps({
+                    "task_completed": False,
+                    "should_continue": True,
+                    "next_action_plan": 'say "直接回答完毕，无需多跑一轮！" and done',
+                })
+            )
+
+        async def aclose(self) -> None:
+            return None
+
+    cfg = AppConfig()
+    cfg.context.runs_dir = str(tmp_path / "runs")
+    cfg.agent.dry_run = True
+    cfg.agent.auto_capture_screen = False
+    cfg.agent.reflect_mode = "fast_first"
+
+    llm = _ReflectTerminalSayLLM()
+    rt = SkyDiveRuntime(cfg, llm=llm, asr=MockASR())
+    replies: list[str] = []
+    rt.on_event(lambda ev: replies.append(ev.data["text"]) if ev.type == "assistant.reply" else None)
+
+    res = asyncio.run(rt.submit_text("查一下状态", source="voice", wait=True))
+    assert res["status"] == "completed"
+    assert llm.fast_calls == 1  # No wasted step-2 FAST echo roundtrip!
+    assert llm.slow_calls == 1
+    assert replies == ["直接回答完毕，无需多跑一轮！"]
+
+
+def test_speed_wave_voice_cues_and_config_toml_speed_defaults() -> None:
+    from skydive_agent.api.session_wire import _is_voice_filler
+    from skydive_agent.api.skydive_session import SkydiveAppSession
+
+    for noise in ("H", "O", "Right", "Thank", "白", "我"):
+        assert _is_voice_filler(noise)
+    for cue in ("别动", "别点", "往上面滑", "哪个模型好一点", "你好", "把记事本关掉"):
+        assert SkydiveAppSession._matches_direct_voice_cue(cue)
+    assert not SkydiveAppSession._matches_direct_voice_cue("哎呀我去这么说实话可惜了")
+    assert not SkydiveAppSession._matches_direct_voice_cue("要有技能清人他玩的野")
+
+    cfg = load_config(Path(__file__).resolve().parents[1] / "config.toml")
+    assert cfg.context.max_tokens == 16384
+    assert cfg.llm.reflect_reasoning_effort == "none"
+    assert cfg.vad.hangover_ms == 450
+    assert cfg.agent.post_action_settle_ms == 40
+    assert cfg.agent.post_action_fresh_timeout_ms == 120
+    assert cfg.agent.reflect_mode == "fast_first"
+    assert cfg.agent.idle_voice_gate_enabled is True

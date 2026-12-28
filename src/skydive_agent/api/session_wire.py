@@ -26,9 +26,10 @@ if TYPE_CHECKING:
 MEDIA_HEADER = struct.Struct(">BdI")
 MODES = {"dry-run", "background", "drive"}
 _VOICE_FILLERS = {
-    "嗯", "啊", "呃", "哦", "唉", "喂", "うん", "ん", "あ", "は", "な", "の",
-    "uh", "um", "hm", "hmm", "ah", "oh", "okay", "ok", "yeah", "yep", "yes", "no",
-    "can", "too", "p", "pp", "ppp", "a", "i", "the", "so", "by", "to", "it", "is", "in", "on", "at", "of", "and", "or",
+    "嗯", "啊", "呃", "哦", "唉", "喂", "我", "白", "嗯嗯", "啊啊", "うん", "ん", "あ", "は", "な", "の",
+    "uh", "um", "hm", "hmm", "ah", "oh", "o", "h", "okay", "ok", "yeah", "yep", "yes", "no", "ja",
+    "right", "thank", "thanks", "can", "too", "p", "pp", "ppp", "a", "i",
+    "the", "so", "by", "to", "it", "is", "in", "on", "at", "of", "and", "or",
 }
 _INCOMPLETE_PARTIAL_PREFIXES = {
     "你好", "你好帮", "你好帮我", "你好帮我把", "你好请", "你好请帮我",

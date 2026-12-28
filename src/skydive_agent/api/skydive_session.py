@@ -557,15 +557,15 @@ class SkydiveAppSession:
             return
         self._watch_paused_by_escape = False
         self._consecutive_watch_noops = 0
-        # If an early-action preparatory step from THIS utterance is nearly done, let it land cleanly
-        # (up to 0.6s) so its newly opened app/frame is ready for the final utterance.
+        # If an early-action preparatory step from THIS utterance is nearly done, give it at most 150ms
+        # so the final utterance never feels sluggish waiting on a speculative step.
         if (
             self.runtime._state == "early_acting"
             and self.runtime._active_task is not None
             and not self.runtime._active_task.done()
         ):
             try:
-                await asyncio.wait_for(asyncio.shield(self.runtime._active_task), timeout=0.6)
+                await asyncio.wait_for(asyncio.shield(self.runtime._active_task), timeout=0.15)
             except (TimeoutError, BaseException):
                 pass
         if source != "voice":
@@ -656,9 +656,16 @@ class SkydiveAppSession:
                 has_instant = match_instant_partial_prep(partial, target=self._resolved_target()) is not None
                 dispatch_text = partial if has_instant else stable_prefix
                 cleaned_len = len(dispatch_text.strip("。，！？,.!?…~～、 "))
+                idle_partial_allowed = (
+                    (not bool(getattr(cfg_a, "idle_voice_gate_enabled", False)))
+                    or self.runtime._state == "running"
+                    or has_instant
+                    or SkydiveAppSession._matches_direct_voice_cue(dispatch_text)
+                )
                 if (
                     cfg_a.early_action_on_partial
                     and dispatch_text
+                    and idle_partial_allowed
                     and (
                         has_instant
                         or (
@@ -757,21 +764,31 @@ class SkydiveAppSession:
         self._asr_tasks.add(t)
         t.add_done_callback(self._asr_tasks.discard)
 
+    @staticmethod
+    def _matches_direct_voice_cue(text: str) -> bool:
+        low = (text or "").strip().lower()
+        if not low:
+            return False
+        direct_cues = (
+            "鱼鱼", "小鱼", "助手", "你好", "在吗",
+            "停", "停止", "别动", "别点", "不要动", "取消", "算了", "确认", "继续", "重试",
+            "帮我", "帮看", "帮查", "请问", "打开", "关闭", "关掉", "点一下", "点击",
+            "右键", "双击", "撤回", "发送", "删除", "删掉", "清空", "搜索", "搜一下", "查一下",
+            "看一下", "切换", "最小化", "最大化", "截图", "画", "圈出",
+            "写", "输入", "复制", "粘贴", "保存", "滚动", "往上", "往下", "上滑", "下滑",
+            "第一个", "第二个", "第三个", "哪个", "怎么", "为什么", "有哪些", "记事本", "浏览器",
+            "skydive", "stop", "cancel", "open ", "click ", "close ", "search ",
+        )
+        return any(cue in low for cue in direct_cues)
+
     async def _should_accept_idle_voice(self, transcript: str) -> bool:
         """SayHand-inspired idle open-mic single-char gate ('是/否') to ignore video/ambient leakage."""
         if not bool(getattr(self.runtime.cfg.agent, "idle_voice_gate_enabled", False)):
             return True
-        if not self.runtime.is_idle:
+        if getattr(self.runtime, "_state", "idle") == "running":
             return True
-        low = transcript.strip().lower()
-        # 0ms fast-pass for explicit wake/control/action commands
-        direct_cues = (
-            "鱼鱼", "小鱼", "助手", "帮我", "帮看", "请问", "打开", "关闭", "点一下", "点击",
-            "右键", "双击", "撤回", "发送", "删除", "搜索", "查一下", "切换", "最小化", "最大化",
-            "截图", "停", "停止", "取消", "算了", "确认", "继续", "重试", "画", "圈出",
-            "skydive", "stop", "cancel", "open ", "click ",
-        )
-        if any(cue in low for cue in direct_cues):
+        # 0ms fast-pass for explicit wake/control/action/question commands
+        if SkydiveAppSession._matches_direct_voice_cue(transcript):
             return True
         gate_fn = getattr(self.runtime.llm, "quick_text_gate", None)
         if not callable(gate_fn):
