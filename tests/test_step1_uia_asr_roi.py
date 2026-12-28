@@ -587,10 +587,163 @@ def test_speed_wave_voice_cues_and_config_toml_speed_defaults() -> None:
     assert not SkydiveAppSession._matches_direct_voice_cue("要有技能清人他玩的野")
 
     cfg = load_config(Path(__file__).resolve().parents[1] / "config.toml")
-    assert cfg.context.max_tokens == 16384
+    assert cfg.context.max_tokens == 32768
     assert cfg.llm.reflect_reasoning_effort == "none"
     assert cfg.vad.hangover_ms == 450
     assert cfg.agent.post_action_settle_ms == 40
     assert cfg.agent.post_action_fresh_timeout_ms == 120
     assert cfg.agent.reflect_mode == "fast_first"
     assert cfg.agent.idle_voice_gate_enabled is True
+def test_fix4_revoke_excludes_wechat_recall_and_running_guard_blocks_stray_fragments() -> None:
+    import asyncio
+    from collections import deque
+    from types import SimpleNamespace
+    from skydive_agent.agent.audio_pipeline import is_revoke_partial
+    from skydive_agent.api.session_wire import _is_voice_filler
+    from skydive_agent.api.skydive_session import SkydiveAppSession
+
+    # "撤回" is a WeChat action verb, NOT an AI-abort phrase
+    assert not is_revoke_partial("给我撤回")
+    assert not is_revoke_partial("是你以前最爱玩的，给我撤回")
+    assert is_revoke_partial("停一下")
+    assert is_revoke_partial("别动")
+    assert is_revoke_partial("算了")
+
+    for frag in ("UG", "But", "Maybe", "Finish", "you", "哎呀"):
+        assert _is_voice_filler(frag)
+
+    gate_calls: list[str] = []
+    metrics: list[tuple[str, dict]] = []
+
+    async def _fake_gate(sys_p: str, user_p: str, *, max_tokens: int = 4, timeout_s: float = 2.0) -> str:
+        gate_calls.append(user_p)
+        return "否" if "救人" in user_p else "是"
+
+    fake_self = SimpleNamespace(
+        runtime=SimpleNamespace(
+            cfg=SimpleNamespace(agent=SimpleNamespace(idle_voice_gate_enabled=True)),
+            _state="running",
+            _current_goal="撤回上一条微信消息",
+            llm=SimpleNamespace(quick_text_gate=_fake_gate),
+        ),
+        _recent_voice_lines=deque(maxlen=8),
+        _log_metric=lambda kind, **fields: metrics.append((kind, fields)),
+    )
+
+    async def _run() -> None:
+        # 1) Explicit control/action words interrupt immediately at 0ms
+        assert await SkydiveAppSession._should_interrupt_running_task(fake_self, "别动") is True
+        assert await SkydiveAppSession._should_interrupt_running_task(fake_self, "撤回他") is True
+        assert len(gate_calls) == 0
+        # 2) Stray 1-2 word ASCII / short CJK fragments are dropped at 0ms without killing active task
+        assert await SkydiveAppSession._should_interrupt_running_task(fake_self, "Toside") is False
+        assert await SkydiveAppSession._should_interrupt_running_task(fake_self, "The product") is False
+        assert await SkydiveAppSession._should_interrupt_running_task(fake_self, "大师") is False
+        assert len(gate_calls) == 0
+        # 3) Long ambient speech is filtered by running gate without aborting task
+        assert await SkydiveAppSession._should_interrupt_running_task(fake_self, "照片他救人他救人他就小帅气") is False
+        assert len(gate_calls) == 1
+
+    asyncio.run(_run())
+
+
+def test_fix4_wechat_weixin_resolver_and_uia_fast_fallback(tmp_path: Path, monkeypatch) -> None:
+    import inspect
+    from skydive_agent.actions import windows_executor as we
+    from skydive_agent.actions.windows_uia import execute_uia_action, store_uia_snapshot
+
+    # 1) WeChat resolves to Weixin.exe when installed under Program Files/Tencent/Weixin
+    fake_pf = tmp_path / "ProgramFiles"
+    weixin_exe = fake_pf / "Tencent" / "Weixin" / "Weixin.exe"
+    weixin_exe.parent.mkdir(parents=True)
+    weixin_exe.write_bytes(b"MZ")
+    monkeypatch.setenv("ProgramFiles", str(fake_pf))
+    monkeypatch.setenv("ProgramFiles(x86)", str(tmp_path / "pf86"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    monkeypatch.setattr(we.shutil, "which", lambda _n: None)
+    monkeypatch.setattr(we, "_find_windows_shortcut", lambda _n: None)
+
+    resolved = we._resolve_windows_app_target("WeChat", "WeChat")
+    assert resolved == str(weixin_exe)
+
+    # 2) execute_uia_action uses fast 80ms timeout and returns immediate fallback_click when handle missing
+    sig = inspect.signature(execute_uia_action)
+    assert sig.parameters["timeout_ms"].default == 80
+    store_uia_snapshot({
+        7: {"index": 7, "type": "Button", "name": "NoHandle", "automation_id": "", "screen_cx": 333, "screen_cy": 222, "frame_cx": 200, "frame_cy": 120}
+    })
+    out = execute_uia_action("click_element", 7)
+    assert out == {"mode": "fallback_click", "screen_pt": (333, 222)}
+
+
+def test_fix4_wan_prunes_images_before_request_and_logs_llm_fast_cache_metrics(tmp_path: Path) -> None:
+    import asyncio
+    import json
+    from typing import Any, AsyncIterator
+    from skydive_agent.audio.asr import MockASR
+    from skydive_agent.config import AppConfig
+    from skydive_agent.llm.client import LLMCallResult
+
+    seen_img_counts: list[int] = []
+
+    class _WanMockLLM:
+        def __init__(self) -> None:
+            self.cfg = SimpleNamespace(base_url="https://api.deepseek.com/anthropic")
+            self._dedup_enabled = False
+            self.last_usage: dict[str, Any] = {}
+            self.last_ttft_ms: float | None = 123.4
+
+        async def stream_fast_action(self, messages: list[dict[str, Any]]) -> AsyncIterator[str]:
+            cnt = sum(
+                1
+                for m in messages
+                if isinstance(m.get("content"), list)
+                for part in m["content"]
+                if isinstance(part, dict) and part.get("type") == "image_url"
+            )
+            seen_img_counts.append(cnt)
+            self.last_usage = {
+                "prompt_tokens": 2000,
+                "completion_tokens": 12,
+                "prompt_tokens_details": {"cached_tokens": 1500},
+            }
+            yield 'say "ok"\ndone "ok"\n'
+
+        async def reflect_low_thinking(self, messages: list[dict[str, Any]]) -> LLMCallResult:
+            return LLMCallResult(content='{"task_completed": true, "should_continue": false, "next_action_plan": ""}')
+
+        async def aclose(self) -> None:
+            return None
+
+    from types import SimpleNamespace
+    cfg = AppConfig()
+    cfg.context.runs_dir = str(tmp_path / "runs")
+    cfg.agent.dry_run = True
+    cfg.agent.auto_capture_screen = True
+    cfg.agent.reflect_mode = "fast_first"
+
+    seq = {"n": 0}
+    def _prov(s: int) -> ScreenFrame:
+        seq["n"] += 1
+        return ScreenFrame(jpeg_bytes=_make_jpeg(640, 360), width=640, height=360, seq=seq["n"])
+
+    llm = _WanMockLLM()
+    rt = SkyDiveRuntime(cfg, llm=llm, asr=MockASR(), frame_provider=_prov)
+    for i in range(4):
+        res = asyncio.run(rt.submit_text(f"task {i}", source="text", wait=True))
+        assert res["status"] == "completed"
+
+    # Every single WAN request had at most 2 attached images
+    assert seen_img_counts and max(seen_img_counts) <= 2, f"unexpected image counts: {seen_img_counts}"
+
+    # metrics.jsonl contains llm_fast with prompt_tokens, cached_tokens, cache_hit_pct
+    metrics_lines = [
+        json.loads(ln)
+        for ln in rt.history.metrics_path.read_text(encoding="utf-8").splitlines()
+        if ln.strip()
+    ]
+    llm_fast_recs = [m for m in metrics_lines if m.get("kind") == "llm_fast"]
+    assert len(llm_fast_recs) == 4
+    assert llm_fast_recs[-1]["prompt_tokens"] == 2000
+    assert llm_fast_recs[-1]["cached_tokens"] == 1500
+    assert llm_fast_recs[-1]["cache_hit_pct"] == 75.0

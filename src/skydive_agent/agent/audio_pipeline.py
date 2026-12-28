@@ -12,7 +12,7 @@ if TYPE_CHECKING:
     from .runtime import SkyDiveRuntime
 
 _REVOKE_ZH_RE = re.compile(
-    r"(停一下|停下|停止|别动|别点|别发|别删|别开|不要|不对|错了|取消|算了|等等|等一下|换一个|重来|撤回|先别)"
+    r"(停一下|停下|停止|别动|别点|别发|别删|别开|不要|不对|错了|取消|算了|等等|等一下|换一个|重来|先别)"
 )
 _REVOKE_EN_RE = re.compile(
     r"\b(stop|cancel|abort|never\s*mind|scratch\s+that|no\s+no|wait\s+no|don'?t)\b",

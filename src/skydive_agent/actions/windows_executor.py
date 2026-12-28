@@ -204,6 +204,64 @@ WINDOWS_APP_ALIASES: dict[str, str] = {
     "钉钉": "DingTalk",
     "网易云音乐": "cloudmusic",
     "netease music": "cloudmusic",
+    "wps": "WPS Office",
+    "wps office": "WPS Office",
+}
+
+# Candidate executable names, common relative Program Files paths, and shortcut stems for popular Windows apps
+_WINDOWS_APP_CANDIDATES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "wechat": (
+        ("Weixin.exe", "WeChat.exe", "微信", "Weixin", "WeChat"),
+        (
+            r"Tencent\Weixin\Weixin.exe",
+            r"Tencent\WeChat\WeChat.exe",
+        ),
+    ),
+    "weixin": (
+        ("Weixin.exe", "WeChat.exe", "微信", "Weixin", "WeChat"),
+        (
+            r"Tencent\Weixin\Weixin.exe",
+            r"Tencent\WeChat\WeChat.exe",
+        ),
+    ),
+    "微信": (
+        ("Weixin.exe", "WeChat.exe", "微信", "Weixin", "WeChat"),
+        (
+            r"Tencent\Weixin\Weixin.exe",
+            r"Tencent\WeChat\WeChat.exe",
+        ),
+    ),
+    "qq": (
+        ("QQ.exe", "QQScLauncher.exe", "QQ"),
+        (
+            r"Tencent\QQNT\QQ.exe",
+            r"Tencent\QQ\Bin\QQScLauncher.exe",
+        ),
+    ),
+    "wps": (
+        ("ksolaunch.exe", "wps.exe", "WPS Office", "WPS"),
+        (
+            r"Kingsoft\WPS Office\ksolaunch.exe",
+        ),
+    ),
+    "wps office": (
+        ("ksolaunch.exe", "wps.exe", "WPS Office", "WPS"),
+        (
+            r"Kingsoft\WPS Office\ksolaunch.exe",
+        ),
+    ),
+    "feishu": (
+        ("Feishu.exe", "Lark.exe", "飞书", "Feishu"),
+        (
+            r"Feishu\Feishu.exe",
+        ),
+    ),
+    "dingtalk": (
+        ("DingTalkLauncher.exe", "DingTalk.exe", "钉钉", "DingTalk"),
+        (
+            r"DingDing\DingtalkLauncher.exe",
+        ),
+    ),
 }
 
 _ULONG_PTR = ctypes.c_uint64 if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_uint32
@@ -958,6 +1016,92 @@ def _find_windows_shortcut(name: str) -> str | None:
     return best_partial
 
 
+def _resolve_windows_app_target(raw_name: str, mapped: str) -> str | None:
+    """Resolve a Windows application name to a launchable exe/shortcut in milliseconds.
+
+    Handles modern WeChat 4.0 (`Weixin.exe` / `微信.lnk`), legacy `WeChat.exe`, WPS, QQ, etc.
+    """
+    key_candidates = [mapped.strip().lower(), raw_name.strip().lower()]
+    names: list[str] = []
+    rel_paths: list[str] = []
+    for k in key_candidates:
+        if k in _WINDOWS_APP_CANDIDATES:
+            c_names, c_rels = _WINDOWS_APP_CANDIDATES[k]
+            for n in c_names:
+                if n not in names:
+                    names.append(n)
+            for rp in c_rels:
+                if rp not in rel_paths:
+                    rel_paths.append(rp)
+    for base in (mapped, raw_name):
+        b = base.strip()
+        if b and b not in names:
+            names.append(b)
+
+    # 1. Fast PATH lookup
+    for n in names:
+        hit = shutil.which(n)
+        if hit:
+            return hit
+        if not n.lower().endswith(".exe"):
+            hit2 = shutil.which(n + ".exe")
+            if hit2:
+                return hit2
+
+    # 2. Fast known install paths across Program Files / LocalAppData / D: drive
+    if rel_paths:
+        install_roots = [
+            os.environ.get("ProgramFiles", r"C:\Program Files"),
+            os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+            os.environ.get("LOCALAPPDATA", ""),
+            r"D:\Program Files",
+            r"D:\Program Files (x86)",
+        ]
+        seen_roots: set[str] = set()
+        for root in install_roots:
+            if not root:
+                continue
+            rk = root.lower()
+            if rk in seen_roots:
+                continue
+            seen_roots.add(rk)
+            for rp in rel_paths:
+                cand = Path(root) / rp
+                if cand.is_file():
+                    return str(cand)
+
+    # 3. Windows App Paths registry (fast O(1) lookup, no shell spawn)
+    if sys.platform == "win32":
+        try:
+            import winreg  # type: ignore[import-not-found]
+
+            for n in names:
+                exe_name = n if n.lower().endswith(".exe") else f"{n}.exe"
+                for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+                    try:
+                        with winreg.OpenKey(
+                            hive,
+                            rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe_name}",
+                        ) as k:
+                            val, _ = winreg.QueryValueEx(k, None)
+                            if isinstance(val, str):
+                                cleaned_val = val.strip().strip('"')
+                                if cleaned_val and Path(cleaned_val).is_file():
+                                    return cleaned_val
+                    except OSError:
+                        continue
+        except Exception:
+            pass
+
+    # 4. Start Menu & Desktop `.lnk` search across all candidate aliases (e.g. "WeChat" -> "微信.lnk")
+    for n in names:
+        stem = n[:-4] if n.lower().endswith(".exe") else n
+        sc = _find_windows_shortcut(stem)
+        if sc:
+            return sc
+    return None
+
+
 class WindowsExecutor:
     """Real Windows 10/11 desktop executor via Win32 `SendInput`."""
 
@@ -1254,11 +1398,7 @@ class WindowsExecutor:
                 await asyncio.sleep(self.app_open_wait_ms / 1000.0)
             return
 
-        target: str | None = shutil.which(mapped)
-        if not target and not mapped.lower().endswith(".exe"):
-            target = shutil.which(mapped + ".exe")
-        if not target:
-            target = _find_windows_shortcut(mapped) or _find_windows_shortcut(cleaned)
+        target: str | None = _resolve_windows_app_target(cleaned, mapped)
 
         if target:
             os.startfile(target)  # type: ignore[attr-defined]

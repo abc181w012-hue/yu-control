@@ -497,12 +497,19 @@ class SkydiveAppSession:
                     f"plan={plan[:100]!r}",
                     flush=True,
                 )
+                ref_usage = ev.data.get("usage") if isinstance(ev.data.get("usage"), dict) else {}
+                ref_pt = int(ref_usage.get("prompt_tokens") or 0)
+                ref_det = ref_usage.get("prompt_tokens_details")
+                ref_ct = int(ref_det.get("cached_tokens") or 0) if isinstance(ref_det, dict) else int(ref_usage.get("cache_read_input_tokens") or 0)
                 self._log_metric(
                     "reflect",
                     step=ev.data.get("step"),
                     elapsed_ms=ev.data.get("elapsed_ms"),
                     done=bool(dec.get("task_completed")),
                     cont=bool(dec.get("should_continue")),
+                    prompt_tokens=ref_pt,
+                    cached_tokens=ref_ct,
+                    cache_hit_pct=round((ref_ct / ref_pt) * 100.0, 1) if ref_pt > 0 else 0.0,
                 )
                 if plan:
                     self.append_task_note(plan)
@@ -735,7 +742,12 @@ class SkydiveAppSession:
                 print(f"{prefix} {asr_ev.elapsed_ms:.0f}ms -> {transcript!r}", flush=True)
                 self._log_metric("asr", elapsed_ms=round(float(asr_ev.elapsed_ms), 1), chars=len(transcript), speculative=spec_used)
                 if transcript and not _is_voice_filler(transcript):
-                    if not await self._should_accept_idle_voice(transcript):
+                    was_running = getattr(self.runtime, "_state", "idle") == "running"
+                    if was_running:
+                        if not await self._should_interrupt_running_task(transcript):
+                            self.runtime.set_soft_pause(False)
+                            return
+                    elif not await self._should_accept_idle_voice(transcript):
                         self.runtime.set_soft_pause(False)
                         await self.set_label("Listening" if self.live_on else "Idle")
                         return
@@ -780,6 +792,57 @@ class SkydiveAppSession:
             "skydive", "stop", "cancel", "open ", "click ", "close ", "search ",
         )
         return any(cue in low for cue in direct_cues)
+
+    @staticmethod
+    def _is_stray_running_fragment(text: str) -> bool:
+        """Detect short stray English/CJK fragments that should never abort an in-flight task."""
+        cleaned = (text or "").strip().strip("。，！？,.!?…~～、 ")
+        if not cleaned:
+            return True
+        if is_revoke_partial(cleaned) or SkydiveAppSession._matches_direct_voice_cue(cleaned):
+            return False
+        # Stray 1-2 word ASCII-only fragments (e.g. 'UG', 'Toside', 'The product', 'Yeahello')
+        if all(ord(ch) < 128 for ch in cleaned):
+            words = [w for w in cleaned.split() if w]
+            if len(words) <= 2 and len(cleaned) <= 18:
+                return True
+        # Very short non-command CJK fragments (<= 2 chars like '大师', '认', '对')
+        if len(cleaned) <= 2:
+            return True
+        return False
+
+    async def _should_interrupt_running_task(self, transcript: str) -> bool:
+        """Protect an actively executing task from ambient/video leakage and stray English fragments."""
+        if not bool(getattr(self.runtime.cfg.agent, "idle_voice_gate_enabled", False)):
+            return True
+        if is_revoke_partial(transcript) or SkydiveAppSession._matches_direct_voice_cue(transcript):
+            return True
+        if SkydiveAppSession._is_stray_running_fragment(transcript):
+            print(f"[VOICE GATE] Ignored stray fragment during active task: {transcript!r}", flush=True)
+            self._log_metric("voice_gate", accepted=False, elapsed_ms=0.0, text=transcript[:80], stage="running_fragment")
+            return False
+        gate_fn = getattr(self.runtime.llm, "quick_text_gate", None)
+        if not callable(gate_fn):
+            return False
+        now = time.monotonic()
+        goal = str(getattr(self.runtime, "_current_goal", "") or "")[:120]
+        system_prompt = (
+            "桌面语音助手“鱼鱼”正在执行用户的电脑操作任务。"
+            "只判断下面新收到的语音是不是用户明确要**打断、纠正、停止或下达新电脑指令**给助手："
+            "游戏语音、视频/直播外放旁白、感叹吐槽、跟旁人聊天，一律回答“否”；"
+            "明确指挥助手改做别的事或停止，回答“是”。只输出一个字：是 或 否。"
+        )
+        user_prompt = f"当前执行任务: {goal or '(无)'}\n新听到: {transcript[:200]}"
+        t0 = time.perf_counter()
+        verdict = await gate_fn(system_prompt, user_prompt, max_tokens=4, timeout_s=1.8)
+        gate_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+        v = (verdict or "").strip().lower()
+        accepted = v.startswith("是") or v.startswith("yes") or v == "y"
+        self._log_metric("voice_gate", accepted=accepted, elapsed_ms=gate_ms, text=transcript[:80], stage="running")
+        if not accepted:
+            print(f"[VOICE GATE] Kept active task running, dropped mid-task noise ({gate_ms}ms): {transcript!r}", flush=True)
+            self._recent_voice_lines.append((now, "旁白", transcript[:120]))
+        return accepted
 
     async def _should_accept_idle_voice(self, transcript: str) -> bool:
         """SayHand-inspired idle open-mic single-char gate ('是/否') to ignore video/ambient leakage."""

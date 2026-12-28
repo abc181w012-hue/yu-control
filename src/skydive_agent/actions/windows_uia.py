@@ -85,7 +85,18 @@ def _run_in_sta(fn: Any, *args: Any, timeout_ms: int = 150, **kwargs: Any) -> An
     fut = pool.submit(_wrapped)
     eff_ms = max(timeout_ms, 2000) if cold else timeout_ms
     timeout_s = max(0.02, float(eff_ms) / 1000.0)
-    return fut.result(timeout=timeout_s)
+    try:
+        return fut.result(timeout=timeout_s)
+    except concurrent.futures.TimeoutError:
+        # Detach the wedged STA worker so a hung third-party COM call never blocks subsequent UIA clicks
+        with _STA_LOCK:
+            if _STA_POOL is pool:
+                _STA_POOL = None
+        try:
+            pool.shutdown(wait=False, cancel_futures=True)
+        except Exception:
+            pass
+        raise
 
 
 def store_uia_snapshot(indexed_elements: dict[int, dict[str, Any]]) -> None:
@@ -388,23 +399,8 @@ def _resolve_control_for_entry(entry: dict[str, Any]) -> Any:
                 return create_fn(raw_el)
             except Exception:
                 pass
-    # Re-locate in foreground window by AutomationId or (type, name) when cached handle went stale
-    try:
-        root = auto.GetForegroundControl()
-        if root is None:
-            return None
-        want_aid = str(entry.get("automation_id") or "")
-        want_name = str(entry.get("name") or "")
-        want_type = str(entry.get("type") or "")
-        found: list[dict[str, Any]] = []
-        _walk(root, auto, found, 0, 8, 80)
-        for item in found:
-            if want_aid and item.get("automation_id") == want_aid:
-                return item.get("control")
-            if want_name and item.get("name") == want_name and (not want_type or item.get("type") == want_type):
-                return item.get("control")
-    except Exception:
-        return None
+    # Skip expensive 8-depth full-window re-walks during live click execution:
+    # returning None immediately lets WindowsExecutor click exact `screen_pt` in ~15ms instead of stalling 400ms.
     return None
 
 
@@ -487,7 +483,7 @@ def execute_uia_action(
     element_id: int,
     text: str = "",
     *,
-    timeout_ms: int = 400,
+    timeout_ms: int = 80,
 ) -> dict[str, Any]:
     """Execute `click_element` or `set_text` on a snapshot element, returning native or fallback info."""
     entry = get_uia_snapshot_entry(int(element_id))

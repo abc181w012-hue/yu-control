@@ -1111,6 +1111,18 @@ class SkyDiveRuntime:
                         st = self.memory.stats()
                         self.history.log_eviction(st["evicted_turns"], st["kept_turns"], st["estimated_tokens"])
 
+                llm_url_pre = getattr(getattr(self.llm, "cfg", None), "base_url", "") or ""
+                is_wan_pre = bool(llm_url_pre) and not llm_url_pre.startswith(("http://127.0.0.1", "http://localhost", "http://[::1]"))
+                if (
+                    is_wan_pre
+                    and not getattr(self.llm, "_dedup_enabled", False)
+                    and not ephemeral_probe
+                ):
+                    new_img_count = (1 if attach_frame is not None else 0) + len(attach_extra_frames or [])
+                    keep_prior = max(0, 2 - new_img_count)
+                    if self.memory.stats()["attached_images"] > keep_prior:
+                        self.memory.prune_old_images(keep_recent_frames=keep_prior)
+
                 if ephemeral_probe:
                     action_messages = self.memory.messages_with_ephemeral_user(
                         fast_user_text, frame=attach_frame, extra_frames=attach_extra_frames or None
@@ -1244,7 +1256,22 @@ class SkyDiveRuntime:
                 ttft_ms = 0.0 if instant_clear and step == 1 else self.llm.last_ttft_ms
                 self.memory.record_usage(fast_usage)
                 raw_action_text = "".join(raw_chunks).strip() or "noop"
-                self.history.log_actions(step, raw_action_text, step_results, ttft_ms=ttft_ms)
+                self.history.log_actions(step, raw_action_text, step_results, ttft_ms=ttft_ms, usage=fast_usage)
+                if fast_usage or ttft_ms is not None:
+                    pt = int(fast_usage.get("prompt_tokens") or 0)
+                    det = fast_usage.get("prompt_tokens_details")
+                    ct = int(det.get("cached_tokens") or 0) if isinstance(det, dict) else int(fast_usage.get("cache_read_input_tokens") or 0)
+                    ot = int(fast_usage.get("completion_tokens") or 0)
+                    self.history.log_metric(
+                        "llm_fast",
+                        step=step,
+                        ttft_ms=round(float(ttft_ms), 1) if ttft_ms is not None else None,
+                        prompt_tokens=pt,
+                        cached_tokens=ct,
+                        cache_hit_pct=round((ct / pt) * 100.0, 1) if pt > 0 else 0.0,
+                        completion_tokens=ot,
+                        attached_images=self.memory.stats()["attached_images"],
+                    )
 
                 # Early partial-speech speculative step: execute at most 1 safe prep action,
                 # capture the updated post-action frame, and return immediately without slow reflection.
@@ -1809,18 +1836,19 @@ class SkyDiveRuntime:
                     break
                 active_plan = decision.next_action_plan
 
-            # Once model output stops, proactively rollover if >= idle watermark & warm-prefill KV cache!
+            # Always keep inline WAN images capped at <=2 even when a task was interrupted (`stopped`).
+            llm_url = getattr(getattr(self.llm, "cfg", None), "base_url", "") or ""
+            is_public_wan = bool(llm_url) and not llm_url.startswith(("http://127.0.0.1", "http://localhost", "http://[::1]"))
+            if (
+                is_public_wan
+                and not getattr(self.llm, "_dedup_enabled", False)
+                and not early_partial
+                and not proactive_watch
+                and self.memory.stats()["attached_images"] > 2
+            ):
+                self.memory.prune_old_images(keep_recent_frames=2)
+            # Once model output stops cleanly, proactively rollover if >= idle watermark & warm-prefill KV cache!
             if final_status != "stopped":
-                llm_url = getattr(getattr(self.llm, "cfg", None), "base_url", "") or ""
-                is_public_wan = bool(llm_url) and not llm_url.startswith(("http://127.0.0.1", "http://localhost", "http://[::1]"))
-                if (
-                    is_public_wan
-                    and not getattr(self.llm, "_dedup_enabled", False)
-                    and not early_partial
-                    and not proactive_watch
-                    and self.memory.stats()["attached_images"] > 2
-                ):
-                    self.memory.prune_old_images(keep_recent_frames=2)
                 if self.memory.should_idle_rollover():
                     if self.memory.rollover_for_prefill():
                         st = self.memory.stats()

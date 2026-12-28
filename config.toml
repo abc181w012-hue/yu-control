@@ -22,14 +22,14 @@ reflect_max_tokens = 2048
 reflect_reasoning_effort = "none"  # "none" disables slow CoT thinking in reflect for sub-2s tool replies
 
 [context]
-max_tokens = 16384  # 16K compact sliding window minimizes WAN prefill latency & image overhead
-reserve_output_tokens = 2048
+max_tokens = 32768  # 32K window avoids frequent KV-cache evictions; inline images stay capped at 2
+reserve_output_tokens = 4096
 # Pure append-only until crossing threshold -> 100% KV-cache prefix hit!
 # Once full (or right after model finishes outputting above 85%), compact older history into a summary,
 # retain recent fast/slow history tail, and immediately warm-prefill the fresh prefix in GPU KV cache.
 evict_high_ratio = 0.90
 rollover_idle_ratio = 0.85
-evict_target_ratio = 0.40
+evict_target_ratio = 0.50
 pin_prefix_tokens = 0
 keep_initial_frame = false
 compact_evicted_summary = true

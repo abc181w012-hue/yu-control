@@ -429,7 +429,15 @@ class HistoryStore:
         self._append_line(f"[{format_ts(ts)}] [USER:{source}] {text}")
         self._append_event("user_input", ts=ts, source=source, text=text)
 
-    def log_actions(self, step: int, raw_lines: str, results: list[ActionResult], *, ttft_ms: float | None = None) -> None:
+    def log_actions(
+        self,
+        step: int,
+        raw_lines: str,
+        results: list[ActionResult],
+        *,
+        ttft_ms: float | None = None,
+        usage: dict[str, Any] | None = None,
+    ) -> None:
         ttft = f" ttft={ttft_ms:.1f}ms" if ttft_ms is not None else ""
         self._append_line(f"[{format_ts()}] [FAST_ACTION step={step}{ttft}]")
         for r in results:
@@ -438,12 +446,16 @@ class HistoryStore:
             self._append_line(f"  - [{format_ts(r.finished_at)}] {r.command.raw} -> {status} ({r.elapsed_ms:.1f}ms){sim}")
         if not results and raw_lines.strip():
             self._append_line(f"  - raw: {raw_lines.strip()}")
+        ev_extra: dict[str, Any] = {}
+        if isinstance(usage, dict) and usage:
+            ev_extra["usage"] = usage
         self._append_event(
             "fast_action",
             step=step,
             ttft_ms=round(ttft_ms, 1) if ttft_ms is not None else None,
             raw=raw_lines.strip(),
             results=[r.to_dict() for r in results],
+            **ev_extra,
         )
 
     def log_reflection(
