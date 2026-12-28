@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -241,11 +242,182 @@ fn is_drawing_canvas_window(fg_title: &str) -> bool {
     .any(|kw| low.contains(kw))
 }
 
+/// Detect spoken revoke / abort phrases during live partial speech.
+pub fn is_revoke_utterance(text: &str) -> bool {
+    let s = text.trim();
+    if s.is_empty() {
+        return false;
+    }
+    if matches!(s, "停" | "别" | "不" | "等等") {
+        return true;
+    }
+    const ZH_REVOKES: &[&str] = &[
+        "停一下", "停下", "停止", "别动", "别点", "别发", "别删", "别开", "不要", "不对",
+        "错了", "取消", "算了", "等等", "等一下", "换一个", "重来", "撤回", "先别",
+    ];
+    if ZH_REVOKES.iter().any(|kw| s.contains(kw)) {
+        return true;
+    }
+    let low = s.to_ascii_lowercase();
+    const EN_REVOKES: &[&str] = &[
+        "stop",
+        "cancel",
+        "abort",
+        "never mind",
+        "nevermind",
+        "scratch that",
+        "no no",
+        "wait no",
+    ];
+    EN_REVOKES.iter().any(|kw| low.contains(kw))
+}
+
+/// Longest common character prefix shared by two consecutive partial transcripts.
+pub fn stable_common_prefix(prev: &str, curr: &str) -> String {
+    let a = prev.trim();
+    let b = curr.trim();
+    if a.is_empty() || b.is_empty() {
+        return String::new();
+    }
+    let prefix: String = a
+        .chars()
+        .zip(b.chars())
+        .take_while(|(ca, cb)| ca == cb)
+        .map(|(ca, _)| ca)
+        .collect();
+    prefix
+        .trim_end_matches(|c: char| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '。' | '，' | '！' | '？' | ',' | '.' | '!' | '?' | '…' | '~' | '～' | '、'
+                )
+        })
+        .to_string()
+}
+
+/// Only reversible / non-destructive preparation verbs may fire during partial speech.
+pub fn is_safe_partial_wire_cmd(line: &str) -> bool {
+    let verb = line
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        verb.as_str(),
+        "open_app" | "open_url" | "scroll" | "move" | "focus" | "draw" | "highlight" | "clear"
+    )
+}
+
+pub async fn run_standalone_rust_partial_goal(
+    app: AppHandle,
+    bridge: Arc<SessionBridge>,
+    cfg: DirectLlmConfig,
+    stable_prefix: String,
+    already_executed: Vec<String>,
+    cancel_flag: Arc<AtomicBool>,
+) -> Result<Vec<String>, String> {
+    if cancel_flag.load(Ordering::Relaxed) {
+        return Ok(Vec::new());
+    }
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| format!("Partial HTTP client error: {e}"))?;
+
+    let (cap_mode, cap_disp, cap_edge, cap_qual) = {
+        let c = bridge.capture_cfg.lock().unwrap();
+        (c.mode.clone(), c.display, c.max_edge.min(800), c.jpeg_quality.min(45))
+    };
+    let frame = tokio::task::spawn_blocking(move || {
+        let mut slot: Option<DxgiScreenCapturer> = None;
+        capture_screen_with_fallback(&mut slot, &cap_mode, cap_disp, cap_edge, cap_qual)
+    })
+    .await
+    .map_err(|e| format!("Capture join error: {e}"))??;
+
+    if cancel_flag.load(Ordering::Relaxed) {
+        return Ok(Vec::new());
+    }
+    let mapping = frame.mapping;
+    let mut user_prompt = format!(
+        "[PARTIAL_SPEECH 实时抢跑模式]\n用户仍在说话，已稳定的指令前缀：{stable_prefix}\n\
+        规则：仅允许输出可撤销准备动作（open_app / open_url / scroll / move / focus），\
+        禁止发送、删除、支付、点击提交或输入敏感文本；若意图尚不完整或动作已执行，直接输出 noop 继续听。\n"
+    );
+    if !already_executed.is_empty() {
+        user_prompt.push_str("本句已执行过的动作（严禁重复）：\n");
+        for cmd in &already_executed {
+            user_prompt.push_str(&format!("- {cmd}\n"));
+        }
+    }
+
+    let mut parsed_actions: Vec<ParsedAction> = Vec::new();
+    let _ = stream_vision_actions(
+        &http,
+        &cfg,
+        STANDALONE_SYSTEM_PROMPT,
+        &user_prompt,
+        &frame.jpeg_bytes,
+        |line| {
+            if let Some(act) = parse_action_line(&line) {
+                parsed_actions.push(act);
+            }
+        },
+    )
+    .await?;
+
+    let mut newly_executed: Vec<String> = Vec::new();
+    for act in parsed_actions {
+        if cancel_flag.load(Ordering::Relaxed) {
+            break;
+        }
+        if let ParsedAction::Wire(raw_line) = act {
+            let line = raw_line.trim().to_string();
+            if !is_safe_partial_wire_cmd(&line) {
+                continue;
+            }
+            let norm = line.to_ascii_lowercase();
+            if already_executed.iter().any(|x| x.to_ascii_lowercase() == norm)
+                || newly_executed.iter().any(|x| x.to_ascii_lowercase() == norm)
+            {
+                continue;
+            }
+            let is_dry = bridge.current_snapshot().interaction_mode != "drive";
+            let line_exec = line.clone();
+            let res = tokio::task::spawn_blocking(move || {
+                execute_wire_command(&line_exec, Some(mapping), is_dry)
+            })
+            .await
+            .unwrap_or_else(|e| Err(format!("exec join error: {e}")));
+            if res.is_ok() {
+                newly_executed.push(line.clone());
+                let _ = app.emit_to(
+                    "island",
+                    "island://bubble",
+                    json!({ "text": format!("抢跑执行：{line}"), "kind": "reply" }),
+                );
+            }
+        }
+    }
+    Ok(newly_executed)
+}
+
 pub async fn run_standalone_rust_goal(
     app: AppHandle,
     bridge: Arc<SessionBridge>,
     cfg: DirectLlmConfig,
     goal: String,
+) -> Result<(), String> {
+    run_standalone_rust_goal_with_prior(app, bridge, cfg, goal, Vec::new()).await
+}
+
+pub async fn run_standalone_rust_goal_with_prior(
+    app: AppHandle,
+    bridge: Arc<SessionBridge>,
+    cfg: DirectLlmConfig,
+    goal: String,
+    prior_executed: Vec<String>,
 ) -> Result<(), String> {
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(60))
@@ -467,8 +639,11 @@ pub async fn run_standalone_rust_goal(
 
     let mut verifier = RustDinov2Verifier::new(None, 60, 0.06);
     let mut predictor = RustLatentPredictor::new(None, 0.45);
-    let mut executed_wires: Vec<String> = Vec::new();
-    let mut step_notes: Vec<String> = Vec::new();
+    let mut executed_wires: Vec<String> = prior_executed.clone();
+    let mut step_notes: Vec<String> = prior_executed
+        .iter()
+        .map(|cmd| format!("语音抢跑阶段已执行 `{cmd}`（请勿重复执行）"))
+        .collect();
     let max_steps: usize = 6;
 
     {
@@ -783,4 +958,41 @@ pub async fn run_watch_sentinel(
         snap.phase = if snap.live_mic { "idle".into() } else { "paused".into() };
     }
     let _ = app.emit_to("island", "island://state", bridge.current_snapshot());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stable_prefix_extracts_matching_head_and_trims_punct() {
+        assert_eq!(
+            stable_common_prefix("帮我打开浏览器，", "帮我打开浏览器然后搜索天气"),
+            "帮我打开浏览器"
+        );
+        assert_eq!(stable_common_prefix("打开记事本", "关闭记事本"), "");
+        assert_eq!(
+            stable_common_prefix("open chrome ", "open chrome and search"),
+            "open chrome"
+        );
+    }
+
+    #[test]
+    fn revoke_utterance_detects_chinese_and_english_abort_phrases() {
+        assert!(is_revoke_utterance("停"));
+        assert!(is_revoke_utterance("不对不对，别点了"));
+        assert!(is_revoke_utterance("算了换一个"));
+        assert!(is_revoke_utterance("wait stop cancel that"));
+        assert!(!is_revoke_utterance("帮我打开记事本写一段总结"));
+    }
+
+    #[test]
+    fn safe_partial_wire_cmd_allows_only_reversible_actions() {
+        assert!(is_safe_partial_wire_cmd("open_app \"notepad\""));
+        assert!(is_safe_partial_wire_cmd("open_url \"https://example.com\""));
+        assert!(is_safe_partial_wire_cmd("scroll 0 -300"));
+        assert!(!is_safe_partial_wire_cmd("click 500 300"));
+        assert!(!is_safe_partial_wire_cmd("hotkey alt+f4"));
+        assert!(!is_safe_partial_wire_cmd("press enter"));
+    }
 }

@@ -72,7 +72,7 @@ aispeech_prompt = "Common Windows app names: Notepad, Calculator, File Explorer,
 aispeech_prewarm = false  # false = lazy-load on first English utterance to keep ~4.5GB VRAM free at startup
 aispeech_idle_unload_s = 300.0  # auto-unload English model from GPU after 5 min idle (0 disables)
 aispeech_dynamic_hotwords = true  # append visible desktop window titles into aispeech_prompt
-partial_max_audio_s = 10.0  # stream partials over the latest N seconds to cap O(n^2) decode cost
+partial_max_audio_s = 8.0  # stream partials over the latest 8s to cap O(n^2) decode cost
 
 [agent]
 max_steps_per_task = 36
@@ -105,8 +105,8 @@ active_stream_min_change_ratio = 0.012
 think_frame_interval_ms = 220
 watch_max_edge = 800
 jpeg_quality = 45
-# Streaming partial-speech speculative early action (off by default to prevent mid-sentence cancellations)
-early_action_on_partial = false
+# Streaming partial-speech speculative early action (stable-prefix gated + revoke-only cancellation)
+early_action_on_partial = true
 early_action_min_chars = 3
 early_action_max_per_utterance = 5
 # Slow-model memory interval recall & controlled bash tool

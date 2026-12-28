@@ -24,7 +24,10 @@ use crate::llm_client::DirectLlmConfig;
 use crate::ort_engine::{
     resample_pcm24k_bytes_to_16k_i16, RustSenseVoiceAsr, RustSileroVad,
 };
-use crate::rust_brain::run_standalone_rust_goal;
+use crate::rust_brain::{
+    is_revoke_utterance, run_standalone_rust_goal_with_prior, run_standalone_rust_partial_goal,
+    stable_common_prefix,
+};
 use crate::win32_island::foreground_window_title;
 use crate::win_input::{execute_wire_command, FrameMapping};
 use crate::win_uia::{capture_foreground_uia_anchors, format_uia_context};
@@ -417,20 +420,221 @@ pub fn spawn_session_worker(app: AppHandle, bridge: Arc<SessionBridge>, dry_run:
         lvl_cb,
     );
 
-    // 1b. Standalone Rust offline voice pipeline (WASAPI -> Silero VAD -> SenseVoice ONNX -> Rust Brain)
+    // 1b. Standalone Rust offline voice pipeline (decoupled VAD thread + SenseVoice pseudo-streaming ASR thread)
+    enum OfflineAsrJob {
+        Partial {
+            gen: u64,
+            pcm: Vec<i16>,
+        },
+        Final {
+            gen: u64,
+            pcm: Vec<i16>,
+            speech_end_at: Instant,
+            utterance_ms: u64,
+        },
+    }
+
     let (offline_aud_tx, offline_aud_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(64);
+    let (asr_job_tx, asr_job_rx) = std::sync::mpsc::sync_channel::<OfflineAsrJob>(4);
+
+    // Worker A: Dedicated SenseVoice ONNX + stable-prefix speculative scheduler (never blocks mic capture)
+    {
+        let app_asr = app.clone();
+        let bridge_asr = bridge.clone();
+        thread::Builder::new()
+            .name("yu-rust-asr".into())
+            .spawn(move || {
+                let mut asr: Option<RustSenseVoiceAsr> = None;
+                let mut active_gen: u64 = 0;
+                let mut prev_partial = String::new();
+                let mut last_dispatched_prefix = String::new();
+                let executed_in_utt: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+                let first_action_at: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
+                let partial_busy = Arc::new(AtomicBool::new(false));
+                let pending_prefix: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+                let mut cancel_flag = Arc::new(AtomicBool::new(false));
+
+                while let Ok(job) = asr_job_rx.recv() {
+                    if bridge_asr.stop_workers.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    if asr.is_none() {
+                        asr = Some(RustSenseVoiceAsr::new(None, None));
+                    }
+                    let Some(engine) = asr.as_mut() else {
+                        continue;
+                    };
+
+                    match job {
+                        OfflineAsrJob::Partial { gen, pcm } => {
+                            if gen != active_gen {
+                                active_gen = gen;
+                                prev_partial.clear();
+                                last_dispatched_prefix.clear();
+                                executed_in_utt.lock().unwrap().clear();
+                                *first_action_at.lock().unwrap() = None;
+                                *pending_prefix.lock().unwrap() = None;
+                                cancel_flag = Arc::new(AtomicBool::new(false));
+                            }
+                            let Ok(raw_text) = engine.transcribe_pcm16(&pcm) else {
+                                continue;
+                            };
+                            let clean = raw_text.trim().to_string();
+                            if clean.is_empty() {
+                                continue;
+                            }
+                            {
+                                let mut snap = bridge_asr.snapshot.lock().unwrap();
+                                snap.transcript = clean.clone();
+                                snap.transcript_final = false;
+                            }
+                            emit_snapshot(&app_asr, &bridge_asr);
+
+                            if is_revoke_utterance(&clean) {
+                                cancel_flag.store(true, Ordering::Relaxed);
+                                *pending_prefix.lock().unwrap() = None;
+                                let _ = app_asr.emit_to(
+                                    "island",
+                                    "island://bubble",
+                                    json!({ "text": "已按口令取消当前动作", "kind": "reply" }),
+                                );
+                                continue;
+                            }
+
+                            let stable = stable_common_prefix(&prev_partial, &clean);
+                            prev_partial = clean;
+                            if stable.chars().count() < 4 || stable == last_dispatched_prefix {
+                                continue;
+                            }
+
+                            if partial_busy.load(Ordering::Relaxed) {
+                                // Never cancel an in-flight partial request just because the sentence grew.
+                                *pending_prefix.lock().unwrap() = Some(stable);
+                                continue;
+                            }
+
+                            let settings = load_local_settings(&bridge_asr.supervisor.data_dir);
+                            let Some(llm_cfg) = DirectLlmConfig::from_settings(&settings) else {
+                                continue;
+                            };
+                            last_dispatched_prefix = stable.clone();
+                            partial_busy.store(true, Ordering::Relaxed);
+
+                            let app_run = app_asr.clone();
+                            let br_run = bridge_asr.clone();
+                            let exec_ref = executed_in_utt.clone();
+                            let first_ref = first_action_at.clone();
+                            let busy_ref = partial_busy.clone();
+                            let pend_ref = pending_prefix.clone();
+                            let cancel_ref = cancel_flag.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let mut next_prefix = Some(stable);
+                                while let Some(pref) = next_prefix {
+                                    if cancel_ref.load(Ordering::Relaxed) {
+                                        break;
+                                    }
+                                    let already = exec_ref.lock().unwrap().clone();
+                                    if let Ok(ran) = run_standalone_rust_partial_goal(
+                                        app_run.clone(),
+                                        br_run.clone(),
+                                        llm_cfg.clone(),
+                                        pref,
+                                        already,
+                                        cancel_ref.clone(),
+                                    )
+                                    .await
+                                    {
+                                        if !ran.is_empty() {
+                                            {
+                                                let mut f = first_ref.lock().unwrap();
+                                                if f.is_none() {
+                                                    *f = Some(Instant::now());
+                                                }
+                                            }
+                                            exec_ref.lock().unwrap().extend(ran);
+                                        }
+                                    }
+                                    next_prefix = pend_ref.lock().unwrap().take();
+                                }
+                                busy_ref.store(false, Ordering::Relaxed);
+                            });
+                        }
+                        OfflineAsrJob::Final {
+                            gen,
+                            pcm,
+                            speech_end_at,
+                            utterance_ms,
+                        } => {
+                            let same_utt = gen == active_gen;
+                            let prior = if same_utt {
+                                executed_in_utt.lock().unwrap().clone()
+                            } else {
+                                Vec::new()
+                            };
+                            if same_utt {
+                                if let Some(t_first) = *first_action_at.lock().unwrap() {
+                                    let lead_ms = speech_end_at
+                                        .saturating_duration_since(t_first)
+                                        .as_millis();
+                                    eprintln!(
+                                        "[RUST-SPEECH-OVERLAP] first_action_before_speech_end lead=+{lead_ms}ms (utterance={utterance_ms}ms)"
+                                    );
+                                }
+                            }
+
+                            let Ok(raw_text) = engine.transcribe_pcm16(&pcm) else {
+                                continue;
+                            };
+                            let clean = raw_text.trim().to_string();
+                            if clean.is_empty() {
+                                continue;
+                            }
+                            {
+                                let mut snap = bridge_asr.snapshot.lock().unwrap();
+                                snap.transcript = clean.clone();
+                                snap.transcript_final = true;
+                            }
+                            emit_snapshot(&app_asr, &bridge_asr);
+
+                            if is_revoke_utterance(&clean) {
+                                cancel_flag.store(true, Ordering::Relaxed);
+                                continue;
+                            }
+
+                            let settings = load_local_settings(&bridge_asr.supervisor.data_dir);
+                            if let Some(llm_cfg) = DirectLlmConfig::from_settings(&settings) {
+                                let app_run = app_asr.clone();
+                                let br_run = bridge_asr.clone();
+                                tauri::async_runtime::spawn(async move {
+                                    let _ = run_standalone_rust_goal_with_prior(
+                                        app_run, br_run, llm_cfg, clean, prior,
+                                    )
+                                    .await;
+                                });
+                            }
+                        }
+                    }
+                }
+            })
+            .expect("failed to spawn offline Rust ASR worker thread");
+    }
+
+    // Worker B: Lightweight WASAPI -> Silero VAD framing thread (emits partial slices at >=300ms every 250ms)
     {
         let app_v = app.clone();
         let bridge_v = bridge.clone();
+        let asr_tx = asr_job_tx.clone();
         thread::Builder::new()
             .name("yu-rust-voice".into())
             .spawn(move || {
                 let mut vad = RustSileroVad::new(None, 0.45);
-                let mut asr: Option<RustSenseVoiceAsr> = None;
                 let mut pending_16k: Vec<i16> = Vec::new();
                 let mut utterance: Vec<i16> = Vec::new();
                 let mut in_speech = false;
                 let mut silence_frames = 0usize;
+                let mut utt_gen: u64 = 0;
+                let mut last_partial_tick = Instant::now();
+                const PARTIAL_WINDOW_SAMPLES: usize = 16000 * 8;
 
                 while let Ok(pcm24k) = offline_aud_rx.recv() {
                     if bridge_v.stop_workers.load(Ordering::Relaxed) {
@@ -446,7 +650,9 @@ pub fn spawn_session_worker(app: AppHandle, bridge: Arc<SessionBridge>, dry_run:
                             if !in_speech {
                                 in_speech = true;
                                 silence_frames = 0;
+                                utt_gen += 1;
                                 utterance.clear();
+                                last_partial_tick = Instant::now();
                                 {
                                     let mut snap = bridge_v.snapshot.lock().unwrap();
                                     snap.phase = "hearing".into();
@@ -455,6 +661,17 @@ pub fn spawn_session_worker(app: AppHandle, bridge: Arc<SessionBridge>, dry_run:
                                 emit_snapshot(&app_v, &bridge_v);
                             }
                             utterance.extend_from_slice(&frame);
+                            // Pseudo-streaming: once voiced >= 300ms (4800 samples), emit a <=8s slice every 250ms
+                            if utterance.len() >= 4800
+                                && last_partial_tick.elapsed() >= Duration::from_millis(250)
+                            {
+                                let start = utterance.len().saturating_sub(PARTIAL_WINDOW_SAMPLES);
+                                let _ = asr_tx.try_send(OfflineAsrJob::Partial {
+                                    gen: utt_gen,
+                                    pcm: utterance[start..].to_vec(),
+                                });
+                                last_partial_tick = Instant::now();
+                            }
                         } else if in_speech {
                             utterance.extend_from_slice(&frame);
                             silence_frames += 1;
@@ -464,36 +681,13 @@ pub fn spawn_session_worker(app: AppHandle, bridge: Arc<SessionBridge>, dry_run:
                                 vad.reset();
                                 let audio = std::mem::take(&mut utterance);
                                 if audio.len() >= 4800 {
-                                    if asr.is_none() {
-                                        asr = Some(RustSenseVoiceAsr::new(None, None));
-                                    }
-                                    if let Some(engine) = asr.as_mut() {
-                                        if let Ok(text) = engine.transcribe_pcm16(&audio) {
-                                            let clean = text.trim().to_string();
-                                            if !clean.is_empty() {
-                                                {
-                                                    let mut snap = bridge_v.snapshot.lock().unwrap();
-                                                    snap.transcript = clean.clone();
-                                                    snap.transcript_final = true;
-                                                }
-                                                emit_snapshot(&app_v, &bridge_v);
-                                                let settings =
-                                                    load_local_settings(&bridge_v.supervisor.data_dir);
-                                                if let Some(llm_cfg) =
-                                                    DirectLlmConfig::from_settings(&settings)
-                                                {
-                                                    let app_run = app_v.clone();
-                                                    let br_run = bridge_v.clone();
-                                                    tauri::async_runtime::spawn(async move {
-                                                        let _ = run_standalone_rust_goal(
-                                                            app_run, br_run, llm_cfg, clean,
-                                                        )
-                                                        .await;
-                                                    });
-                                                }
-                                            }
-                                        }
-                                    }
+                                    let utt_ms = (audio.len() as u64 * 1000) / 16000;
+                                    let _ = asr_tx.send(OfflineAsrJob::Final {
+                                        gen: utt_gen,
+                                        pcm: audio,
+                                        speech_end_at: Instant::now(),
+                                        utterance_ms: utt_ms,
+                                    });
                                 }
                             }
                         }

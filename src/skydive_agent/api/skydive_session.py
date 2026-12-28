@@ -31,6 +31,7 @@ from ..actions.executor import (
     normalize_device_target,
 )
 from ..actions.parser import match_instant_clear, match_instant_partial_prep
+from ..agent.audio_pipeline import common_stable_prefix, is_revoke_partial
 from ..agent.runtime import SkyDiveRuntime, _OVERLAY_VERBS
 from ..audio.asr import _looks_like_english_text
 from ..context.history_store import HistoryStore
@@ -83,9 +84,14 @@ class SkydiveAppSession:
         self._spec_asr_task: asyncio.Task[Any] | None = None
         self._spec_asr_gen: int = -1
         self._last_partial_text: str = ""
+        self._prev_partial_raw: str = ""
+        self._last_dispatched_stable_prefix: str = ""
         self._early_acted_count: int = 0
         self._early_attempt_count: int = 0
         self._last_early_partial_len: int = 0
+        self._utterance_speech_start_at: float = 0.0
+        self._utterance_first_action_at: float | None = None
+        self._utterance_speech_end_at: float | None = None
         self._last_watch_at: float = 0.0
         self._consecutive_watch_noops: int = 0
         self._last_bg_archive_at: float = 0.0
@@ -626,40 +632,60 @@ class SkydiveAppSession:
                 print(f"[ASR PARTIAL] {asr_ev.elapsed_ms:.0f}ms -> {partial!r}", flush=True)
                 await self.emit("live.transcript", role="user", text=partial, final=False)
 
-                cleaned_len = len(partial.strip("。，！？,.!?…~～、 "))
+                stable_prefix = common_stable_prefix(self._prev_partial_raw, partial)
+                self._prev_partial_raw = partial
+
                 cfg_a = self.runtime.cfg.agent
+                if cfg_a.early_action_on_partial and is_revoke_partial(partial):
+                    async def _dispatch_revoke(p_text: str) -> None:
+                        try:
+                            await self.runtime.submit_partial_speech(p_text, wait=False)
+                        except Exception as exc_e:
+                            print(f"[EARLY REVOKE WARN] {exc_e}", flush=True)
+
+                    asyncio.create_task(_dispatch_revoke(partial))
+                    return
+
                 has_instant = match_instant_partial_prep(partial, target=self._resolved_target()) is not None
+                dispatch_text = partial if has_instant else stable_prefix
+                cleaned_len = len(dispatch_text.strip("。，！？,.!?…~～、 "))
                 if (
                     cfg_a.early_action_on_partial
+                    and dispatch_text
                     and (
                         has_instant
                         or (
-                            not _is_incomplete_partial_prefix(partial)
+                            dispatch_text != self._last_dispatched_stable_prefix
+                            and not _is_incomplete_partial_prefix(dispatch_text)
                             and cleaned_len >= max(cfg_a.early_action_min_chars, 5 if self._early_attempt_count == 0 else cfg_a.early_action_min_chars)
                             and self._early_acted_count < cfg_a.early_action_max_per_utterance
-                            and (self._early_attempt_count == 0 or (cleaned_len - self._last_early_partial_len) >= 4)
+                            and (self._early_attempt_count == 0 or (cleaned_len - self._last_early_partial_len) >= 3)
                         )
                     )
                 ):
                     self._early_attempt_count += 1
                     self._last_early_partial_len = cleaned_len
+                    if not has_instant:
+                        self._last_dispatched_stable_prefix = dispatch_text
                     if self.runtime._state == "running":
-                        self.runtime.push_live_stream_update(speech=partial, frame=self.latest_app_frame)
+                        self.runtime.push_live_stream_update(speech=dispatch_text, frame=self.latest_app_frame)
                     else:
                         async def _dispatch_early(p_text: str) -> None:
                             try:
                                 res = await self.runtime.submit_partial_speech(p_text, wait=False)
                                 if res.get("status") in ("early_acted", "early_started"):
                                     self._early_acted_count += 1
+                                    if self._utterance_first_action_at is None:
+                                        self._utterance_first_action_at = time.monotonic()
                                     print(
-                                        f"[EARLY ACTION] Speculative step #{self._early_acted_count} ({res.get('status')}) on partial: {p_text!r}",
+                                        f"[EARLY ACTION] Speculative step #{self._early_acted_count} ({res.get('status')}) on stable partial: {p_text!r}",
                                         flush=True,
                                     )
                             except Exception as exc_e:
                                 print(f"[EARLY ACTION WARN] {exc_e}", flush=True)
 
                         # Fire asynchronously so subsequent mid-sentence partial ASR chunks are NEVER blocked by open_app/open_url!
-                        asyncio.create_task(_dispatch_early(partial))
+                        asyncio.create_task(_dispatch_early(dispatch_text))
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -814,9 +840,14 @@ class SkydiveAppSession:
                     if ev.kind == "speech_start":
                         self._utterance_gen += 1
                         self._last_partial_text = ""
+                        self._prev_partial_raw = ""
+                        self._last_dispatched_stable_prefix = ""
                         self._early_acted_count = 0
                         self._early_attempt_count = 0
                         self._last_early_partial_len = 0
+                        self._utterance_speech_start_at = time.monotonic()
+                        self._utterance_first_action_at = None
+                        self._utterance_speech_end_at = None
                         self._utterance_emitted_ink = False
                         self._cancel_partial_asr()
                         self._cancel_spec_asr()
@@ -843,6 +874,19 @@ class SkydiveAppSession:
                         self._spec_asr_gen = -1
                         self._utterance_gen += 1
                         self._cancel_partial_asr()
+                        self._utterance_speech_end_at = time.monotonic()
+                        if self._utterance_first_action_at is not None:
+                            lead_ms = (self._utterance_speech_end_at - self._utterance_first_action_at) * 1000.0
+                            print(
+                                f"[SPEECH-OVERLAP] first_action_before_speech_end lead=+{lead_ms:.0f}ms (utterance={ev.duration_ms:.0f}ms)",
+                                flush=True,
+                            )
+                            self._log_metric(
+                                "speech_overlap",
+                                lead_ms=round(lead_ms, 1),
+                                utterance_ms=round(float(ev.duration_ms), 1),
+                                early_acted=True,
+                            )
                         print(f"[VAD] speech_end duration={ev.duration_ms:.0f}ms bytes={len(ev.pcm)}", flush=True)
                         await self.emit("live.activity", who="user", active=False)
                         self._spawn_asr_job(ev.pcm, spec_task=spec_task)
