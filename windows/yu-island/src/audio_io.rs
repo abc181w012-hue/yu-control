@@ -179,10 +179,144 @@ pub struct MicChunk {
     pub pcm24k: Vec<u8>,
 }
 
+/// Capture system speaker output via WASAPI loopback (`cpal 0.15` enables
+/// `AUDCLNT_STREAMFLAGS_LOOPBACK` automatically when calling `build_input_stream` on an output device).
+pub fn spawn_wasapi_loopback_worker(
+    live_enabled: Arc<AtomicBool>,
+    loopback_active: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    chunk_tx: mpsc::UnboundedSender<MicChunk>,
+) {
+    thread::Builder::new()
+        .name("yu-wasapi-loopback".into())
+        .spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                if !live_enabled.load(Ordering::Relaxed) {
+                    loopback_active.store(false, Ordering::Relaxed);
+                    thread::sleep(Duration::from_millis(120));
+                    continue;
+                }
+                let host = cpal::default_host();
+                let Some(device) = host.default_output_device() else {
+                    loopback_active.store(false, Ordering::Relaxed);
+                    thread::sleep(Duration::from_secs(2));
+                    continue;
+                };
+                let Ok(supported_cfg) = device.default_output_config() else {
+                    loopback_active.store(false, Ordering::Relaxed);
+                    thread::sleep(Duration::from_secs(2));
+                    continue;
+                };
+                let sample_format = supported_cfg.sample_format();
+                let config: cpal::StreamConfig = supported_cfg.into();
+                let src_rate = config.sample_rate.0.max(8000);
+                let channels = (config.channels as usize).max(1);
+                let block_frames = ((src_rate as usize) / 25).max(320); // ~40ms chunks
+
+                let (raw_tx, mut raw_rx) = mpsc::unbounded_channel::<Vec<f32>>();
+                let live_cb = live_enabled.clone();
+                let err_fn = move |_err| {};
+
+                let stream_res = match sample_format {
+                    SampleFormat::F32 => device.build_input_stream(
+                        &config,
+                        move |data: &[f32], _| {
+                            if !live_cb.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            let mut mono = Vec::with_capacity(data.len() / channels + 1);
+                            for frame in data.chunks(channels) {
+                                let sum: f32 = frame.iter().copied().sum();
+                                mono.push(sum / (frame.len() as f32));
+                            }
+                            let _ = raw_tx.send(mono);
+                        },
+                        err_fn,
+                        None,
+                    ),
+                    SampleFormat::I16 => device.build_input_stream(
+                        &config,
+                        move |data: &[i16], _| {
+                            if !live_cb.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            let mut mono = Vec::with_capacity(data.len() / channels + 1);
+                            for frame in data.chunks(channels) {
+                                let sum: f32 = frame.iter().map(|&v| (v as f32) / 32768.0).sum();
+                                mono.push(sum / (frame.len() as f32));
+                            }
+                            let _ = raw_tx.send(mono);
+                        },
+                        err_fn,
+                        None,
+                    ),
+                    SampleFormat::U16 => device.build_input_stream(
+                        &config,
+                        move |data: &[u16], _| {
+                            if !live_cb.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            let mut mono = Vec::with_capacity(data.len() / channels + 1);
+                            for frame in data.chunks(channels) {
+                                let sum: f32 = frame
+                                    .iter()
+                                    .map(|&v| ((v as f32) - 32768.0) / 32768.0)
+                                    .sum();
+                                mono.push(sum / (frame.len() as f32));
+                            }
+                            let _ = raw_tx.send(mono);
+                        },
+                        err_fn,
+                        None,
+                    ),
+                    _ => {
+                        loopback_active.store(false, Ordering::Relaxed);
+                        thread::sleep(Duration::from_secs(2));
+                        continue;
+                    }
+                };
+                let Ok(stream) = stream_res else {
+                    loopback_active.store(false, Ordering::Relaxed);
+                    thread::sleep(Duration::from_secs(2));
+                    continue;
+                };
+                if stream.play().is_err() {
+                    loopback_active.store(false, Ordering::Relaxed);
+                    thread::sleep(Duration::from_secs(2));
+                    continue;
+                }
+                loopback_active.store(true, Ordering::Relaxed);
+                let mut accum: Vec<f32> = Vec::with_capacity(block_frames * 2);
+                while !stop.load(Ordering::Relaxed) && live_enabled.load(Ordering::Relaxed) {
+                    match raw_rx.try_recv() {
+                        Ok(mono) => {
+                            accum.extend_from_slice(&mono);
+                            while accum.len() >= block_frames {
+                                let chunk: Vec<f32> = accum.drain(..block_frames).collect();
+                                let pcm24k = resample_mono_f32_to_pcm16_24k(&chunk, src_rate);
+                                if !pcm24k.is_empty() {
+                                    let _ = chunk_tx.send(MicChunk { pcm24k });
+                                }
+                            }
+                        }
+                        Err(mpsc::error::TryRecvError::Empty) => {
+                            thread::sleep(Duration::from_millis(12));
+                        }
+                        Err(mpsc::error::TryRecvError::Disconnected) => break,
+                    }
+                }
+                loopback_active.store(false, Ordering::Relaxed);
+                drop(stream);
+            }
+        })
+        .ok();
+}
+
 pub fn spawn_wasapi_mic_worker(
     live_enabled: Arc<AtomicBool>,
     tts_busy: Arc<AtomicBool>,
     speaker_peak_bits: Arc<AtomicU32>,
+    echo_offload: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     chunk_tx: mpsc::UnboundedSender<MicChunk>,
     level_cb: Arc<dyn Fn(f32) + Send + Sync + 'static>,
@@ -303,10 +437,14 @@ pub fn spawn_wasapi_mic_worker(
                                     level_cb(level);
                                 }
 
-                                let spk_peak = f32::from_bits(speaker_peak_bits.load(Ordering::Relaxed));
-                                // Speaker echo gate: drop ambient loudspeaker bleed unless near-field voice dominates
-                                if spk_peak > 0.055 && rms < (spk_peak * 0.45 + 0.018) {
-                                    continue;
+                                // When Python's waveform SelfAudioGate is receiving live WASAPI loopback chunks,
+                                // let both waveform streams flow through for FFT echo cancellation + double-talk override.
+                                // Otherwise fall back to the local scalar speaker peak gate.
+                                if !echo_offload.load(Ordering::Relaxed) {
+                                    let spk_peak = f32::from_bits(speaker_peak_bits.load(Ordering::Relaxed));
+                                    if spk_peak > 0.055 && rms < (spk_peak * 0.45 + 0.018) {
+                                        continue;
+                                    }
                                 }
 
                                 let pcm24k = resample_mono_f32_to_pcm16_24k(&chunk, src_rate);
@@ -340,5 +478,14 @@ mod tests {
         assert_eq!(out.len(), 480 * 2); // 480 samples * 2 bytes @ 24kHz
         let s0 = i16::from_le_bytes([out[0], out[1]]);
         assert!((s0 - 8192).abs() <= 2);
+    }
+
+    #[test]
+    fn resampler_handles_44100hz_loopback_reference_cleanly() {
+        let input = vec![0.5f32; 1764]; // ~40ms @ 44.1kHz
+        let out = resample_mono_f32_to_pcm16_24k(&input, 44_100);
+        assert_eq!(out.len(), 960 * 2); // 960 samples @ 24kHz
+        let s0 = i16::from_le_bytes([out[0], out[1]]);
+        assert!((s0 - 16384).abs() <= 2);
     }
 }

@@ -12,7 +12,8 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 use crate::audio_io::{
-    spawn_speaker_peak_monitor, spawn_wasapi_mic_worker, MicChunk, TtsSpeaker,
+    spawn_speaker_peak_monitor, spawn_wasapi_loopback_worker, spawn_wasapi_mic_worker, MicChunk,
+    TtsSpeaker,
 };
 use crate::brain_supervisor::BrainSupervisor;
 use crate::dpapi_store::{load_local_settings, save_local_settings};
@@ -484,6 +485,15 @@ impl SessionBridge {
 pub fn spawn_session_worker(app: AppHandle, bridge: Arc<SessionBridge>, dry_run: bool) {
     // 1. Start WASAPI 24kHz live microphone + CoreAudio speaker echo gate worker
     let spk_peak = spawn_speaker_peak_monitor(bridge.stop_workers.clone());
+    let loopback_active = Arc::new(AtomicBool::new(false));
+    let echo_offload = Arc::new(AtomicBool::new(false));
+    let (loop_tx, mut loop_rx) = mpsc::unbounded_channel::<MicChunk>();
+    spawn_wasapi_loopback_worker(
+        bridge.live_mic_atomic.clone(),
+        loopback_active.clone(),
+        bridge.stop_workers.clone(),
+        loop_tx,
+    );
     let (mic_tx, mut mic_rx) = mpsc::unbounded_channel::<MicChunk>();
     let app_lvl = app.clone();
     let lvl_cb = Arc::new(move |lvl: f32| {
@@ -493,6 +503,7 @@ pub fn spawn_session_worker(app: AppHandle, bridge: Arc<SessionBridge>, dry_run:
         bridge.live_mic_atomic.clone(),
         bridge.tts.busy.clone(),
         spk_peak,
+        echo_offload.clone(),
         bridge.stop_workers.clone(),
         mic_tx,
         lvl_cb,
@@ -775,14 +786,41 @@ pub fn spawn_session_worker(app: AppHandle, bridge: Arc<SessionBridge>, dry_run:
             .expect("failed to spawn offline Rust voice thread");
     }
 
+    let bridge_loop = bridge.clone();
+    let loop_offload_flag = loopback_active.clone();
+    let echo_offload_loop = echo_offload.clone();
+    tauri::async_runtime::spawn(async move {
+        let loop_seq = AtomicU32::new(0);
+        while let Some(chunk) = loop_rx.recv().await {
+            let live = bridge_loop.live_mic_atomic.load(Ordering::Relaxed);
+            let conn = bridge_loop.current_snapshot().connected;
+            echo_offload_loop.store(
+                live && conn && loop_offload_flag.load(Ordering::Relaxed),
+                Ordering::Relaxed,
+            );
+            if !live || !conn {
+                continue;
+            }
+            let seq = loop_seq.fetch_add(1, Ordering::Relaxed) + 1;
+            let pkt = pack_media_packet(3, bridge_loop.elapsed_session_secs(), seq, &chunk.pcm24k);
+            let _ = bridge_loop.send_ws_binary(pkt);
+        }
+    });
+
     let bridge_mic = bridge.clone();
     tauri::async_runtime::spawn(async move {
         let aud_seq = AtomicU32::new(0);
         while let Some(chunk) = mic_rx.recv().await {
             if !bridge_mic.live_mic_atomic.load(Ordering::Relaxed) {
+                echo_offload.store(false, Ordering::Relaxed);
                 continue;
             }
-            if bridge_mic.current_snapshot().connected {
+            let conn = bridge_mic.current_snapshot().connected;
+            echo_offload.store(
+                conn && loopback_active.load(Ordering::Relaxed),
+                Ordering::Relaxed,
+            );
+            if conn {
                 let seq = aud_seq.fetch_add(1, Ordering::Relaxed) + 1;
                 let pkt = pack_media_packet(2, bridge_mic.elapsed_session_secs(), seq, &chunk.pcm24k);
                 let _ = bridge_mic.send_ws_binary(pkt);
