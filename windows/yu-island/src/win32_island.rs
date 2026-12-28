@@ -154,6 +154,17 @@ pub fn is_elevated_admin() -> bool {
     unsafe { IsUserAnAdmin().as_bool() }
 }
 
+pub fn foreground_window_hwnd() -> isize {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.0.is_null() {
+            0
+        } else {
+            hwnd.0 as isize
+        }
+    }
+}
+
 pub fn foreground_window_title() -> String {
     unsafe {
         let hwnd = GetForegroundWindow();

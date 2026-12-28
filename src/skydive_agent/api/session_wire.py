@@ -235,6 +235,11 @@ def translate_command_to_skydive(
         if elem_id >= 1:
             return f"click_element {elem_id}", None
         return None, None
+    if verb == "click_text":
+        text = str(args.get("text", "")).strip()
+        if text:
+            return f"click_text {json.dumps(text, ensure_ascii=False)}", None
+        return None, None
     if verb == "set_text":
         elem_id = int(args.get("id", 0))
         text = str(args.get("text", ""))
@@ -425,7 +430,23 @@ class _SkydiveWireExecutor:
                     )
             if self._session.mode == "dry-run":
                 return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0, simulated=True)
-            return await self._local_executor().execute(cmd, use_frame)
+            exec_frame = frame or use_frame
+            if (
+                exec_frame is not None
+                and exec_frame.bounds is None
+                and use_frame is not None
+                and use_frame.bounds is not None
+            ):
+                exec_frame = ScreenFrame(
+                    jpeg_bytes=exec_frame.jpeg_bytes,
+                    width=exec_frame.width,
+                    height=exec_frame.height,
+                    seq=exec_frame.seq,
+                    ts=exec_frame.ts,
+                    mime_type=exec_frame.mime_type,
+                    bounds=use_frame.bounds,
+                )
+            return await self._local_executor().execute(cmd, exec_frame)
 
         if verb in ("click_element", "set_text") and "uia_direct" not in self._session.client_capabilities:
             use_frame = self._session.latest_app_frame or frame
@@ -442,19 +463,32 @@ class _SkydiveWireExecutor:
                     snap = get_uia_snapshot_entry(int(cmd.args.get("id", 0)))
                     if snap is not None:
                         fw, fh = _frame_size(use_frame)
-                        tx, ty = int(snap["frame_cx"]), int(snap["frame_cy"])
+                        src_w, src_h = _frame_size(frame or use_frame)
+                        raw_tx, raw_ty = float(snap["frame_cx"]), float(snap["frame_cy"])
+                        nx = min(1.0, max(0.0, raw_tx / max(1.0, float(src_w))))
+                        ny = min(1.0, max(0.0, raw_ty / max(1.0, float(src_h))))
+                        tx = (
+                            max(0, min(fw - 1, int(round(raw_tx * (fw / float(src_w))))))
+                            if src_w != fw
+                            else max(0, min(fw - 1, int(round(raw_tx))))
+                        )
+                        ty = (
+                            max(0, min(fh - 1, int(round(raw_ty * (fh / float(src_h))))))
+                            if src_h != fh
+                            else max(0, min(fh - 1, int(round(raw_ty))))
+                        )
                         await self._session.emit(
                             "cursor.move",
                             x=tx,
                             y=ty,
-                            nx=round(min(1.0, max(0.0, float(tx) / max(1.0, float(fw)))), 4),
-                            ny=round(min(1.0, max(0.0, float(ty) / max(1.0, float(fh)))), 4),
+                            nx=round(nx, 4),
+                            ny=round(ny, 4),
                             verb=verb,
                             display=self._session.display_id,
                         )
                 except Exception:
                     pass
-            return await self._local_executor().execute(cmd, use_frame)
+            return await self._local_executor().execute(cmd, frame or use_frame)
 
         target_kind = self._session._resolved_target()
         if (target_kind == "android" or self._session.latest_app_frame is None) and (

@@ -103,8 +103,8 @@ watch_post_action_cooldown_s = 1.5
 active_stream_min_interval_s = 0.12
 active_stream_min_change_ratio = 0.012
 think_frame_interval_ms = 220
-watch_max_edge = 800
-jpeg_quality = 45
+watch_max_edge = 1280
+jpeg_quality = 62
 # Streaming partial-speech speculative early action (stable-prefix gated + revoke-only cancellation)
 early_action_on_partial = true
 early_action_min_chars = 3

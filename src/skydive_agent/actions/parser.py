@@ -9,7 +9,7 @@ import sys
 
 from ..types import ActionCommand
 
-_STRING_VERBS = {"say", "reply", "answer", "popup", "speak", "type", "open_app", "open_url", "done", "escalate", "plan"}
+_STRING_VERBS = {"say", "reply", "answer", "popup", "speak", "type", "open_app", "open_url", "click_text", "done", "escalate", "plan"}
 _PREFIX_RE = re.compile(r"^(?:[-*•>]+\s*|\d+[.)]\s+|`+)")
 _SET_TEXT_RE = re.compile(r"^set_text\s+(?:id=)?#?(\d+)\s+(.+)$", re.IGNORECASE | re.DOTALL)
 _CLICK_ELEMENT_RE = re.compile(r"^click_element\s+(?:id=)?#?(\d+)(?:\s+#.*|\s*)$", re.IGNORECASE)

@@ -390,6 +390,18 @@ fn main() {
         bench::run_cli_benchmark(out_path.as_deref());
         return;
     }
+    if let Some(ev_path) = args
+        .windows(2)
+        .find(|w| w[0] == "--replay-clicks")
+        .map(|w| std::path::PathBuf::from(&w[1]))
+    {
+        let out_path = args
+            .windows(2)
+            .find(|w| w[0] == "--out")
+            .map(|w| std::path::PathBuf::from(&w[1]));
+        bench::run_click_replay_eval(&ev_path, out_path.as_deref());
+        return;
+    }
     let dry_run = args.iter().any(|a| a == "--dry-run")
         || matches!(
             env::var("SKYDIVE_DRY_RUN")

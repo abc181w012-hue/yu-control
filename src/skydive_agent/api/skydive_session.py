@@ -232,7 +232,7 @@ class SkydiveAppSession:
         target = self._resolved_target()
         if target != "android" and self.latest_app_frame is not None:
             f = self.latest_app_frame
-            f = SkyDiveRuntime._downscale_frame(f, max_edge)
+            f = SkyDiveRuntime._downscale_frame(f, max_edge, jpeg_quality=quality)
             return ScreenFrame(
                 jpeg_bytes=f.jpeg_bytes,
                 width=f.width,
@@ -240,6 +240,7 @@ class SkydiveAppSession:
                 seq=seq,
                 ts=f.ts,
                 mime_type=f.mime_type,
+                bounds=f.bounds,
             )
         can_local = (
             (target == "android")

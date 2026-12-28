@@ -209,3 +209,107 @@ def test_roi_crop_and_bounds_preservation(tmp_path: Path) -> None:
     small = ScreenFrame(jpeg_bytes=_make_jpeg(400, 300), width=400, height=300, seq=2)
     roi_none, box_none = SkyDiveRuntime._crop_pointer_roi(small, (200, 150), roi_size=512, coord_space="pixel")
     assert roi_none is None and box_none is None
+def test_click_text_parse_and_wire_translation() -> None:
+    from skydive_agent.actions.parser import parse_action_line
+    from skydive_agent.api.session_wire import translate_command_to_skydive
+
+    cmd = parse_action_line('click_text "撤回"')
+    assert cmd is not None
+    assert cmd.verb == "click_text"
+    assert cmd.args["text"] == "撤回"
+
+    frame = ScreenFrame(jpeg_bytes=_make_jpeg(1280, 720), width=1280, height=720, seq=3)
+    wire, target = translate_command_to_skydive(cmd, frame, coord_space="pixel")
+    assert wire == 'click_text "撤回"'
+    assert target is None
+def test_config_and_toml_capture_resolution_aligned_with_rust() -> None:
+    from skydive_agent.config import AgentConfig, load_config
+
+    defaults = AgentConfig()
+    assert defaults.watch_max_edge == 1280
+    assert defaults.jpeg_quality == 62
+
+    repo_root = Path(__file__).resolve().parents[1]
+    cfg = load_config(repo_root / "config.toml")
+    assert cfg.agent.watch_max_edge == 1280
+    assert cfg.agent.jpeg_quality == 62
+
+
+def test_session_wire_preserves_model_frame_coord_space_for_local_exec_and_uia_cursor() -> None:
+    import asyncio
+    from types import SimpleNamespace
+    from skydive_agent.actions.windows_uia import store_uia_snapshot
+    from skydive_agent.api.session_wire import _SkydiveWireExecutor
+
+    emitted: list[tuple[str, dict]] = []
+    exec_calls: list[tuple[ActionCommand, ScreenFrame | None]] = []
+
+    class _FakeLocalExec:
+        async def execute(self, cmd: ActionCommand, frame: ScreenFrame | None) -> ActionResult:
+            exec_calls.append((cmd, frame))
+            return ActionResult(command=cmd, ok=True, elapsed_ms=1.0)
+
+    app_frame = ScreenFrame(
+        jpeg_bytes=_make_jpeg(1280, 720),
+        width=1280,
+        height=720,
+        seq=9,
+        bounds=(0, 0, 1920, 1080),
+    )
+    model_frame = ScreenFrame(
+        jpeg_bytes=_make_jpeg(800, 450),
+        width=800,
+        height=450,
+        seq=9,
+    )
+
+    async def _emit(kind: str, **data: object) -> None:
+        emitted.append((kind, dict(data)))
+
+    cfg = SimpleNamespace(agent=SimpleNamespace(coord_space="pixel", virtual_cursor=True))
+    fake_session = SimpleNamespace(
+        base_runtime=SimpleNamespace(cfg=cfg),
+        runtime=SimpleNamespace(cfg=cfg),
+        latest_app_frame=app_frame,
+        mode="drive",
+        display_id=0,
+        client_capabilities={"virtual_cursor"},
+        _resolved_target=lambda: "windows",
+        emit=_emit,
+    )
+    wire_exec = _SkydiveWireExecutor(fake_session)  # type: ignore[arg-type]
+    wire_exec._local_executor = lambda: _FakeLocalExec()  # type: ignore[method-assign]
+
+    async def _run() -> None:
+        # 1) mouse_down / stroke in model_frame (800x450) must NOT receive 1280x720 frame
+        cmd_md = ActionCommand(verb="mouse_down", args={"x": 400, "y": 225}, raw="mouse_down 400 225")
+        res_md = await wire_exec.execute(cmd_md, model_frame)
+        assert res_md.ok
+        assert exec_calls[-1][1] is not None
+        assert (exec_calls[-1][1].width, exec_calls[-1][1].height) == (800, 450)
+        assert exec_calls[-1][1].bounds == (0, 0, 1920, 1080)
+
+        # 2) click_element virtual cursor must normalize against model_frame (800x450), not app_frame (1280x720)
+        store_uia_snapshot({
+            1: {
+                "index": 1,
+                "type": "Button",
+                "name": "撤回",
+                "screen_cx": 960,
+                "screen_cy": 540,
+                "frame_cx": 400,
+                "frame_cy": 225,
+                "enabled": True,
+            }
+        })
+        cmd_ce = ActionCommand(verb="click_element", args={"id": 1}, raw="click_element 1")
+        res_ce = await wire_exec.execute(cmd_ce, model_frame)
+        assert res_ce.ok
+
+    asyncio.run(_run())
+    cursor_evs = [d for kind, d in emitted if kind == "cursor.move"]
+    assert len(cursor_evs) == 1
+    assert cursor_evs[0]["nx"] == 0.5
+    assert cursor_evs[0]["ny"] == 0.5
+    assert cursor_evs[0]["x"] == 640
+    assert cursor_evs[0]["y"] == 360

@@ -123,6 +123,107 @@ pub fn extract_som_markers_from_rgba(
         .collect()
 }
 
+fn normalize_ocr_query(s: &str) -> String {
+    s.chars()
+        .filter(|c| {
+            !c.is_whitespace()
+                && !matches!(
+                    c,
+                    '"' | '\'' | '“' | '”' | ':' | '：' | '·' | ',' | '，' | '.' | '。'
+                )
+        })
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Find the best matching OCR marker for a target text query (e.g. `click_text "撤回"`).
+/// Priority: exact normalized match > shortest containing text > reverse contains, tie-broken by distance to `hint_xy`.
+pub fn find_marker_by_text<'a>(
+    markers: &'a [OcrMarker],
+    query: &str,
+    hint_xy: Option<(f64, f64)>,
+) -> Option<&'a OcrMarker> {
+    let q = normalize_ocr_query(query);
+    if q.is_empty() {
+        return None;
+    }
+    let q_chars = q.chars().count();
+
+    let mut best: Option<(u8, usize, f64, &'a OcrMarker)> = None;
+    for m in markers {
+        let t = normalize_ocr_query(&m.text);
+        if t.is_empty() {
+            continue;
+        }
+        let t_chars = t.chars().count();
+        let tier = if t == q {
+            0u8
+        } else if t.contains(&q) {
+            1u8
+        } else if q_chars >= 2 && t_chars >= 2 && q.contains(&t) {
+            2u8
+        } else {
+            continue;
+        };
+        let extra_len = t_chars.abs_diff(q_chars);
+        let dist2 = match hint_xy {
+            Some((hx, hy)) => {
+                let dx = m.cx as f64 - hx;
+                let dy = m.cy as f64 - hy;
+                dx * dx + dy * dy
+            }
+            None => 0.0,
+        };
+        match best {
+            None => best = Some((tier, extra_len, dist2, m)),
+            Some((bt, bl, bd, _)) if (tier, extra_len, dist2) < (bt, bl, bd) => {
+                best = Some((tier, extra_len, dist2, m));
+            }
+            _ => {}
+        }
+    }
+    best.map(|(_, _, _, m)| m)
+}
+
+/// Snap a coarse pointer coordinate `(fx, fy)` to the nearest compact OCR label center
+/// within `max_dist_px` (using edge-aware box distance so wide buttons/tabs match cleanly
+/// while avoiding snapping empty canvas clicks onto huge text blocks).
+pub fn snap_point_to_marker<'a>(
+    markers: &'a [OcrMarker],
+    fx: f64,
+    fy: f64,
+    max_dist_px: f64,
+) -> Option<&'a OcrMarker> {
+    let max_d = max_dist_px.max(1.0);
+    let max_d2 = max_d * max_d;
+    let mut best: Option<(f64, f64, &'a OcrMarker)> = None;
+    for m in markers {
+        // Skip oversized paragraph lines so we only snap to compact UI buttons/menu items/tabs
+        if m.w > 220 || m.h > 64 {
+            continue;
+        }
+        let half_w = (m.w.max(4) as f64) * 0.5;
+        let half_h = (m.h.max(4) as f64) * 0.5;
+        let dx_edge = ((fx - m.cx as f64).abs() - half_w).max(0.0);
+        let dy_edge = ((fy - m.cy as f64).abs() - half_h).max(0.0);
+        let edge_d2 = dx_edge * dx_edge + dy_edge * dy_edge;
+        if edge_d2 > max_d2 {
+            continue;
+        }
+        let dx_c = fx - m.cx as f64;
+        let dy_c = fy - m.cy as f64;
+        let center_d2 = dx_c * dx_c + dy_c * dy_c;
+        match best {
+            None => best = Some((edge_d2, center_d2, m)),
+            Some((be, bc, _)) if (edge_d2, center_d2) < (be, bc) => {
+                best = Some((edge_d2, center_d2, m));
+            }
+            _ => {}
+        }
+    }
+    best.map(|(_, _, m)| m)
+}
+
 pub fn format_som_context(markers: &[OcrMarker]) -> String {
     if markers.is_empty() {
         return String::new();
@@ -140,7 +241,10 @@ pub fn format_som_context(markers: &[OcrMarker]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{extract_som_markers_from_rgba, format_som_context, OcrMarker};
+    use super::{
+        extract_som_markers_from_rgba, find_marker_by_text, format_som_context,
+        snap_point_to_marker, OcrMarker,
+    };
 
     #[test]
     fn winrt_ocr_handles_blank_rgba_without_panicking() {
@@ -172,5 +276,63 @@ mod tests {
         let text = format_som_context(&sample);
         assert!(text.contains("[O1] \"发送\" @(1200,700)"));
         assert!(text.contains("[O2] \"Search\" @(320,90)"));
+    }
+
+    #[test]
+    fn find_marker_prefers_exact_and_shortest_match() {
+        let markers = vec![
+            OcrMarker {
+                id: 1,
+                text: "我把这条消息撤回了".into(),
+                cx: 300,
+                cy: 200,
+                w: 180,
+                h: 24,
+            },
+            OcrMarker {
+                id: 2,
+                text: "撤回".into(),
+                cx: 512,
+                cy: 268,
+                w: 42,
+                h: 20,
+            },
+        ];
+        let hit = find_marker_by_text(&markers, "撤回", None).expect("should match");
+        assert_eq!(hit.id, 2);
+        assert_eq!((hit.cx, hit.cy), (512, 268));
+    }
+
+    #[test]
+    fn snap_point_locks_to_nearest_compact_marker() {
+        let markers = vec![
+            OcrMarker {
+                id: 1,
+                text: "转发".into(),
+                cx: 510,
+                cy: 230,
+                w: 42,
+                h: 20,
+            },
+            OcrMarker {
+                id: 2,
+                text: "撤回".into(),
+                cx: 512,
+                cy: 268,
+                w: 42,
+                h: 20,
+            },
+            OcrMarker {
+                id: 3,
+                text: "这是一段非常长非常长的正文说明不应当被当成按钮吸附".into(),
+                cx: 512,
+                cy: 265,
+                w: 360,
+                h: 24,
+            },
+        ];
+        let snapped = snap_point_to_marker(&markers, 500.0, 262.0, 24.0).expect("should snap");
+        assert_eq!(snapped.text, "撤回");
+        assert!(snap_point_to_marker(&markers, 100.0, 100.0, 24.0).is_none());
     }
 }

@@ -213,8 +213,8 @@ class AgentConfig:
     active_stream_min_interval_s: float = 0.12
     active_stream_min_change_ratio: float = 0.012
     think_frame_interval_ms: int = 180
-    watch_max_edge: int = 960
-    jpeg_quality: int = 55
+    watch_max_edge: int = 1280
+    jpeg_quality: int = 62
     # Streaming partial-speech speculative early execution (disabled by default to prevent mid-sentence proxy resets)
     early_action_on_partial: bool = False
     early_action_min_chars: int = 3

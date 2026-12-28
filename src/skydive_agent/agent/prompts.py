@@ -36,7 +36,8 @@ _PLATFORM_PROMPT_PROFILES: dict[str, dict[str, str]] = {
             'Windows tips: use `open_app "App Name"` directly instead of pressing the Windows key / Start search; '
             "use `ctrl+...` shortcuts (not `cmd+...`); "
             'use `open_url "https://..."` directly to navigate to a URL instead of clicking the address bar and typing; '
-            'when numbered Windows UI Automation elements are listed in the prompt, you can invoke `click_element N` or `set_text N "text"` directly. '
+            'when numbered Windows UI Automation elements are listed in the prompt, you can invoke `click_element N` or `set_text N "text"` directly; '
+            'for right-click context menus or self-drawn/Electron apps (e.g. WeChat) where UIA is missing, prefer `click_text "exact label"` (e.g. `click_text "撤回"`) so native WinRT OCR clicks the exact text center. '
             "Keep `wait` short (300–1500 ms)."
         ),
         "overlay_surface_rule": "directly on the transparent screen overlay — do NOT open Paint, Notepad, or whiteboard apps,",
@@ -90,6 +91,7 @@ You operate in TWO strictly separated modes indicated by the final user message 
      click X Y [left|right|middle]
      double_click X Y
      right_click X Y
+     click_text "visible menu/button label"
      drag X1 Y1 X2 Y2
      pen X1 Y1 X2 Y2 ... [color=coral|rose|amber|gold|sky|mint|violet|white|ink] [width=N] [ttl=MS]  (smooth organic GPU ink on the transparent screen overlay, zero OS clicks)
      marker X1 Y1 X2 Y2 ... [color=...] [width=N] [ttl=MS]  (translucent watercolor highlighter on the screen overlay)

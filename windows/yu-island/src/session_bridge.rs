@@ -28,10 +28,41 @@ use crate::rust_brain::{
     is_revoke_utterance, run_standalone_rust_goal_with_prior, run_standalone_rust_partial_goal,
     stable_common_prefix,
 };
-use crate::win32_island::foreground_window_title;
+use crate::win32_island::{foreground_window_hwnd, foreground_window_title};
 use crate::win_input::{execute_wire_command, FrameMapping};
 use crate::win_uia::{capture_foreground_uia_anchors, format_uia_context};
-use crate::winrt_ocr::{extract_som_markers_from_jpeg, format_som_context};
+use crate::winrt_ocr::{
+    extract_som_markers_from_jpeg, find_marker_by_text, format_som_context, snap_point_to_marker,
+    OcrMarker,
+};
+
+pub const STALE_CLICK_MAX_AGE_MS: u64 = 4500;
+pub const STALE_CLICK_MAX_SEQ_LAG: u32 = 4;
+pub const OCR_SNAP_MAX_DIST_PX: f64 = 22.0;
+
+#[derive(Debug, Clone, Copy)]
+pub struct FrameSnapshotMeta {
+    pub seq: u32,
+    pub mapping: FrameMapping,
+    pub fg_hwnd: isize,
+    pub captured_at: Instant,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct OcrAnchorCache {
+    pub seq: u32,
+    pub fg_hwnd: isize,
+    pub frame_w: u32,
+    pub frame_h: u32,
+    pub markers: Vec<OcrMarker>,
+}
+
+#[derive(Debug, Clone)]
+pub struct OcrRewriteOutcome {
+    pub line: String,
+    pub target_xy: Option<(f64, f64)>,
+    pub note: Option<String>,
+}
 
 pub enum WsOutPacket {
     Text(String),
@@ -86,6 +117,9 @@ pub struct SessionBridge {
     pub snapshot: Mutex<IslandSnapshot>,
     pub capture_cfg: Mutex<CaptureConfigState>,
     pub latest_mapping: Mutex<Option<FrameMapping>>,
+    pub frame_history: Mutex<VecDeque<FrameSnapshotMeta>>,
+    pub latest_frame_seq: AtomicU32,
+    pub latest_ocr: Mutex<OcrAnchorCache>,
     pub live_mic_atomic: Arc<AtomicBool>,
     pub task_busy_atomic: Arc<AtomicBool>,
     pub tts: Arc<TtsSpeaker>,
@@ -184,6 +218,9 @@ impl SessionBridge {
                 jpeg_quality: 62,
             }),
             latest_mapping: Mutex::new(None),
+            frame_history: Mutex::new(VecDeque::with_capacity(24)),
+            latest_frame_seq: AtomicU32::new(0),
+            latest_ocr: Mutex::new(OcrAnchorCache::default()),
             live_mic_atomic: Arc::new(AtomicBool::new(true)),
             task_busy_atomic: Arc::new(AtomicBool::new(false)),
             tts: Arc::new(TtsSpeaker::new(tts_init)),
@@ -202,6 +239,33 @@ impl SessionBridge {
 
     pub fn elapsed_session_secs(&self) -> f64 {
         self.session_t0.lock().unwrap().elapsed().as_secs_f64()
+    }
+
+    pub fn record_captured_frame(&self, seq: u32, mapping: FrameMapping) -> FrameSnapshotMeta {
+        let meta = FrameSnapshotMeta {
+            seq,
+            mapping,
+            fg_hwnd: foreground_window_hwnd(),
+            captured_at: Instant::now(),
+        };
+        *self.latest_mapping.lock().unwrap() = Some(mapping);
+        self.latest_frame_seq.store(seq, Ordering::Release);
+        let mut hist = self.frame_history.lock().unwrap();
+        if hist.len() >= 24 {
+            hist.pop_front();
+        }
+        hist.push_back(meta);
+        meta
+    }
+
+    pub fn lookup_frame_meta(&self, frame_seq: Option<u32>) -> Option<FrameSnapshotMeta> {
+        let hist = self.frame_history.lock().unwrap();
+        if let Some(target_seq) = frame_seq {
+            if let Some(found) = hist.iter().rev().find(|m| m.seq == target_seq) {
+                return Some(*found);
+            }
+        }
+        hist.back().copied()
     }
 
     pub fn send_ws_json(&self, payload: Value) -> Result<(), String> {
@@ -850,7 +914,7 @@ fn spawn_dxgi_stream_thread(
                             seq = seq.wrapping_add(1).max(1);
                             prev_grid = Some(fr.gray_grid);
                             last_sent_at = Instant::now();
-                            *bridge.latest_mapping.lock().unwrap() = Some(fr.mapping);
+                            let cap_meta = bridge.record_captured_frame(seq, fr.mapping);
                             let bin = pack_media_packet(
                                 1,
                                 bridge.elapsed_session_secs(),
@@ -867,6 +931,8 @@ fn spawn_dxgi_stream_thread(
                                 let ocr_app = app.clone();
                                 let jpg = fr.jpeg_bytes.clone();
                                 let frame_map = fr.mapping;
+                                let ocr_seq = cap_meta.seq;
+                                let ocr_hwnd = cap_meta.fg_hwnd;
                                 thread::spawn(move || {
                                     let t_p = Instant::now();
                                     let uia_anchors = capture_foreground_uia_anchors(frame_map, 28, 120);
@@ -875,6 +941,15 @@ fn spawn_dxgi_stream_thread(
                                     let markers = extract_som_markers_from_jpeg(&jpg, 42);
                                     let ocr_len = markers.len();
                                     let som_text = format_som_context(&markers);
+                                    {
+                                        *ocr_bridge.latest_ocr.lock().unwrap() = OcrAnchorCache {
+                                            seq: ocr_seq,
+                                            fg_hwnd: ocr_hwnd,
+                                            frame_w: frame_map.frame_w,
+                                            frame_h: frame_map.frame_h,
+                                            markers,
+                                        };
+                                    }
                                     let perc_ms = t_p.elapsed().as_secs_f32() * 1000.0;
                                     {
                                         let mut snap = ocr_bridge.snapshot.lock().unwrap();
@@ -941,7 +1016,7 @@ fn spawn_dxgi_stream_thread(
                         seq = seq.wrapping_add(1).max(1);
                         prev_grid = Some(fr.gray_grid);
                         last_sent_at = Instant::now();
-                        *bridge.latest_mapping.lock().unwrap() = Some(fr.mapping);
+                        let _ = bridge.record_captured_frame(seq, fr.mapping);
 
                         let bin = pack_media_packet(
                             1,
@@ -1201,7 +1276,10 @@ async fn handle_brain_event(
             }
         }
         "computer.commands" => {
-            let mapping = *bridge.latest_mapping.lock().unwrap();
+            let batch_frame_seq = d
+                .get("frame_seq")
+                .and_then(Value::as_u64)
+                .map(|v| v as u32);
             let cur_mode = bridge.current_snapshot().interaction_mode;
             let force_dry = cur_mode != "drive";
             let mut results = Vec::new();
@@ -1212,28 +1290,138 @@ async fn handle_brain_event(
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_string();
-                    let line = item
+                    let mut line = item
                         .get("line")
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_string();
                     let is_dry = force_dry || item.get("mode").and_then(Value::as_str) == Some("dry-run");
+                    let item_frame_seq = item
+                        .get("frame_seq")
+                        .or_else(|| item.get("seq"))
+                        .and_then(Value::as_u64)
+                        .map(|v| v as u32)
+                        .or(batch_frame_seq);
+                    let frame_meta = bridge.lookup_frame_meta(item_frame_seq);
+                    let mapping = frame_meta
+                        .map(|m| m.mapping)
+                        .or_else(|| *bridge.latest_mapping.lock().unwrap());
 
-                    if let Some(map) = mapping {
-                        let target_xy = item.get("target").and_then(|tgt| {
-                            Some((tgt.get("x")?.as_f64()?, tgt.get("y")?.as_f64()?))
-                        }).or_else(|| {
-                            let mut parts = line.split_whitespace();
-                            let verb = parts.next()?.to_ascii_lowercase();
-                            if matches!(verb.as_str(), "click" | "double_click" | "right_click" | "move" | "hover" | "middle_click") {
-                                let x = parts.next()?.parse::<f64>().ok()?;
-                                let y = parts.next()?.parse::<f64>().ok()?;
-                                Some((x, y))
-                            } else {
-                                None
+                    let t0 = Instant::now();
+                    let mut blocked_reason: Option<String> = None;
+                    let cur_hwnd = foreground_window_hwnd();
+                    let latest_seq = bridge.latest_frame_seq.load(Ordering::Acquire);
+
+                    if !is_dry && is_stale_guarded_pointer_cmd(&line) {
+                        if let Err(stale_err) = check_stale_click(
+                            item_frame_seq,
+                            frame_meta,
+                            latest_seq,
+                            cur_hwnd,
+                            STALE_CLICK_MAX_AGE_MS,
+                            STALE_CLICK_MAX_SEQ_LAG,
+                        ) {
+                            blocked_reason = Some(stale_err);
+                        }
+                    }
+
+                    let mut target_xy = item.get("target").and_then(|tgt| {
+                        Some((tgt.get("x")?.as_f64()?, tgt.get("y")?.as_f64()?))
+                    }).or_else(|| {
+                        let mut parts = line.split_whitespace();
+                        let verb = parts.next()?.to_ascii_lowercase();
+                        if matches!(verb.as_str(), "click" | "double" | "double_click" | "right_click" | "move" | "hover" | "middle_click") {
+                            let x = parts.next()?.parse::<f64>().ok()?;
+                            let y = parts.next()?.parse::<f64>().ok()?;
+                            Some((x, y))
+                        } else {
+                            None
+                        }
+                    });
+
+                    let mut active_mapping = mapping;
+                    let mut rewrite_note: Option<String> = None;
+                    if blocked_reason.is_none() {
+                        if let Some(map) = active_mapping {
+                            let ocr_cache = bridge.latest_ocr.lock().unwrap().clone();
+                            let first_try = rewrite_pointer_with_ocr(
+                                &line,
+                                target_xy,
+                                &ocr_cache,
+                                cur_hwnd,
+                                map,
+                                OCR_SNAP_MAX_DIST_PX,
+                            );
+                            match first_try {
+                                Ok(out) => {
+                                    line = out.line;
+                                    rewrite_note = out.note;
+                                    if out.target_xy.is_some() {
+                                        target_xy = out.target_xy;
+                                    }
+                                }
+                                Err(ocr_err) if line.trim().to_ascii_lowercase().starts_with("click_text ") => {
+                                    // Cache miss (e.g. context menu just opened): run one on-demand fresh capture + WinRT OCR
+                                    let (cap_mode, cap_disp, cap_edge, cap_qual) = {
+                                        let c = bridge.capture_cfg.lock().unwrap();
+                                        (c.mode.clone(), c.display, c.max_edge, c.jpeg_quality)
+                                    };
+                                    let fresh_ocr = tokio::task::spawn_blocking(move || {
+                                        let mut slot: Option<DxgiScreenCapturer> = None;
+                                        let fr = capture_screen_with_fallback(
+                                            &mut slot, &cap_mode, cap_disp, cap_edge, cap_qual,
+                                        )?;
+                                        let markers = extract_som_markers_from_jpeg(&fr.jpeg_bytes, 48);
+                                        Ok::<(FrameMapping, Vec<OcrMarker>), String>((fr.mapping, markers))
+                                    })
+                                    .await
+                                    .ok()
+                                    .and_then(Result::ok);
+
+                                    if let Some((fresh_map, fresh_markers)) = fresh_ocr {
+                                        let next_seq = bridge.latest_frame_seq.load(Ordering::Acquire).wrapping_add(1).max(1);
+                                        let fresh_meta = bridge.record_captured_frame(next_seq, fresh_map);
+                                        let fresh_cache = OcrAnchorCache {
+                                            seq: fresh_meta.seq,
+                                            fg_hwnd: fresh_meta.fg_hwnd,
+                                            frame_w: fresh_map.frame_w,
+                                            frame_h: fresh_map.frame_h,
+                                            markers: fresh_markers,
+                                        };
+                                        *bridge.latest_ocr.lock().unwrap() = fresh_cache.clone();
+                                        active_mapping = Some(fresh_map);
+                                        match rewrite_pointer_with_ocr(
+                                            &line,
+                                            target_xy,
+                                            &fresh_cache,
+                                            fresh_meta.fg_hwnd,
+                                            fresh_map,
+                                            OCR_SNAP_MAX_DIST_PX,
+                                        ) {
+                                            Ok(out) => {
+                                                line = out.line;
+                                                rewrite_note = out.note;
+                                                if out.target_xy.is_some() {
+                                                    target_xy = out.target_xy;
+                                                }
+                                            }
+                                            Err(retry_err) => {
+                                                blocked_reason = Some(retry_err);
+                                            }
+                                        }
+                                    } else {
+                                        blocked_reason = Some(ocr_err);
+                                    }
+                                }
+                                Err(ocr_err) => {
+                                    blocked_reason = Some(ocr_err);
+                                }
                             }
-                        });
-                        if let Some((tx_px, ty_px)) = target_xy {
+                        }
+                    }
+
+                    if blocked_reason.is_none() {
+                        if let (Some(map), Some((tx_px, ty_px))) = (active_mapping, target_xy) {
                             let nx = (tx_px / (map.frame_w.max(1) as f64)).clamp(0.0, 1.0);
                             let ny = (ty_px / (map.frame_h.max(1) as f64)).clamp(0.0, 1.0);
                             let verb_head = line.split_whitespace().next().unwrap_or("move");
@@ -1244,10 +1432,7 @@ async fn handle_brain_event(
                             );
                         }
                     }
-
-                    let t0 = Instant::now();
-                    let mut blocked_reason: Option<String> = None;
-                    if !is_dry && bridge.current_snapshot().confirm_high_risk {
+                    if blocked_reason.is_none() && !is_dry && bridge.current_snapshot().confirm_high_risk {
                         let fg_title = foreground_window_title();
                         if let Some((risk_title, risk_detail)) = assess_command_risk(&line, &fg_title) {
                             let seq = bridge.confirm_seq.fetch_add(1, Ordering::Relaxed);
@@ -1292,10 +1477,15 @@ async fn handle_brain_event(
                         }
                     }
 
+                    let is_right_click_cmd = {
+                        let low = line.trim().to_ascii_lowercase();
+                        low.starts_with("right_click ")
+                            || (low.starts_with("click ") && low.split_whitespace().nth(3) == Some("right"))
+                    };
                     let exec_res = if let Some(reason) = blocked_reason {
                         Err(reason)
                     } else {
-                        tokio::task::spawn_blocking(move || execute_wire_command(&line, mapping, is_dry))
+                        tokio::task::spawn_blocking(move || execute_wire_command(&line, active_mapping, is_dry))
                             .await
                             .unwrap_or_else(|e| Err(format!("join error: {e}")))
                     };
@@ -1303,12 +1493,25 @@ async fn handle_brain_event(
 
                     match exec_res {
                         Ok(()) => {
-                            results.push(json!({
+                            if !is_dry && is_right_click_cmd {
+                                let b_refresh = bridge.clone();
+                                tokio::spawn(async move {
+                                    tokio::time::sleep(Duration::from_millis(140)).await;
+                                    if let Some(ftx) = b_refresh.fresh_req_tx.lock().unwrap().as_ref() {
+                                        let _ = ftx.send("auto_post_right_click".to_string());
+                                    }
+                                });
+                            }
+                            let mut entry = json!({
                                 "cmd_id": cid,
                                 "ok": true,
                                 "error": Value::Null,
                                 "exec_ms": exec_ms
-                            }));
+                            });
+                            if let Some(note) = rewrite_note {
+                                entry["note"] = Value::String(note);
+                            }
+                            results.push(entry);
                         }
                         Err(err_msg) => {
                             if err_msg.contains("Windows UIPI") {
@@ -1423,9 +1626,166 @@ fn is_explorer_window(title: &str, lower: &str) -> bool {
     title.contains("文件资源管理器") || lower.contains("explorer")
 }
 
+pub fn is_stale_guarded_pointer_cmd(line: &str) -> bool {
+    let verb = line
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        verb.as_str(),
+        "click" | "double" | "double_click" | "right_click" | "drag" | "click_text"
+    )
+}
+
+pub fn check_stale_click(
+    frame_seq: Option<u32>,
+    meta: Option<FrameSnapshotMeta>,
+    latest_seq: u32,
+    cur_hwnd: isize,
+    max_age_ms: u64,
+    max_seq_lag: u32,
+) -> Result<(), String> {
+    if let Some(m) = meta {
+        if m.fg_hwnd != 0 && cur_hwnd != 0 && m.fg_hwnd != cur_hwnd {
+            return Err(format!(
+                "stale_frame: foreground_window_changed (frame_hwnd={}, cur_hwnd={})",
+                m.fg_hwnd, cur_hwnd
+            ));
+        }
+        if let Some(req_seq) = frame_seq {
+            if latest_seq > req_seq && (latest_seq - req_seq) > max_seq_lag {
+                return Err(format!(
+                    "stale_frame: seq_lag={} (req_seq={}, latest_seq={})",
+                    latest_seq - req_seq,
+                    req_seq,
+                    latest_seq
+                ));
+            }
+        }
+        let age_ms = m.captured_at.elapsed().as_millis() as u64;
+        if age_ms > max_age_ms {
+            return Err(format!(
+                "stale_frame: age_ms={} exceeds {}ms",
+                age_ms, max_age_ms
+            ));
+        }
+    } else if let Some(req_seq) = frame_seq {
+        if latest_seq > req_seq && (latest_seq - req_seq) > max_seq_lag {
+            return Err(format!(
+                "stale_frame: evicted_seq_lag={} (req_seq={}, latest_seq={})",
+                latest_seq - req_seq,
+                req_seq,
+                latest_seq
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn rewrite_pointer_with_ocr(
+    line: &str,
+    target_xy: Option<(f64, f64)>,
+    ocr: &OcrAnchorCache,
+    cur_hwnd: isize,
+    mapping: FrameMapping,
+    snap_radius_px: f64,
+) -> Result<OcrRewriteOutcome, String> {
+    let trimmed = line.trim();
+    let (verb_raw, rest_raw) = match trimmed.split_once(char::is_whitespace) {
+        Some((v, r)) => (v.to_ascii_lowercase(), r.trim()),
+        None => (trimmed.to_ascii_lowercase(), ""),
+    };
+
+    let ocr_hwnd_ok = ocr.fg_hwnd == 0 || cur_hwnd == 0 || ocr.fg_hwnd == cur_hwnd;
+    let scale_x = if ocr.frame_w > 0 && mapping.frame_w > 0 {
+        mapping.frame_w as f64 / ocr.frame_w as f64
+    } else {
+        1.0
+    };
+    let scale_y = if ocr.frame_h > 0 && mapping.frame_h > 0 {
+        mapping.frame_h as f64 / ocr.frame_h as f64
+    } else {
+        1.0
+    };
+
+    if verb_raw == "click_text" {
+        let query = rest_raw.trim_matches('"').trim_matches('\'').trim();
+        if query.is_empty() {
+            return Err("ocr_text_empty".into());
+        }
+        if !ocr_hwnd_ok || ocr.markers.is_empty() {
+            return Err(format!("ocr_text_not_found: {query} (no fresh ocr markers)"));
+        }
+        let hint_in_ocr = target_xy.map(|(x, y)| (x / scale_x, y / scale_y));
+        if let Some(m) = find_marker_by_text(&ocr.markers, query, hint_in_ocr) {
+            let sx = (m.cx as f64 * scale_x).round();
+            let sy = (m.cy as f64 * scale_y).round();
+            let rewritten = format!("click {} {}", sx as i32, sy as i32);
+            return Ok(OcrRewriteOutcome {
+                line: rewritten,
+                target_xy: Some((sx, sy)),
+                note: Some(format!(
+                    "click_text:{query}->{}@({},{})[seq={}]",
+                    m.text, sx as i32, sy as i32, ocr.seq
+                )),
+            });
+        }
+        return Err(format!("ocr_text_not_found: {query}"));
+    }
+
+    if matches!(
+        verb_raw.as_str(),
+        "click" | "double" | "double_click" | "right_click"
+    ) && ocr_hwnd_ok
+        && !ocr.markers.is_empty()
+    {
+        let parts: Vec<&str> = rest_raw.split_whitespace().collect();
+        if parts.len() >= 2 {
+            if let (Ok(fx), Ok(fy)) = (parts[0].parse::<f64>(), parts[1].parse::<f64>()) {
+                let fx_ocr = fx / scale_x;
+                let fy_ocr = fy / scale_y;
+                if let Some(m) = snap_point_to_marker(&ocr.markers, fx_ocr, fy_ocr, snap_radius_px) {
+                    let sx = (m.cx as f64 * scale_x).round();
+                    let sy = (m.cy as f64 * scale_y).round();
+                    let shift = ((sx - fx).powi(2) + (sy - fy).powi(2)).sqrt();
+                    if shift >= 2.0 {
+                        let tail = if parts.len() > 2 {
+                            format!(" {}", parts[2..].join(" "))
+                        } else {
+                            String::new()
+                        };
+                        let rewritten = format!("{verb_raw} {} {}{tail}", sx as i32, sy as i32);
+                        return Ok(OcrRewriteOutcome {
+                            line: rewritten,
+                            target_xy: Some((sx, sy)),
+                            note: Some(format!(
+                                "ocr_snap:{}@({},{}) shift={:.1}px",
+                                m.text, sx as i32, sy as i32, shift
+                            )),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(OcrRewriteOutcome {
+        line: line.to_string(),
+        target_xy,
+        note: None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{assess_command_risk, map_label_to_phase};
+    use super::{
+        assess_command_risk, check_stale_click, map_label_to_phase, rewrite_pointer_with_ocr,
+        FrameSnapshotMeta, OcrAnchorCache,
+    };
+    use crate::win_input::FrameMapping;
+    use crate::winrt_ocr::OcrMarker;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn phase_mapping_tracks_mic_and_activity_labels() {
@@ -1458,5 +1818,84 @@ mod tests {
         assert!(assess_command_risk("type rm -rf /tmp/test", "Windows PowerShell").is_some());
         assert!(assess_command_risk("click 500 320", "微信").is_none());
         assert!(assess_command_risk("press return", "记事本").is_none());
+    }
+
+    #[test]
+    fn stale_click_guard_rejects_window_switch_and_old_frames() {
+        let map = FrameMapping {
+            frame_w: 1280,
+            frame_h: 720,
+            bounds_x: 0,
+            bounds_y: 0,
+            bounds_w: 1920,
+            bounds_h: 1080,
+        };
+        let fresh = FrameSnapshotMeta {
+            seq: 10,
+            mapping: map,
+            fg_hwnd: 1001,
+            captured_at: Instant::now(),
+        };
+        assert!(check_stale_click(Some(10), Some(fresh), 11, 1001, 4500, 4).is_ok());
+        assert!(check_stale_click(Some(10), Some(fresh), 11, 2002, 4500, 4)
+            .unwrap_err()
+            .contains("foreground_window_changed"));
+        assert!(check_stale_click(Some(10), Some(fresh), 16, 1001, 4500, 4)
+            .unwrap_err()
+            .contains("seq_lag"));
+        let old = FrameSnapshotMeta {
+            seq: 10,
+            mapping: map,
+            fg_hwnd: 1001,
+            captured_at: Instant::now() - Duration::from_secs(6),
+        };
+        assert!(check_stale_click(Some(10), Some(old), 10, 1001, 4500, 4)
+            .unwrap_err()
+            .contains("age_ms"));
+    }
+
+    #[test]
+    fn ocr_rewrite_supports_click_text_and_coordinate_snap() {
+        let map = FrameMapping {
+            frame_w: 1280,
+            frame_h: 720,
+            bounds_x: 0,
+            bounds_y: 0,
+            bounds_w: 1920,
+            bounds_h: 1080,
+        };
+        let cache = OcrAnchorCache {
+            seq: 5,
+            fg_hwnd: 1001,
+            frame_w: 1280,
+            frame_h: 720,
+            markers: vec![OcrMarker {
+                id: 1,
+                text: "撤回".into(),
+                cx: 512,
+                cy: 268,
+                w: 44,
+                h: 22,
+            }],
+        };
+        let out1 =
+            rewrite_pointer_with_ocr("click_text \"撤回\"", None, &cache, 1001, map, 22.0)
+                .expect("click_text should resolve");
+        assert_eq!(out1.line, "click 512 268");
+        assert_eq!(out1.target_xy, Some((512.0, 268.0)));
+
+        let out2 =
+            rewrite_pointer_with_ocr("click 502 260", Some((502.0, 260.0)), &cache, 1001, map, 22.0)
+                .expect("snap should succeed");
+        assert_eq!(out2.line, "click 512 268");
+        assert_eq!(out2.target_xy, Some((512.0, 268.0)));
+        assert!(out2.note.unwrap().contains("ocr_snap:撤回"));
+
+        // Far away click must remain untouched
+        let out3 =
+            rewrite_pointer_with_ocr("click 100 100", Some((100.0, 100.0)), &cache, 1001, map, 22.0)
+                .expect("far click should stay");
+        assert_eq!(out3.line, "click 100 100");
+        assert!(out3.note.is_none());
     }
 }
