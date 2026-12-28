@@ -1664,7 +1664,7 @@ pub fn check_stale_click(
             }
         }
         let age_ms = m.captured_at.elapsed().as_millis() as u64;
-        let has_newer_frame = frame_seq.map_or(false, |req_seq| latest_seq > req_seq);
+        let has_newer_frame = frame_seq.is_some_and(|req_seq| latest_seq > req_seq);
         if has_newer_frame && age_ms > max_age_ms {
             return Err(format!(
                 "stale_frame: age_ms={} exceeds {}ms with newer frame (latest_seq={})",
