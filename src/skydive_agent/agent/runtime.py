@@ -7,6 +7,7 @@ c) Shared 32K KV-cache memory (immutable system prompt + append-only timestamped
 from __future__ import annotations
 
 import asyncio
+import math
 import re
 import inspect
 import time
@@ -38,6 +39,7 @@ from .audio_pipeline import feed_vad_pcm, flush_vad_audio, run_partial_speech_st
 from .frame_ops import (
     annotate_pointer_marker,
     crop_pointer_roi,
+    crop_second_look_roi,
     downscale_frame,
     sample_motion_frames,
     visual_diff_ratio,
@@ -97,7 +99,7 @@ class SkyDiveRuntime:
         self._custom_executor = executor is not None
         self.executor: ActionExecutor = executor or self._build_default_executor()
         self.vad: StreamingVAD = make_vad(self.cfg.vad)
-        self.memory = SharedKVCacheMemory32K(build_system_prompt(self._resolved_target()), self.cfg.context)
+        self.memory = SharedKVCacheMemory32K(self._build_system_prompt(), self.cfg.context)
         self.reflector = PostActionReflector(self.llm)
         self._frame_provider = frame_provider
         self._fresh_frame_provider = fresh_frame_provider
@@ -247,9 +249,167 @@ class SkyDiveRuntime:
     def _resolved_target(self) -> str:
         return normalize_device_target(self.cfg.agent.device_target)
 
+    def _build_system_prompt(self) -> str:
+        profile = str(getattr(self.cfg.agent, "prompt_profile", "full") or "full").strip().lower()
+        if profile != "compact":
+            return build_system_prompt(self._resolved_target())
+        max_tok = int(getattr(self.cfg.context, "max_tokens", 32768) or 32768)
+        win_k = max(4, int(round(max_tok / 1024)))
+        return build_system_prompt(
+            self._resolved_target(),
+            context_window_k=win_k,
+            include_watch=bool(getattr(self.cfg.agent, "proactive_screen_watch", False)),
+            include_partial=bool(getattr(self.cfg.agent, "early_action_on_partial", False)),
+            prompt_profile="compact",
+        )
+
     def sync_target_prompt(self) -> bool:
-        """Keep Message 0 aligned with the active resolved device target."""
-        return self.memory.set_system_prompt(build_system_prompt(self._resolved_target()))
+        """Keep Message 0 aligned with the active resolved device target and prompt profile."""
+        return self.memory.set_system_prompt(self._build_system_prompt())
+
+    @staticmethod
+    def _count_ui_anchors(context_note: str) -> tuple[int, int]:
+        if not context_note:
+            return (0, 0)
+        uia_n = 0
+        ocr_n = 0
+        for ln in context_note.splitlines():
+            s = ln.strip()
+            if re.match(r"^\d+\.\s+\S+", s) and "@(" in s:
+                uia_n += 1
+            elif re.match(r"^\[O\d+\]", s) and "@(" in s:
+                ocr_n += 1
+        return (uia_n, ocr_n)
+
+    @staticmethod
+    def _is_point_near_grounding_hint(x: float, y: float, context_note: str, radius_px: float = 24.0) -> bool:
+        if not context_note:
+            return False
+        for m in re.finditer(r"@\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\)", context_note):
+            try:
+                hx, hy = float(m.group(1)), float(m.group(2))
+                if math.hypot(x - hx, y - hy) <= radius_px:
+                    return True
+            except ValueError:
+                continue
+        return False
+
+    @staticmethod
+    def _goal_needs_vision(goal: str) -> bool:
+        low = (goal or "").strip().lower()
+        cues = (
+            "颜色", "画面", "图片", "好不好看", "好看", "长什么样", "画", "圈", "截图",
+            "图标", "看下", "看一下", "color", "visual", "image", "draw", "circle", "screenshot", "icon",
+        )
+        return any(c in low for c in cues)
+
+    @staticmethod
+    def _parse_second_look_reply(raw: str | None, out_w: int, out_h: int) -> tuple[int, int] | None:
+        if not raw:
+            return None
+        txt = raw.strip().upper()
+        if not txt or "KEEP" in txt:
+            return None
+        m = re.search(r"(\d{1,4})\s*[,\s]\s*(\d{1,4})", txt)
+        if not m:
+            return None
+        u, v = int(m.group(1)), int(m.group(2))
+        if 0 <= u < out_w and 0 <= v < out_h:
+            return (u, v)
+        return None
+
+    async def _maybe_second_look_refine_cmd(
+        self,
+        cmd: ActionCommand,
+        ref_frame: ScreenFrame | None,
+        *,
+        goal: str,
+        context_note: str,
+    ) -> ActionCommand:
+        if not bool(getattr(self.cfg.agent, "second_look_enabled", False)):
+            return cmd
+        v = cmd.verb.lower()
+        if v not in ("click", "double_click", "right_click"):
+            return cmd
+        if ref_frame is None or ref_frame.width < 1000 or self.cfg.agent.coord_space != "pixel":
+            return cmd
+        if "x" not in cmd.args or "y" not in cmd.args:
+            return cmd
+        refine_fn = getattr(self.llm, "quick_vision_refine", None)
+        if not callable(refine_fn):
+            return cmd
+        ox, oy = float(cmd.args["x"]), float(cmd.args["y"])
+        if self._is_point_near_grounding_hint(ox, oy, context_note, radius_px=24.0):
+            return cmd
+        zoom_frame, box = crop_second_look_roi(
+            ref_frame,
+            (int(round(ox)), int(round(oy))),
+            crop_w=480,
+            crop_h=270,
+            zoom=2.0,
+            coord_space="pixel",
+            draw_guide=True,
+        )
+        if zoom_frame is None or box is None:
+            return cmd
+        x0, y0, x1, y1 = box
+        cw, ch = max(1, x1 - x0), max(1, y1 - y0)
+        gu = int(round((ox - x0) * (zoom_frame.width / float(cw))))
+        gv = int(round((oy - y0) * (zoom_frame.height / float(ch))))
+        prompt = (
+            f"Zoomed 2x crop ({zoom_frame.width}x{zoom_frame.height}). Goal: {goal[:120]}. "
+            f"Initial guess is at the hollow red ring ({gu}, {gv}). "
+            "Reply ONLY 'KEEP' if centered on the target, or refined crop pixel coords 'X Y'."
+        )
+        timeout_s = max(0.2, float(getattr(self.cfg.agent, "second_look_timeout_ms", 900) or 900) / 1000.0)
+        t0 = time.perf_counter()
+        reply = await refine_fn(prompt, zoom_frame, max_tokens=32, timeout_s=timeout_s)
+        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+        uv = self._parse_second_look_reply(reply, zoom_frame.width, zoom_frame.height)
+        if uv is None:
+            self.history.log_metric(
+                "click_grounding",
+                event="second_look",
+                verb=v,
+                decision="keep",
+                shift_px=0.0,
+                elapsed_ms=elapsed_ms,
+                orig_xy=[int(round(ox)), int(round(oy))],
+            )
+            return cmd
+        nx = int(round(max(0.0, min(float(ref_frame.width - 1), x0 + uv[0] * (cw / float(zoom_frame.width))))))
+        ny = int(round(max(0.0, min(float(ref_frame.height - 1), y0 + uv[1] * (ch / float(zoom_frame.height))))))
+        shift = round(math.hypot(nx - ox, ny - oy), 1)
+        if shift > 140.0:
+            self.history.log_metric(
+                "click_grounding",
+                event="second_look",
+                verb=v,
+                decision="reject_jump",
+                shift_px=shift,
+                elapsed_ms=elapsed_ms,
+                orig_xy=[int(round(ox)), int(round(oy))],
+                refined_xy=[nx, ny],
+            )
+            return cmd
+        new_args = dict(cmd.args)
+        new_args["x"] = nx
+        new_args["y"] = ny
+        if v == "click" and new_args.get("button") and str(new_args["button"]).lower() != "left":
+            new_raw = f"click {nx} {ny} {new_args['button']}"
+        else:
+            new_raw = f"{v} {nx} {ny}"
+        self.history.log_metric(
+            "click_grounding",
+            event="second_look",
+            verb=v,
+            decision="refine",
+            shift_px=shift,
+            elapsed_ms=elapsed_ms,
+            orig_xy=[int(round(ox)), int(round(oy))],
+            refined_xy=[nx, ny],
+        )
+        return ActionCommand(verb=cmd.verb, args=new_args, raw=new_raw, emitted_at=cmd.emitted_at)
 
     def _build_default_executor(self) -> ActionExecutor:
         if self.cfg.agent.dry_run:
@@ -877,6 +1037,7 @@ class SkyDiveRuntime:
         recent_signatures: list[str] = []
         consecutive_waits = 0
         from_reflect = False
+        force_vision_next = False
         post_think_frames: list[ScreenFrame] = []
         final_status = "max_steps"
         acted_any = (not proactive_watch) and (not early_partial)
@@ -920,9 +1081,12 @@ class SkyDiveRuntime:
                     )
                     if self._last_step_telemetry is not None:
                         self._last_step_telemetry.perception_ms += (time.perf_counter() - t_p0) * 1000.0
+                    step_context_note = note
                     return note
 
                 self._last_step_telemetry = StepTelemetry(step=step)
+                step_context_note = ""
+                tree_only_step = False
 
                 if step == 1 and instant_clear:
                     fast_user_text = f"[MODE: FAST_ACTION]\nUser request ({source}): {goal}"
@@ -1037,17 +1201,47 @@ class SkyDiveRuntime:
                     self._live_speech_event.clear()
                     plan_line = f"Active plan from planner: {active_plan}\n" if active_plan else ""
                     res_frame = attach_frame if (not had_live_motion and attach_frame is not None) else (attach_extra_frames[-1] if attach_extra_frames else attach_frame)
+                    res_note_txt = _res_note(res_frame)
+                    tier_cfg = str(getattr(self.cfg.agent, "perception_tier", "always_vision") or "always_vision").strip().lower()
+                    tree_banner = ""
+                    if (
+                        tier_cfg == "auto"
+                        and not force_vision_next
+                        and not had_live_motion
+                        and not post_action_stale_note
+                        and not self._goal_needs_vision(goal)
+                        and attach_frame is not None
+                    ):
+                        uia_n, ocr_n = self._count_ui_anchors(res_note_txt)
+                        if uia_n >= 6 or (uia_n + ocr_n) >= 10:
+                            tree_only_step = True
+                            attach_frame = None
+                            attach_extra_frames = []
+                            roi_note = ""
+                            tree_banner = (
+                                "[TREE-ONLY STEP] Screenshot omitted because structured UIA/OCR elements are abundant. "
+                                "Act via click_element/click_text/type/press, or emit `look` to request a fresh screenshot.\n"
+                            )
+                            self.history.log_metric(
+                                "perception_tier",
+                                step=step,
+                                tier="tree_only",
+                                uia_count=uia_n,
+                                ocr_count=ocr_n,
+                            )
+                    force_vision_next = False
                     fast_user_text = (
                         f"[MODE: FAST_ACTION]\n"
                         f"Timestamp: {format_ts()}\n"
                         f"Goal: {goal}\n"
-                        f"{_res_note(res_frame)}"
+                        f"{res_note_txt}"
+                        f"{tree_banner}"
                         f"Step: {step}/{self.cfg.agent.max_steps_per_task} (fast {burst_steps}/{self.cfg.agent.fast_burst_max_steps})\n"
                         f"Previous action: {pending_fast_summary}\n"
                         f"{motion_note}{roi_note}"
                         f"{post_action_stale_note}{stream_notes}"
                         f"{plan_line}"
-                        "Inspect the latest screenshot and stream updates. If complete, emit `done \"brief summary\"`. "
+                        "Inspect the latest screen state and stream updates. If complete, emit `done \"brief summary\"`. "
                         + _FAST_OUTPUT
                     )
                     pending_fast_summary = ""
@@ -1168,7 +1362,11 @@ class SkyDiveRuntime:
                             step_results.append(res)
                             continue
                         await self._emit("action.emit", step=step, raw=cmd.raw, verb=cmd.verb, args=cmd.args)
-                        if cmd.verb == "wait":
+                        if cmd.verb == "look":
+                            nonlocal force_vision_next
+                            force_vision_next = True
+                            res = ActionResult(command=cmd, ok=True, elapsed_ms=0.0)
+                        elif cmd.verb == "wait":
                             # Event-driven interruptible wait:
                             # - Wakes immediately (<1ms) when live speech arrives.
                             # - For visual animations, collects a compact multi-frame motion burst rather than aborting on 1 frame.
@@ -1200,6 +1398,13 @@ class SkyDiveRuntime:
                                 elapsed_ms=(time.perf_counter() - t_w0) * 1000.0,
                             )
                         else:
+                            if not tree_only_step and cmd.verb.lower() in ("click", "double_click", "right_click"):
+                                cmd = await self._maybe_second_look_refine_cmd(
+                                    cmd,
+                                    attach_frame or self._latest_frame,
+                                    goal=goal,
+                                    context_note=step_context_note,
+                                )
                             t_e0 = time.perf_counter()
                             res = await self.pipeline.execution.execute_command(
                                 self.executor,
@@ -1333,6 +1538,8 @@ class SkyDiveRuntime:
                     first_summary = next((r.command.raw for r in step_results if r.command.verb != "noop"), "Proactive assist")
                     await self._emit("task.started", goal=f"[Proactive] {first_summary[:80]}", source="screen_watch")
 
+                if any((not r.ok) or r.command.verb == "look" for r in step_results):
+                    force_vision_next = True
                 had_gui_action = any(
                     r.command.verb not in ("say", "done", "noop", "escalate", *_OVERLAY_VERBS) for r in step_results
                 )
@@ -1389,6 +1596,8 @@ class SkyDiveRuntime:
                             recent_signatures = recent_signatures[-8:]
                     cycle_len = _detect_cycle(recent_signatures) if had_gui_action else 0
                     repeated_same_action = cycle_len > 0
+                    if repeated_same_action:
+                        force_vision_next = True
 
                 fast_emitted_done = any(r.command.verb == "done" for r in step_results)
                 fast_stopped = (

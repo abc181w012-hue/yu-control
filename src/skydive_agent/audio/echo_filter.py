@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import time
 from collections import deque
 
 import numpy as np
@@ -30,16 +31,25 @@ class SelfAudioGate:
         min_loopback_rms: float = 180.0,
         corr_threshold: float = 0.55,
         override_level_ratio: float = 1.8,
+        loopback_max_age_s: float = 0.6,
     ) -> None:
         self.sample_rate = sample_rate
         self.ring_samples = max(1, int(sample_rate * ring_ms / 1000))
         self.min_loopback_rms = float(min_loopback_rms)
         self.corr_threshold = float(corr_threshold)
         self.override_level_ratio = float(override_level_ratio)
+        self.loopback_max_age_s = float(loopback_max_age_s)
         self._ref = np.zeros(self.ring_samples, dtype=np.float32)
         self._last_loopback = 0.0
+        self._last_loopback_at = 0.0
         self._playback_peak = 0.0
         self._playback_peak_threshold = 0.05
+
+    def reset(self) -> None:
+        self._ref.fill(0.0)
+        self._last_loopback = 0.0
+        self._last_loopback_at = 0.0
+        self._playback_peak = 0.0
 
     def feed_playback_peak(self, peak: float) -> None:
         """Record the Windows speaker peak meter (0..1); used when loopback PCM is unavailable."""
@@ -64,12 +74,17 @@ class SelfAudioGate:
         else:
             self._ref = np.concatenate([self._ref[arr.size :], arr])
         self._last_loopback = float(_rms(arr))
+        self._last_loopback_at = time.monotonic()
 
     def should_pass_mic(self, pcm: bytes) -> bool:
         if not pcm:
             return True
-        if self._last_loopback < self.min_loopback_rms:
-            # No waveform reference: drop mic chunks while the speaker is audibly playing media.
+        ref_stale = (
+            self._last_loopback_at <= 0.0
+            or (time.monotonic() - self._last_loopback_at) > self.loopback_max_age_s
+        )
+        if ref_stale or self._last_loopback < self.min_loopback_rms:
+            # No fresh waveform reference: fall back to peak meter only when active.
             return not self.playback_active
         mic = np.frombuffer(pcm[: len(pcm) - (len(pcm) % 2)], dtype=np.int16).astype(np.float32)
         if mic.size < 32:

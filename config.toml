@@ -54,6 +54,8 @@ speculative_pause_ms = 128  # emit early pause after 128ms silence so English fi
 streaming_partial = true
 partial_min_ms = 300
 partial_interval_ms = 250
+echo_cancel_enabled = true
+echo_corr_threshold = 0.55
 
 [asr]
 # Dual engine: SenseVoice-Small int8 streams partials and handles Chinese; AISpeech ASR-1206
@@ -86,6 +88,10 @@ uia_max_depth = 10
 uia_timeout_ms = 150
 roi_zoom_enabled = true
 roi_zoom_size = 512
+second_look_enabled = true
+second_look_timeout_ms = 900
+prompt_profile = "compact"  # "compact" trims unused watch/partial/art instructions & keeps docs aligned
+perception_tier = "auto"  # "auto" skips redundant screenshots on intermediate UIA-rich steps; emit `look` anytime
 # Screen capture source: primary (primary monitor) | active_window (foreground window rect) | display (monitor index)
 capture_mode = "primary"
 capture_display = 0  # 0 = first/primary monitor, 1 = second monitor, ... when capture_mode = "display"

@@ -878,6 +878,76 @@ class UnifiedDualModeLLM:
         except Exception:
             return None
 
+    async def quick_vision_refine(
+        self,
+        prompt: str,
+        frame: Any,
+        *,
+        max_tokens: int = 32,
+        timeout_s: float = 0.9,
+    ) -> str | None:
+        """Single-image zero-history non-thinking refinement call (used for pre-click 2x Second Look)."""
+        if frame is None or not hasattr(frame, "data_url"):
+            return None
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "You refine a mouse click point on a 2x zoomed screenshot crop. "
+                    "Reply ONLY with 'KEEP' or two integers 'X Y' in crop pixel coordinates. No prose."
+                ),
+            },
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": frame.data_url()}},
+                ],
+            },
+        ]
+        try:
+            if self._is_anthropic_endpoint():
+                payload = self._build_anthropic_fast_payload(messages)
+                payload["stream"] = False
+                payload["max_tokens"] = max(8, int(max_tokens))
+                payload.pop("stream_options", None)
+                resp = await self._client.post(
+                    self._endpoint(),
+                    headers=self._headers(),
+                    json=payload,
+                    timeout=timeout_s,
+                )
+                if resp.status_code >= 400:
+                    return None
+                data = resp.json()
+                blocks = data.get("content") if isinstance(data.get("content"), list) else []
+                text = "".join(
+                    str(b.get("text") or "") for b in blocks if isinstance(b, dict) and b.get("type") == "text"
+                ).strip()
+                return text or None
+
+            payload = self.build_fast_action_payload(messages)
+            payload["stream"] = False
+            payload["max_tokens"] = max(8, int(max_tokens))
+            payload.pop("stream_options", None)
+            resp = await self._client.post(
+                self._endpoint(),
+                headers=self._headers(),
+                json=payload,
+                timeout=timeout_s,
+            )
+            if resp.status_code >= 400:
+                return None
+            data = resp.json()
+            choices = data.get("choices") if isinstance(data.get("choices"), list) else []
+            if not choices:
+                return None
+            msg = choices[0].get("message") if isinstance(choices[0], dict) else {}
+            text = str((msg or {}).get("content") or "").strip()
+            return text or None
+        except Exception:
+            return None
+
     async def prefill_cache(self, messages: list[dict[str, Any]]) -> float:
         """Warm-up prefill request (max_tokens=1) to populate GPU KV cache after a window rollover.
 

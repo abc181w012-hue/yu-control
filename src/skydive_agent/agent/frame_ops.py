@@ -175,6 +175,7 @@ def crop_second_look_roi(
     crop_h: int = 270,
     zoom: float = 2.0,
     coord_space: str = "pixel",
+    draw_guide: bool = False,
 ) -> tuple[ScreenFrame | None, tuple[int, int, int, int] | None]:
     """Crop a 480×270 region around `marker_pt` and upscale 2× (aligned to DeepSeek 14px grain)."""
     if frame is None or marker_pt is None or crop_w < 120 or crop_h < 90:
@@ -203,6 +204,21 @@ def crop_second_look_roi(
             out_h = max(14, int((ch * z) // 14) * 14)
             if (out_w, out_h) != (cw, ch):
                 cropped = cropped.resize((out_w, out_h), Image.Resampling.LANCZOS)
+            if draw_guide:
+                gx = int(round((cx - x0) * (out_w / float(max(1, cw)))))
+                gy = int(round((cy - y0) * (out_h / float(max(1, ch)))))
+                draw = ImageDraw.Draw(cropped)
+                rad = 22
+                draw.ellipse((gx - rad - 2, gy - rad - 2, gx + rad + 2, gy + rad + 2), outline=(255, 255, 255), width=2)
+                draw.ellipse((gx - rad, gy - rad, gx + rad, gy + rad), outline=(235, 28, 28), width=3)
+                for seg in (
+                    (gx - rad - 12, gy, gx - rad - 1, gy),
+                    (gx + rad + 1, gy, gx + rad + 12, gy),
+                    (gx, gy - rad - 12, gx, gy - rad - 1),
+                    (gx, gy + rad + 1, gx, gy + rad + 12),
+                ):
+                    draw.line(seg, fill=(255, 255, 255), width=4)
+                    draw.line(seg, fill=(235, 28, 28), width=2)
             buf = io.BytesIO()
             cropped.save(buf, format="JPEG", quality=84)
             roi_frame = ScreenFrame(

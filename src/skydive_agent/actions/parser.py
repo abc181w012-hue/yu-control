@@ -352,6 +352,8 @@ def parse_action_line(raw_line: str) -> ActionCommand | None:
             return ActionCommand(verb="wait", args={"ms": max(0, min(10_000, int(round(float(rest[0])))))}, raw=line)
         if verb == "noop":
             return ActionCommand(verb="noop", args={}, raw=line)
+        if verb == "look":
+            return ActionCommand(verb="look", args={}, raw=line)
         if verb in ("escalate", "plan"):
             return ActionCommand(verb="escalate", args={"text": " ".join(rest).strip() or "hand off to slow planner"}, raw=line)
     except (ValueError, TypeError):

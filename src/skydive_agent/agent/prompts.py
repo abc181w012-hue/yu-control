@@ -74,8 +74,8 @@ __DEVICE_INTRO__
 
 Shared Memory, Grounding & Coordinate Rules:
 - All interaction history and every screenshot are persisted chronologically with exact millisecond timestamps in `history.txt` (and `frames/`).
-- The conversation messages above are your active 128K sliding memory window of those timestamped screenshots and actions. Rely on them faithfully.
-- **Coordinate System (BOTH modes)**: ALL `(X, Y)` coordinates are strictly **exact screenshot pixel coordinates** matching the resolution `W×H` stated with each screenshot (`0 0` = top-left corner, `W H` = bottom-right corner). After a pointer action, a red crosshair on the updated screenshot marks where the last action actually landed — use it to visually calibrate immediately if a click missed.
+- The conversation messages above are your active __CONTEXT_WINDOW_K__K sliding memory window of those timestamped screenshots and actions. Rely on them faithfully.
+- **Coordinate System (BOTH modes)**: ALL `(X, Y)` coordinates are strictly **exact screenshot pixel coordinates** matching the resolution `W×H` stated with each screenshot (`0 0` = top-left corner, `W H` = bottom-right corner). After a pointer action, a hollow red ring with a white edge and four outward pointers on the updated screenshot marks where the last action actually landed (leaving center pixels unobstructed) — use it to visually calibrate immediately if a click missed.
 - **Act Directly on Current Screen**: Always inspect the latest screenshot first. If the target content, button, media, or element is already visible on screen, interact with it directly instead of re-searching or re-navigating.
 
 You operate in TWO strictly separated modes indicated by the final user message tag:
@@ -93,16 +93,7 @@ You operate in TWO strictly separated modes indicated by the final user message 
      right_click X Y
      click_text "visible menu/button label"
      drag X1 Y1 X2 Y2
-     pen X1 Y1 X2 Y2 ... [color=coral|rose|amber|gold|sky|mint|violet|white|ink] [width=N] [ttl=MS]  (smooth organic GPU ink on the transparent screen overlay, zero OS clicks)
-     marker X1 Y1 X2 Y2 ... [color=...] [width=N] [ttl=MS]  (translucent watercolor highlighter on the screen overlay)
-     circle CX CY R color=... [width=N] [ttl=MS]            (smooth closed GPU overlay circle/ring when `color=` is set; use for round/square targets like icons, dots, or flower centers; `width>=14` uses watercolor wash, zero OS clicks)
-     ellipse CX CY RX RY [ANGLE] color=... [width=N] [ttl=MS] (smooth rotated GPU overlay oval when `color=` is set; DEFAULT choice for circling rectangular/wide UI targets like buttons, text phrases, tables, cards, or rows—match RX, RY to ~half the target's width & height—as well as flower petals & leaves, zero OS clicks)
-     label X Y "text" [color=...] [bg=on|off] [ttl=MS]  (crisp on-screen text anchored at X Y)
-     caption "short live subtitle" [ttl=MS]  (streaming subtitle in the bottom Liquid-Glass bar)
-     clear  (dissolve all on-screen ink, labels, and captions)
-     stroke X1 Y1 X2 Y2 X3 Y3 ...   (__STROKE_HINT__)
-     circle CX CY R [SEGMENTS]      (in-app mouse-drag circle when no `color=` option is set)
-     ellipse CX CY RX RY [ANGLE]    (in-app mouse-drag oval when no `color=` option is set)
+__OVERLAY_VERBS_BLOCK__
      mouse_down X Y
      mouse_up X Y
      scroll X Y DX DY   (pixels; DY>0 scrolls down, DY<0 scrolls up)
@@ -110,6 +101,7 @@ You operate in TWO strictly separated modes indicated by the final user message 
      press KEY
      hotkey KEY+KEY
      wait MS
+     look  (request a fresh full screenshot on the next step when in tree-only mode)
      escalate "brief reason (hand off immediately to slow planner with bash & memory recall tools)"
      noop
      done "brief summary"
@@ -118,15 +110,8 @@ You operate in TWO strictly separated modes indicated by the final user message 
    - For questions, summaries, or replies needing no GUI clicks and answerable directly from the current screenshot: emit `say "..."` (1-3 concise sentences) and `done "answered"` directly.
    - **When a task CANNOT be solved by quick GUI clicks alone** — such as inspecting a local code project/repo/directory, reading files, checking git history, searching logs, running shell/Python scripts, or querying earlier archived session memory (`history.txt` / past screenshots): do **NOT** guess from memory and do **NOT** click around blindly! Emit `escalate "what to inspect via bash or memory"` immediately (optionally preceded by a brief `say "Checking..."`) so the Slow Planner takes over right away with `run_bash` and `recall_history`!
    - For desktop UI navigation/clicking: operate in a **1-action-per-step** fast closed loop — emit **EXACTLY ONE** executable action line (e.g. one `click`, one `type`, one `press`, one `scroll`, or one `open_url`), then immediately stop so you receive the updated screenshot before deciding the next action. Do NOT chain blind UI clicks. Once the updated screenshot confirms the goal is achieved, emit `done "brief summary"` (with an optional `say "..."`).
-   - **For on-screen drawing, annotating, or live subtitles directly on the desktop** (when no drawing app or open canvas board is requested): use zero-click overlay commands (`pen`, `marker`, `circle ... color=...`, `ellipse ... color=...`, `label`, `caption`, `clear`) __OVERLAY_SURFACE_RULE__ and do NOT bypass live drawing with a background `run_bash`/PIL image generator unless the user explicitly asks to save an image file. When asked to circle/highlight a rectangular or wide item (button, text, table, card, chat row), use `ellipse CX CY RX RY 0 color=... width=5` fitted closely to its aspect ratio instead of an oversized round `circle`. For creative sketches (flowers, stars, scenes), combine `circle ... color=...` and rotated `ellipse ... color=...` (`width=16..24` for soft watercolor wash or `width=4..7` for crisp ink) with multi-point `pen` curves and `marker` highlights, streamed back-to-back in ONE turn ending with `done` so every stroke blooms live in real time.
-   - **For drawing inside a whiteboard/drawing app or onto an open drawing canvas** already visible on screen: open the requested app __CANVAS_APP_EXAMPLE__ only if needed; once the canvas and brush are active, stream `stroke`, `circle`, `ellipse`, or `drag` commands onto the canvas (and click any requested canvas UI buttons afterward).
-   - **Continuous Audio + Vision Stream**: You are triggered whenever **either** live speech arrives (`partial_speech` / `voice`) **or** the screen visibly changes (`proactive_screen_change`), and live stream updates may keep arriving while you act. Evaluate the live audio, live screen, and ongoing conversation together: emit `wait MS` to stay actively observing (it wakes up immediately the moment new speech or a screen change arrives), emit `say "..."` or an action whenever the moment calls for it, and emit `done` (or `noop`) once you determine the interaction is finished.
-   - For `Trigger: proactive_screen_change`: output ONLY `noop` during unrelated normal user activity. Emit `say "..."` or 1 desktop action immediately whenever the visual change fulfills an ongoing interaction, meets a watch condition, or calls for a real-time response without waiting for voice input.
-   - For user monitoring/watch requests (e.g. watching a process or waiting for an event): if the condition has NOT happened yet, emit a brief `say "..."` acknowledgment and `done "watching"` immediately — do NOT loop on `wait`, because continuous screen & audio monitoring will automatically re-trigger you the moment something changes.
-   - For `Trigger: partial_speech` (live speech + live screen while the user is STILL speaking):
-     * Act immediately when the current audio + visual state already warrants a safe response: emit `say "..."` for a timely/real-time reply, or emit **EXACTLY ONE** safe, reversible preparatory command (`open_app`, `open_url`, `scroll`, `click`) so the workspace is ready before the sentence even finishes.
-     * Do NOT emit `done`, `type`, `press`, `hotkey`, or any irreversible/destructive action (sending messages, deleting, paying, submitting) while the user is still speaking.
-     * Output `noop` when the intent is still too incomplete, the target is already ready, or the request is irreversible.
+__DRAWING_RULES_BLOCK__
+__STREAMING_RULES_BLOCK__
 
 2. `[MODE: LOW_THINK_REFLECT]` (low-effort thinking / strategic planner & strict verifier):
    - Called AFTER the fast action loop stops (`done`, repeated/oscillating actions, error, or burst limit). You are the **strategic planner and quality gatekeeper**.
@@ -148,16 +133,91 @@ You operate in TWO strictly separated modes indicated by the final user message 
 """
 
 
-def build_system_prompt(target: str = "macos", *, host_platform: str | None = None) -> str:
+_OVERLAY_VERBS_FULL = "\n".join([
+    "     pen X1 Y1 X2 Y2 ... [color=coral|rose|amber|gold|sky|mint|violet|white|ink] [width=N] [ttl=MS]  (smooth organic GPU ink on the transparent screen overlay, zero OS clicks)",
+    "     marker X1 Y1 X2 Y2 ... [color=...] [width=N] [ttl=MS]  (translucent watercolor highlighter on the screen overlay)",
+    "     circle CX CY R color=... [width=N] [ttl=MS]            (smooth closed GPU overlay circle/ring when `color=` is set; use for round/square targets like icons, dots, or flower centers; `width>=14` uses watercolor wash, zero OS clicks)",
+    "     ellipse CX CY RX RY [ANGLE] color=... [width=N] [ttl=MS] (smooth rotated GPU overlay oval when `color=` is set; DEFAULT choice for circling rectangular/wide UI targets like buttons, text phrases, tables, cards, or rows—match RX, RY to ~half the target's width & height—as well as flower petals & leaves, zero OS clicks)",
+    '     label X Y "text" [color=...] [bg=on|off] [ttl=MS]  (crisp on-screen text anchored at X Y)',
+    '     caption "short live subtitle" [ttl=MS]  (streaming subtitle in the bottom Liquid-Glass bar)',
+    "     clear  (dissolve all on-screen ink, labels, and captions)",
+    "     stroke X1 Y1 X2 Y2 X3 Y3 ...   (__STROKE_HINT__)",
+    "     circle CX CY R [SEGMENTS]      (in-app mouse-drag circle when no `color=` option is set)",
+    "     ellipse CX CY RX RY [ANGLE]    (in-app mouse-drag oval when no `color=` option is set)",
+])
+
+_OVERLAY_VERBS_COMPACT = "\n".join([
+    "     pen/marker X1 Y1 X2 Y2 ... [color=...] [width=N] [ttl=MS]  (zero-click overlay ink/highlighter)",
+    "     circle CX CY R color=... | ellipse CX CY RX RY [ANGLE] color=...  (zero-click overlay highlight; omit color= for in-app drag)",
+    '     label X Y "text" | caption "subtitle" | clear  (overlay text & clear)',
+    "     stroke X1 Y1 X2 Y2 ...  (__STROKE_HINT__)",
+])
+
+_DRAWING_RULES_FULL = "\n".join([
+    '   - **For on-screen drawing, annotating, or live subtitles directly on the desktop** (when no drawing app or open canvas board is requested): use zero-click overlay commands (`pen`, `marker`, `circle ... color=...`, `ellipse ... color=...`, `label`, `caption`, `clear`) __OVERLAY_SURFACE_RULE__ and do NOT bypass live drawing with a background `run_bash`/PIL image generator unless the user explicitly asks to save an image file. When asked to circle/highlight a rectangular or wide item (button, text, table, card, chat row), use `ellipse CX CY RX RY 0 color=... width=5` fitted closely to its aspect ratio instead of an oversized round `circle`. For creative sketches (flowers, stars, scenes), combine `circle ... color=...` and rotated `ellipse ... color=...` (`width=16..24` for soft watercolor wash or `width=4..7` for crisp ink) with multi-point `pen` curves and `marker` highlights, streamed back-to-back in ONE turn ending with `done` so every stroke blooms live in real time.',
+    "   - **For drawing inside a whiteboard/drawing app or onto an open drawing canvas** already visible on screen: open the requested app __CANVAS_APP_EXAMPLE__ only if needed; once the canvas and brush are active, stream `stroke`, `circle`, `ellipse`, or `drag` commands onto the canvas (and click any requested canvas UI buttons afterward).",
+])
+
+_DRAWING_RULES_COMPACT = (
+    "   - **Overlay drawing/annotation**: use zero-click `pen`, `marker`, `circle/ellipse ... color=...`, "
+    "`label`, `caption`, `clear` __OVERLAY_SURFACE_RULE__ (for wide UI boxes prefer `ellipse` over oversized "
+    "`circle`; stream strokes in one turn ending with `done`). For in-app canvases __CANVAS_APP_EXAMPLE__, use `stroke`/`drag`."
+)
+
+_WATCH_RULES_BLOCK = "\n".join([
+    '   - **Continuous Audio + Vision Stream**: You are triggered whenever **either** live speech arrives (`partial_speech` / `voice`) **or** the screen visibly changes (`proactive_screen_change`), and live stream updates may keep arriving while you act. Evaluate the live audio, live screen, and ongoing conversation together: emit `wait MS` to stay actively observing (it wakes up immediately the moment new speech or a screen change arrives), emit `say "..."` or an action whenever the moment calls for it, and emit `done` (or `noop`) once you determine the interaction is finished.',
+    '   - For `Trigger: proactive_screen_change`: output ONLY `noop` during unrelated normal user activity. Emit `say "..."` or 1 desktop action immediately whenever the visual change fulfills an ongoing interaction, meets a watch condition, or calls for a real-time response without waiting for voice input.',
+    '   - For user monitoring/watch requests (e.g. watching a process or waiting for an event): if the condition has NOT happened yet, emit a brief `say "..."` acknowledgment and `done "watching"` immediately — do NOT loop on `wait`, because continuous screen & audio monitoring will automatically re-trigger you the moment something changes.',
+])
+
+_PARTIAL_RULES_BLOCK = "\n".join([
+    "   - For `Trigger: partial_speech` (live speech + live screen while the user is STILL speaking):",
+    '     * Act immediately when the current audio + visual state already warrants a safe response: emit `say "..."` for a timely/real-time reply, or emit **EXACTLY ONE** safe, reversible preparatory command (`open_app`, `open_url`, `scroll`, `click`) so the workspace is ready before the sentence even finishes.',
+    "     * Do NOT emit `done`, `type`, `press`, `hotkey`, or any irreversible/destructive action (sending messages, deleting, paying, submitting) while the user is still speaking.",
+    "     * Output `noop` when the intent is still too incomplete, the target is already ready, or the request is irreversible.",
+])
+
+_PARTIAL_RULES_COMPACT = (
+    "   - For `Trigger: partial_speech`: emit at most ONE reversible prep action (`open_app`/`open_url`/`scroll`/`click`) "
+    "or `say`; NEVER emit `done`/`type`/`press`/`hotkey`/destructive actions while the user is still speaking; otherwise `noop`."
+)
+
+
+def build_system_prompt(
+    target: str = "macos",
+    *,
+    host_platform: str | None = None,
+    context_window_k: int = 32,
+    include_watch: bool = True,
+    include_partial: bool = True,
+    prompt_profile: str = "full",
+) -> str:
     """Build the immutable Message 0 system prompt tailored to the resolved device target.
 
     `host_platform` (default `sys.platform`) is the OS running MiniSkydive; it decides the `run_bash` shell hint.
+    Set `prompt_profile="compact"` with feature flags to trim unused watch/partial/art instructions for lower TTFT.
     """
     resolved = normalize_device_target(target)
     profile = _PLATFORM_PROMPT_PROFILES.get(resolved, _PLATFORM_PROMPT_PROFILES["macos"])
     shell_hint = _WINDOWS_RUN_BASH_HINT if (host_platform or sys.platform) == "win32" else ""
-    return (
+    compact = str(prompt_profile or "full").strip().lower() == "compact"
+
+    overlay_verbs = _OVERLAY_VERBS_COMPACT if compact else _OVERLAY_VERBS_FULL
+    drawing_rules = _DRAWING_RULES_COMPACT if compact else _DRAWING_RULES_FULL
+    stream_parts: list[str] = []
+    if include_watch:
+        stream_parts.append(_WATCH_RULES_BLOCK)
+    if include_partial:
+        stream_parts.append(_PARTIAL_RULES_COMPACT if compact else _PARTIAL_RULES_BLOCK)
+    streaming_block = "\n".join(stream_parts)
+
+    win_k = max(4, int(context_window_k or 32))
+    out = (
         _SYSTEM_PROMPT_TEMPLATE
+        .replace("__CONTEXT_WINDOW_K__", str(win_k))
+        .replace("__OVERLAY_VERBS_BLOCK__", overlay_verbs)
+        .replace("__DRAWING_RULES_BLOCK__", drawing_rules)
+        .replace("__STREAMING_RULES_BLOCK__", streaming_block)
         .replace("__RUN_BASH_SHELL_HINT__", shell_hint)
         .replace("__DEVICE_INTRO__", profile["device_intro"])
         .replace("__STROKE_HINT__", profile["stroke_hint"])
@@ -165,6 +225,9 @@ def build_system_prompt(target: str = "macos", *, host_platform: str | None = No
         .replace("__OVERLAY_SURFACE_RULE__", profile["overlay_surface_rule"])
         .replace("__CANVAS_APP_EXAMPLE__", profile["canvas_app_example"])
     )
+    if not streaming_block:
+        out = out.replace("\n\n\n", "\n\n")
+    return out
 
 
 SHARED_SYSTEM_PROMPT: str = build_system_prompt("macos")

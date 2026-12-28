@@ -127,6 +127,8 @@ class VADConfig:
     streaming_partial: bool = True
     partial_min_ms: int = 300
     partial_interval_ms: int = 250
+    echo_cancel_enabled: bool = True
+    echo_corr_threshold: float = 0.55
 
 
 @dataclass
@@ -181,6 +183,11 @@ class AgentConfig:
     uia_timeout_ms: int = 150
     roi_zoom_enabled: bool = True
     roi_zoom_size: int = 512
+    # Phase 1: pre-click 2x zoomed refinement on unanchored icons, conditional compact prompt, and tree-only intermediate steps
+    second_look_enabled: bool = False
+    second_look_timeout_ms: int = 900
+    prompt_profile: str = "full"  # "full" | "compact"
+    perception_tier: str = "always_vision"  # "always_vision" | "auto" (tree-only intermediate steps when UIA/OCR rich)
     latent_verify_enabled: bool = True
     latent_verify_skip_reflector: bool = False
     latent_model_path: str = ""

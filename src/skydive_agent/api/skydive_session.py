@@ -35,6 +35,7 @@ from ..actions.parser import match_instant_clear, match_instant_partial_prep
 from ..agent.audio_pipeline import common_stable_prefix, is_revoke_partial
 from ..agent.runtime import SkyDiveRuntime, _OVERLAY_VERBS
 from ..audio.asr import _looks_like_english_text
+from ..audio.echo_filter import SelfAudioGate
 from ..context.history_store import HistoryStore
 from ..llm.realtime_bridge import RealtimeSessionBridge, resolve_realtime_provider
 from ..types import EngineEvent, ScreenFrame
@@ -78,6 +79,13 @@ class SkydiveAppSession:
         self.live_on: bool = True
         self._ptt_audio = bytearray()
         self._audio_logged_nonzero: bool = False
+        self._echo_gate = SelfAudioGate(
+            sample_rate=24000,
+            ring_ms=600,
+            corr_threshold=float(getattr(base_runtime.cfg.vad, "echo_corr_threshold", 0.55) or 0.55),
+        )
+        self._echo_suppressed_count: int = 0
+        self._last_echo_metric_at: float = 0.0
         self._asr_tasks: set[asyncio.Task[Any]] = set()
         self._asr_in_flight: int = 0
         self._utterance_gen: int = 0
@@ -960,6 +968,12 @@ class SkydiveAppSession:
             self._frame_ready.set()
             return
 
+        if kind == 3:
+            # 24 kHz mono PCM16 speaker loopback reference from Rust WASAPI Loopback worker
+            if len(payload) % 2 == 0 and bool(getattr(self.runtime.cfg.vad, "echo_cancel_enabled", True)):
+                self._echo_gate.feed_loopback(payload)
+            return
+
         if kind == 2:
             # 24 kHz mono PCM16 from App MicStreamer
             if len(payload) % 2:
@@ -967,6 +981,15 @@ class SkydiveAppSession:
             if self.live_on:
                 if self._realtime_active():
                     await self._ensure_realtime_bridge().push_audio_24k(payload)
+                    return
+                if bool(getattr(self.runtime.cfg.vad, "echo_cancel_enabled", True)) and not self._echo_gate.should_pass_mic(payload):
+                    self._echo_suppressed_count += 1
+                    now_m = time.monotonic()
+                    if now_m - self._last_echo_metric_at >= 2.0:
+                        dropped = self._echo_suppressed_count
+                        self._echo_suppressed_count = 0
+                        self._last_echo_metric_at = now_m
+                        self._log_metric("echo_suppressed", dropped_chunks=dropped)
                     return
                 pcm16k = resample_pcm16(payload, 24000, self.runtime.cfg.vad.sample_rate)
                 if not self._audio_logged_nonzero:
