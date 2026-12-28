@@ -906,6 +906,8 @@ fn spawn_dxgi_stream_thread(
             let mut prev_grid: Option<[i16; GRID_W * GRID_H]> = None;
             let mut seq: u32 = 0;
             let mut last_sent_at = Instant::now() - Duration::from_secs(10);
+            let mut last_ocr_hwnd: isize = 0;
+            let mut last_ocr_at = Instant::now() - Duration::from_secs(10);
             let mut last_backend_reported = String::new();
             let ocr_busy = Arc::new(AtomicBool::new(false));
 
@@ -936,51 +938,15 @@ fn spawn_dxgi_stream_thread(
                                 &fr.jpeg_bytes,
                             );
                             let _ = bridge.send_ws_binary(bin);
-                            if ocr_busy
-                                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
-                                .is_ok()
-                            {
-                                let ocr_flag = ocr_busy.clone();
-                                let ocr_bridge = bridge.clone();
-                                let ocr_app = app.clone();
-                                let jpg = fr.jpeg_bytes.clone();
-                                let frame_map = fr.mapping;
-                                let ocr_seq = cap_meta.seq;
-                                let ocr_hwnd = cap_meta.fg_hwnd;
-                                thread::spawn(move || {
-                                    let t_p = Instant::now();
-                                    let uia_anchors = capture_foreground_uia_anchors(frame_map, 28, 120);
-                                    let uia_len = uia_anchors.len();
-                                    let uia_text = format_uia_context(&uia_anchors);
-                                    let markers = extract_som_markers_from_jpeg(&jpg, 42);
-                                    let ocr_len = markers.len();
-                                    let som_text = format_som_context(&markers);
-                                    {
-                                        *ocr_bridge.latest_ocr.lock().unwrap() = OcrAnchorCache {
-                                            seq: ocr_seq,
-                                            fg_hwnd: ocr_hwnd,
-                                            frame_w: frame_map.frame_w,
-                                            frame_h: frame_map.frame_h,
-                                            markers,
-                                        };
-                                    }
-                                    let perc_ms = t_p.elapsed().as_secs_f32() * 1000.0;
-                                    {
-                                        let mut snap = ocr_bridge.snapshot.lock().unwrap();
-                                        snap.hud_uia_count = uia_len;
-                                        snap.hud_ocr_count = ocr_len;
-                                        snap.hud_perc_ms = (perc_ms * 10.0).round() / 10.0;
-                                    }
-                                    emit_snapshot(&ocr_app, &ocr_bridge);
-                                    let _ = ocr_bridge.send_ws_json(json!({
-                                        "type": "client.state",
-                                        "data": {
-                                            "uia_markers": uia_text,
-                                            "ocr_markers": som_text
-                                        }
-                                    }));
-                                    ocr_flag.store(false, Ordering::Release);
-                                });
+                            if spawn_async_perception_refresh(
+                                &ocr_busy,
+                                &bridge,
+                                &app,
+                                fr.jpeg_bytes.clone(),
+                                cap_meta,
+                            ) {
+                                last_ocr_hwnd = cap_meta.fg_hwnd;
+                                last_ocr_at = Instant::now();
                             }
                             let _ = bridge.send_ws_json(json!({
                                 "type": "media.frame.result",
@@ -1030,7 +996,7 @@ fn spawn_dxgi_stream_thread(
                         seq = seq.wrapping_add(1).max(1);
                         prev_grid = Some(fr.gray_grid);
                         last_sent_at = Instant::now();
-                        let _ = bridge.record_captured_frame(seq, fr.mapping, Some(fr.gray_grid));
+                        let cap_meta = bridge.record_captured_frame(seq, fr.mapping, Some(fr.gray_grid));
 
                         let bin = pack_media_packet(
                             1,
@@ -1051,6 +1017,21 @@ fn spawn_dxgi_stream_thread(
                                 }
                             }));
                         }
+                        if should_refresh_ocr_on_frame(
+                            last_ocr_hwnd,
+                            cap_meta.fg_hwnd,
+                            ratio,
+                            last_ocr_at.elapsed().as_millis() as u64,
+                        ) && spawn_async_perception_refresh(
+                            &ocr_busy,
+                            &bridge,
+                            &app,
+                            fr.jpeg_bytes.clone(),
+                            cap_meta,
+                        ) {
+                            last_ocr_hwnd = cap_meta.fg_hwnd;
+                            last_ocr_at = Instant::now();
+                        }
                     }
                 }
 
@@ -1058,6 +1039,74 @@ fn spawn_dxgi_stream_thread(
             }
         })
         .ok();
+}
+
+pub fn should_refresh_ocr_on_frame(
+    last_ocr_hwnd: isize,
+    cur_hwnd: isize,
+    change_ratio: f64,
+    elapsed_ms: u64,
+) -> bool {
+    if cur_hwnd != 0 && cur_hwnd != last_ocr_hwnd {
+        return true;
+    }
+    change_ratio >= 0.03 && elapsed_ms >= 1500
+}
+
+fn spawn_async_perception_refresh(
+    ocr_busy: &Arc<AtomicBool>,
+    bridge: &Arc<SessionBridge>,
+    app: &AppHandle,
+    jpg: Vec<u8>,
+    cap_meta: FrameSnapshotMeta,
+) -> bool {
+    if ocr_busy
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+        .is_err()
+    {
+        return false;
+    }
+    let ocr_flag = ocr_busy.clone();
+    let ocr_bridge = bridge.clone();
+    let ocr_app = app.clone();
+    let frame_map = cap_meta.mapping;
+    let ocr_seq = cap_meta.seq;
+    let ocr_hwnd = cap_meta.fg_hwnd;
+    thread::spawn(move || {
+        let t_p = Instant::now();
+        let uia_anchors = capture_foreground_uia_anchors(frame_map, 28, 120);
+        let uia_len = uia_anchors.len();
+        let uia_text = format_uia_context(&uia_anchors);
+        let markers = extract_som_markers_from_jpeg(&jpg, 42);
+        let ocr_len = markers.len();
+        let som_text = format_som_context(&markers);
+        {
+            *ocr_bridge.latest_ocr.lock().unwrap() = OcrAnchorCache {
+                seq: ocr_seq,
+                fg_hwnd: ocr_hwnd,
+                frame_w: frame_map.frame_w,
+                frame_h: frame_map.frame_h,
+                markers,
+            };
+        }
+        let perc_ms = t_p.elapsed().as_secs_f32() * 1000.0;
+        {
+            let mut snap = ocr_bridge.snapshot.lock().unwrap();
+            snap.hud_uia_count = uia_len;
+            snap.hud_ocr_count = ocr_len;
+            snap.hud_perc_ms = (perc_ms * 10.0).round() / 10.0;
+        }
+        emit_snapshot(&ocr_app, &ocr_bridge);
+        let _ = ocr_bridge.send_ws_json(json!({
+            "type": "client.state",
+            "data": {
+                "uia_markers": uia_text,
+                "ocr_markers": som_text
+            }
+        }));
+        ocr_flag.store(false, Ordering::Release);
+    });
+    true
 }
 
 fn emit_snapshot(app: &AppHandle, bridge: &SessionBridge) {
@@ -1846,7 +1895,8 @@ pub fn rewrite_pointer_with_ocr(
 mod tests {
     use super::{
         assess_command_risk, check_local_region_stale, check_stale_click, map_label_to_phase,
-        rewrite_pointer_with_ocr, FrameSnapshotMeta, OcrAnchorCache, GRID_H, GRID_W,
+        rewrite_pointer_with_ocr, should_refresh_ocr_on_frame, FrameSnapshotMeta, OcrAnchorCache,
+        GRID_H, GRID_W,
     };
     use crate::win_input::FrameMapping;
     use crate::winrt_ocr::OcrMarker;
@@ -2006,5 +2056,13 @@ mod tests {
         assert!(err.contains("target_region_changed"), "unexpected err: {err}");
         // Clicking far away (120, 100) stays allowed
         assert!(check_local_region_stale(Some(&m1), Some(&m2), Some((120.0, 100.0))).is_ok());
+    }
+
+    #[test]
+    fn ocr_refresh_triggers_on_window_switch_or_significant_change() {
+        assert!(should_refresh_ocr_on_frame(1001, 2002, 0.0, 100));
+        assert!(!should_refresh_ocr_on_frame(1001, 1001, 0.05, 500));
+        assert!(should_refresh_ocr_on_frame(1001, 1001, 0.05, 1600));
+        assert!(!should_refresh_ocr_on_frame(1001, 1001, 0.01, 3000));
     }
 }
