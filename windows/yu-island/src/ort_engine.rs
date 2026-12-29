@@ -728,7 +728,7 @@ impl RustLatentPredictor {
         Self {
             model_path: resolved,
             session: None,
-            surprise_threshold: surprise_threshold.clamp(0.1, 1.5),
+            surprise_threshold: surprise_threshold.clamp(0.005, 1.5),
         }
     }
 

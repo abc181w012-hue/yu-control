@@ -638,7 +638,7 @@ pub async fn run_standalone_rust_goal_with_prior(
     }
 
     let mut verifier = RustDinov2Verifier::new(None, 60, 0.06);
-    let mut predictor = RustLatentPredictor::new(None, 0.45);
+    let mut predictor = RustLatentPredictor::new(None, 0.03);
     let mut executed_wires: Vec<String> = prior_executed.clone();
     let mut step_notes: Vec<String> = prior_executed
         .iter()

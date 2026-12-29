@@ -39,7 +39,7 @@ impl McpState {
             last_mapping: None,
             anchors: AnchorRegistry::default(),
             verifier: RustDinov2Verifier::new(None, 60, 0.06),
-            predictor: RustLatentPredictor::new(None, 0.45),
+            predictor: RustLatentPredictor::new(None, 0.03),
         }
     }
 }

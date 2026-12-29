@@ -17,7 +17,7 @@ class TrajectoryStore:
         self,
         base_dir: str | Path | None = None,
         *,
-        max_samples: int = 2000,
+        max_samples: int = 20000,
     ) -> None:
         self.base_dir = Path(base_dir) if base_dir else (Path.home() / ".yu-control" / "trajectories")
         self.vectors_dir = self.base_dir / "vectors"

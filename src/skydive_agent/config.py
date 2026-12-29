@@ -229,6 +229,8 @@ class AgentConfig:
     early_action_on_partial: bool = False
     early_action_min_chars: int = 3
     early_action_max_per_utterance: int = 5
+    # Calibrated Mini-JEPA surprise threshold (Round 8 val mean ~0.006; 0.03 catches ~34% anomalies with ~1.1% FP)
+    jepa_surprise_threshold: float = 0.03
     # Idle open-mic binary gate ("是/否" text-only) to ignore background video/chatter while idle
     idle_voice_gate_enabled: bool = False
     # Slow-model memory recall & controlled bash tool loop

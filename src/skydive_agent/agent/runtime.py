@@ -921,7 +921,7 @@ class SkyDiveRuntime:
             post_frame.jpeg_bytes,
             focus_norm_xy=focus_xy,
         )
-        # 若本地迷你 JEPA 世界模型已训练且实际画面与预期严重偏离（surprise > 0.45），强制触发 Reflector 纠偏
+        # 若本地迷你 JEPA 世界模型已训练且实际画面与预期偏离超过标定阈值，强制触发 Reflector 纠偏
         if (
             self.latent_predictor.is_available
             and z_pre is not None
@@ -935,7 +935,8 @@ class SkyDiveRuntime:
                 frame_w=float(post_frame.width),
                 frame_h=float(post_frame.height),
             )
-            if surprise is not None and surprise > 0.45:
+            threshold = max(0.005, float(getattr(self.cfg.agent, "jepa_surprise_threshold", 0.03)))
+            if surprise is not None and surprise > threshold:
                 return True
         # 语义变化清晰时返回 False 允许跳过慢速 Reflector；变化微弱时返回 True 触发反思纠偏
         return not delta.meaningful_change

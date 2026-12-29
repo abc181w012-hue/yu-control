@@ -66,8 +66,9 @@ def train_jepa_v2(
     *,
     epochs: int = 120,
     lr: float = 2.5e-3,
-    hidden_dim: int = 256,
+    hidden_dim: int = 512,
     temperature: float = 0.15,
+    arch: str = "residual_mlp",
 ) -> dict[str, Any]:
     import torch
     import torch.nn as nn
@@ -88,6 +89,21 @@ def train_jepa_v2(
     t_act_va = torch.from_numpy(a_vec[split:]).to(device)
     t_post_va = torch.from_numpy(z_post[split:]).to(device)
 
+    class SupervisedResidualMLP(nn.Module):
+        def __init__(self, d_emb: int = 384, d_act: int = ACTION_VEC_DIM, d_hid: int = 512) -> None:
+            super().__init__()
+            self.net = nn.Sequential(
+                nn.Linear(d_emb + d_act, d_hid),
+                nn.GELU(),
+                nn.Linear(d_hid, d_hid),
+                nn.GELU(),
+                nn.Linear(d_hid, d_emb),
+            )
+
+        def forward(self, z_pre_in: torch.Tensor, action_in: torch.Tensor) -> torch.Tensor:
+            delta = self.net(torch.cat([z_pre_in, action_in], dim=-1))
+            return F.normalize(z_pre_in + delta, p=2, dim=-1)
+
     class GatedResidualJEPA(nn.Module):
         def __init__(self, d_emb: int = 384, d_act: int = ACTION_VEC_DIM, d_hid: int = 256) -> None:
             super().__init__()
@@ -104,7 +120,12 @@ def train_jepa_v2(
             delta = self.out_proj(h)
             return F.normalize(z_pre_in + delta, p=2, dim=-1)
 
-    model = GatedResidualJEPA(384, ACTION_VEC_DIM, hidden_dim).to(device)
+    use_mlp = arch.strip().lower() != "gated"
+    model: nn.Module = (
+        SupervisedResidualMLP(384, ACTION_VEC_DIM, hidden_dim).to(device)
+        if use_mlp
+        else GatedResidualJEPA(384, ACTION_VEC_DIM, hidden_dim).to(device)
+    )
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=2e-4)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(1, epochs))
 
@@ -115,17 +136,21 @@ def train_jepa_v2(
         opt.zero_grad()
         pred = model(t_pre_tr, t_act_tr)
         cos_loss = (1.0 - (pred * t_post_tr).sum(dim=-1)).mean()
-        # In-batch InfoNCE contrastive loss prevents identity collapse
-        logits = (pred @ t_post_tr.T) / temperature
-        labels = torch.arange(pred.shape[0], device=device)
-        nce_loss = F.cross_entropy(logits, labels)
-        loss = cos_loss + 0.15 * nce_loss
+        if use_mlp:
+            loss = cos_loss
+            final_nce = 0.0
+        else:
+            # In-batch InfoNCE contrastive loss for legacy gated architecture
+            logits = (pred @ t_post_tr.T) / temperature
+            labels = torch.arange(pred.shape[0], device=device)
+            nce_loss = F.cross_entropy(logits, labels)
+            loss = cos_loss + 0.15 * nce_loss
+            final_nce = float(nce_loss.item())
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         opt.step()
         sched.step()
         final_cos = float(cos_loss.item())
-        final_nce = float(nce_loss.item())
 
     model.eval()
     with torch.no_grad():
@@ -168,8 +193,10 @@ def train_jepa_v2(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Train upgraded JEPA v2 Gated Residual World Model")
+    parser = argparse.ArgumentParser(description="Train upgraded JEPA v2 World Model (SupervisedResidualMLP / Gated)")
+    parser.add_argument("--arch", choices=["residual_mlp", "gated"], default="residual_mlp")
     parser.add_argument("--epochs", type=int, default=120)
+    parser.add_argument("--hidden-dim", type=int, default=512)
     parser.add_argument("--min-samples", type=int, default=256)
     parser.add_argument(
         "--out",
@@ -179,9 +206,16 @@ def main() -> None:
     args = parser.parse_args()
 
     store = TrajectoryStore()
-    real_records = store.load_dataset(limit=2000)
+    real_records = store.load_dataset(limit=20000)
     dataset = build_augmented_dataset(real_records, min_samples=args.min_samples)
-    report = train_jepa_v2(dataset, Path(args.out), epochs=args.epochs)
+    report = train_jepa_v2(
+        dataset,
+        Path(args.out),
+        epochs=args.epochs,
+        hidden_dim=args.hidden_dim,
+        arch=args.arch,
+    )
+    report["arch"] = args.arch
     report["real_trajectories"] = len(real_records)
     print(json.dumps(report, ensure_ascii=False, indent=2))
 

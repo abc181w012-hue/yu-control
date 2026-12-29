@@ -117,6 +117,8 @@ jpeg_quality = 62
 early_action_on_partial = true
 early_action_min_chars = 3
 early_action_max_per_utterance = 5
+# Calibrated Mini-JEPA surprise threshold (Round 8 val mean ~0.006)
+jepa_surprise_threshold = 0.03
 # Idle open-mic single-char ("是/否") text gate to suppress speaker/video leakage when no task is active
 idle_voice_gate_enabled = true
 # Slow-model memory interval recall & controlled bash tool
