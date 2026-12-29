@@ -538,6 +538,8 @@ fn encode_bgra_to_frame(
     })
 }
 
+pub type RoiRect = (u32, u32, u32, u32);
+
 /// Zero-decode local ROI crop from an in-memory BGRA frame around `(cx, cy)` (LL-0.9 Phase 3 P1).
 /// Returns `(jpeg_bytes, (x0, y0, crop_w, crop_h))` to cut vision upload bandwidth on fallback steps.
 #[allow(dead_code)]
@@ -549,7 +551,7 @@ pub fn crop_roi_jpeg(
     cy: i32,
     roi_size: u32,
     jpeg_quality: u8,
-) -> Result<(Vec<u8>, (u32, u32, u32, u32)), String> {
+) -> Result<(Vec<u8>, RoiRect), String> {
     if frame_w == 0 || frame_h == 0 || bgra.len() < (frame_w as usize) * (frame_h as usize) * 4 {
         return Err("Invalid BGRA frame buffer for ROI crop".into());
     }
