@@ -30,7 +30,10 @@ use crate::rust_brain::{
     stable_common_prefix,
 };
 use crate::win32_island::{foreground_window_hwnd, foreground_window_title};
-use crate::win_input::{execute_wire_command, FrameMapping};
+use crate::win_input::{
+    current_input_state, execute_wire_command, release_all_inputs_and_verify,
+    safe_initialize_input_state, FrameMapping, InputState,
+};
 use crate::win_uia::{capture_foreground_uia_anchors, format_uia_context};
 use crate::winrt_ocr::{
     extract_som_markers_from_bgra, extract_som_markers_from_jpeg, find_marker_by_text,
@@ -135,6 +138,7 @@ pub struct SessionBridge {
     pending_confirms: Mutex<HashMap<String, oneshot::Sender<bool>>>,
     confirm_seq: AtomicU64,
     session_t0: Mutex<Instant>,
+    pub desktop_input_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl SessionBridge {
@@ -240,6 +244,7 @@ impl SessionBridge {
             pending_confirms: Mutex::new(HashMap::new()),
             confirm_seq: AtomicU64::new(1),
             session_t0: Mutex::new(Instant::now()),
+            desktop_input_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -847,6 +852,11 @@ pub fn spawn_session_worker(app: AppHandle, bridge: Arc<SessionBridge>, dry_run:
         thread::Builder::new()
             .name("yu-jepa-evolve".into())
             .spawn(move || {
+                // YU-PERF-3.1 Gate 1 freeze: formal JEPA training & model promotion remain frozen
+                // until Gate 4 acceptance passes (existing data & weights are preserved untouched).
+                if std::env::var("YU_JEPA_EVOLVE_ENABLED").as_deref() != Ok("1") {
+                    return;
+                }
                 let traj_dir = yu_jepa_train::npz::default_trajectories_dir();
                 let events_path = traj_dir.join("events.jsonl");
                 let count_lines = || -> usize {
@@ -931,6 +941,8 @@ pub fn spawn_session_worker(app: AppHandle, bridge: Arc<SessionBridge>, dry_run:
         loop {
             match connect_async(&ws_url).await {
                 Ok((ws_stream, _)) => {
+                    // Never assume Clean on startup/reconnect: run explicit OS high-bit verification.
+                    let _ = safe_initialize_input_state();
                     *bridge.session_t0.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
                     let (mut write, mut read) = ws_stream.split();
                     let (tx, mut rx) = mpsc::unbounded_channel::<WsOutPacket>();
@@ -978,6 +990,8 @@ pub fn spawn_session_worker(app: AppHandle, bridge: Arc<SessionBridge>, dry_run:
                     }
 
                     {
+                        let _ = crate::rust_brain::global_revision_controller().cancel_active_task();
+                        let _ = release_all_inputs_and_verify();
                         *bridge.ws_tx.lock().unwrap_or_else(|e| e.into_inner()) = None;
                         bridge.task_busy_atomic.store(false, Ordering::Relaxed);
                         let mut snap = bridge.snapshot.lock().unwrap_or_else(|e| e.into_inner());
@@ -1639,7 +1653,7 @@ async fn handle_brain_event(
                             bridge
                                 .pending_confirms
                                 .lock()
-                                .unwrap()
+                                .unwrap_or_else(|e| e.into_inner())
                                 .insert(confirm_id.clone(), c_tx);
 
                             let _ = app.emit_to(
@@ -1680,12 +1694,55 @@ async fn handle_brain_event(
                         low.starts_with("right_click ")
                             || (low.starts_with("click ") && low.split_whitespace().nth(3) == Some("right"))
                     };
+                    let req_rev = item.get("revision").and_then(Value::as_u64);
+                    if blocked_reason.is_none() && !is_dry {
+                        if let Some(rv) = req_rev {
+                            if !crate::rust_brain::global_revision_controller().is_revision_current(rv) {
+                                blocked_reason = Some(format!("RevisionStale: rejected late action rev={rv}"));
+                            }
+                        }
+                        if blocked_reason.is_none() && current_input_state() == InputState::Unknown {
+                            blocked_reason = Some("UnknownInputState: input state not verified Clean".into());
+                        }
+                    }
+
                     let exec_res = if let Some(reason) = blocked_reason {
                         Err(reason)
                     } else {
-                        tokio::task::spawn_blocking(move || execute_wire_command(&line, active_mapping, is_dry))
-                            .await
-                            .unwrap_or_else(|e| Err(format!("join error: {e}")))
+                        // Single DesktopInputLock RAII guard with double-check inside lock
+                        let _input_lease = bridge.desktop_input_lock.lock().await;
+                        if !is_dry {
+                            if let Some(rv) = req_rev {
+                                if !crate::rust_brain::global_revision_controller().is_revision_current(rv) {
+                                    Err(format!("RevisionStale: rejected late action inside lock rev={rv}"))
+                                } else if current_input_state() == InputState::Unknown {
+                                    Err("UnknownInputState: input state not verified Clean inside lock".into())
+                                } else {
+                                    let r = tokio::task::spawn_blocking(move || {
+                                        let res = execute_wire_command(&line, active_mapping, false);
+                                        let _ = release_all_inputs_and_verify();
+                                        res
+                                    })
+                                    .await
+                                    .unwrap_or_else(|e| Err(format!("join error: {e}")));
+                                    r
+                                }
+                            } else if current_input_state() == InputState::Unknown {
+                                Err("UnknownInputState: input state not verified Clean inside lock".into())
+                            } else {
+                                tokio::task::spawn_blocking(move || {
+                                    let res = execute_wire_command(&line, active_mapping, false);
+                                    let _ = release_all_inputs_and_verify();
+                                    res
+                                })
+                                .await
+                                .unwrap_or_else(|e| Err(format!("join error: {e}")))
+                            }
+                        } else {
+                            tokio::task::spawn_blocking(move || execute_wire_command(&line, active_mapping, true))
+                                .await
+                                .unwrap_or_else(|e| Err(format!("join error: {e}")))
+                        }
                     };
                     let exec_ms = (t0.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
 

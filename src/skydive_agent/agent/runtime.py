@@ -40,6 +40,25 @@ from ..context.history_store import HistoryStore, parse_recall_directive
 from ..context.macro_store import MacroStore
 from ..context.memory import SharedKVCacheMemory32K
 from ..context.trajectory_store import TrajectoryStore
+from .scheduler import PriorityClass, PriorityScheduler
+from .outcome_verifier import (
+    ActionExpectation,
+    ObservationSnapshot,
+    OutcomeResult,
+    OutcomeVerifier,
+)
+from .orchestrator import (
+    ApprovalCheck,
+    ExecutionPlan,
+    RouteDecision,
+    TaskOrchestrator,
+)
+from .data_governance import (
+    GovernedEvidenceStore,
+    TrainingPromotionGate,
+)
+from .mcp_hub import McpHub
+from .skills_memory import LayeredMemoryStore, SkillRegistry
 from ..llm.client import DualModeLLM, UnifiedDualModeLLM
 from ..types import ActionCommand, ActionResult, EngineEvent, ReflectionDecision, ScreenFrame, format_ts
 from .audio_pipeline import feed_vad_pcm, flush_vad_audio, run_partial_speech_step
@@ -199,6 +218,104 @@ class SkyDiveRuntime:
             min_success_count=self.cfg.agent.macro_min_success_count,
         )
         self.trajectory_store = TrajectoryStore(traj_dir)
+        self.scheduler = PriorityScheduler(
+            session_id=self.history.session_id,
+            trace_path=self.history.session_dir / "trace.jsonl",
+            jepa_training_frozen=True,
+        )
+        self.outcome_verifier = OutcomeVerifier()
+        self.orchestrator = TaskOrchestrator(
+            session_id=self.history.session_id,
+            trace=self.scheduler.trace,
+        )
+        self.data_governance = GovernedEvidenceStore(self.history.session_dir / "governed_evidence")
+        self.training_gate = TrainingPromotionGate(training_enabled=False)
+        self.mcp_hub = McpHub(
+            session_id=self.history.session_id,
+            trace=self.scheduler.trace,
+            rust_bridge=getattr(self.executor, "rust_bridge", None),
+        )
+        self.skill_registry = SkillRegistry()
+        self.layered_memory = LayeredMemoryStore()
+        self._active_task_envelope: Any = None
+
+    def verify_step_outcome(
+        self,
+        before: ObservationSnapshot,
+        after: ObservationSnapshot,
+        expectation: ActionExpectation,
+        *,
+        task_id: str = "",
+        trace_id: str = "",
+        parent_span_id: str = "",
+        pixel_changed: bool = False,
+        pixel_mean_abs: float = 0.0,
+        pixel_frac_gt10: float = 0.0,
+    ) -> OutcomeResult:
+        """Run Gate 2 action-conditioned 3-class verification and emit `verifier_done` trace span."""
+        t0_ms = time.monotonic() * 1000.0
+        result = self.outcome_verifier.verify_action_outcome(
+            before,
+            after,
+            expectation,
+            pixel_changed=pixel_changed,
+            pixel_mean_abs=pixel_mean_abs,
+            pixel_frac_gt10=pixel_frac_gt10,
+        )
+        t1_ms = time.monotonic() * 1000.0
+        self.scheduler.trace.record(
+            trace_id=trace_id or f"trace_{expectation.action_id}",
+            session_id=self.history.session_id,
+            task_id=task_id or f"task_{expectation.action_id}",
+            parent_span_id=parent_span_id,
+            revision=self.scheduler.current_revision,
+            action_id=expectation.action_id,
+            priority=PriorityClass.P3_ACTIVE_EXEC,
+            input_state="Clean",
+            stage="verifier_done",
+            stage_start_ms=t0_ms,
+            stage_end_ms=t1_ms,
+            task_start_ms=t0_ms,
+            failure_reason="" if result.verdict.value == "success" else result.reason,
+            verification_status=result.verdict.value,
+            metadata={
+                "confidence": result.confidence,
+                "can_auto_retry": result.can_auto_retry,
+                "stale_observation": result.stale_observation,
+            },
+        )
+        return result
+
+    def register_and_authorize_plan(
+        self,
+        plan: ExecutionPlan,
+        *,
+        task_id: str = "",
+        trace_id: str = "",
+    ) -> ApprovalCheck:
+        """Register and verify an immutable Gate 3 ExecutionPlan bound to session and digest."""
+        reg = self.orchestrator.register_approved_plan(plan)
+        if not reg.approved:
+            return reg
+        return self.orchestrator.authorize_plan_execution(
+            plan,
+            task_id=task_id,
+            trace_id=trace_id,
+            revision=self.scheduler.current_revision,
+        )
+
+    def route_model_tier(
+        self,
+        *,
+        task_kind: str,
+        complexity: str = "normal",
+        remaining_budget_ms: int | None = None,
+    ) -> RouteDecision:
+        return self.orchestrator.router.route(
+            task_kind=task_kind,
+            complexity=complexity,
+            remaining_budget_ms=remaining_budget_ms,
+        )
 
     @property
     def session_id(self) -> str:
@@ -683,6 +800,12 @@ class SkyDiveRuntime:
             task.cancel()
 
     async def stop_current(self, reason: str = "user_stop") -> None:
+        active_env = self._active_task_envelope
+        self.scheduler.trigger_p0_cancel(
+            reason=reason,
+            task_id=getattr(active_env, "task_id", "") if active_env else "",
+            trace_id=getattr(active_env, "trace_id", "") if active_env else "",
+        )
         self._cancel_event.set()
         self._resume_event.set()  # unblock any paused worker so cancellation finishes immediately
         self._drop_queued_partial()
@@ -737,20 +860,27 @@ class SkyDiveRuntime:
             and not self._active_task.done()
             and self._state == "running"
         )
+        t_in0 = time.monotonic() * 1000.0
+        decision = self.scheduler.arbitrate_incoming(
+            goal=goal,
+            source=source,
+            active_running=active_running,
+            is_stop=self.is_pure_stop_command(goal) if active_running else False,
+            interrupt=interrupt,
+            stalled_s=(time.monotonic() - float(getattr(self, "_last_progress_at", time.monotonic()))) if active_running else 0.0,
+            queue_enabled=bool(self.cfg.agent.queue_commands_while_running and not wait),
+        )
         if active_running:
-            if self.is_pure_stop_command(goal):
+            if decision == "cancel":
                 await self.stop_current(reason="voice_revoke")
                 return {"status": "stopped", "goal": goal, "source": source, "reason": "voice_revoke"}
-            stalled_s = time.monotonic() - float(getattr(self, "_last_progress_at", time.monotonic()))
-            if stalled_s >= 22.0:
-                print(f"[WATCHDOG] Active task stalled for {stalled_s:.1f}s; preempting for {goal!r}", flush=True)
-                await self.stop_current(reason="stalled_watchdog")
+            if decision == "supersede":
+                stalled_s = time.monotonic() - float(getattr(self, "_last_progress_at", time.monotonic()))
+                if stalled_s >= 22.0:
+                    print(f"[WATCHDOG] Active task stalled for {stalled_s:.1f}s; preempting for {goal!r}", flush=True)
+                    await self.stop_current(reason="stalled_watchdog")
                 active_running = False
-            elif (
-                self.cfg.agent.queue_commands_while_running
-                and interrupt is not True
-                and not wait
-            ):
+            elif decision == "queue":
                 self._command_queue.append((goal, source))
                 depth = len(self._command_queue)
                 print(f"[QUEUE] Queued follow-up command (#{depth}): {goal!r}", flush=True)
@@ -775,6 +905,35 @@ class SkyDiveRuntime:
         self._current_goal = goal
         self._state = "running"
         self._last_progress_at = time.monotonic()
+        env = self.scheduler.begin_foreground_task(
+            goal=goal,
+            source=source,
+            priority=PriorityClass.P1_USER_NEW,
+        )
+        self._active_task_envelope = env
+        in_span = self.scheduler.trace.record(
+            trace_id=env.trace_id,
+            session_id=self.session_id,
+            task_id=env.task_id,
+            revision=env.revision,
+            priority=PriorityClass.P1_USER_NEW,
+            stage="input_received",
+            stage_start_ms=t_in0,
+            task_start_ms=t_in0,
+            metadata={"source": source},
+        )
+        self.scheduler.trace.record(
+            trace_id=env.trace_id,
+            session_id=self.session_id,
+            task_id=env.task_id,
+            revision=env.revision,
+            priority=PriorityClass.P1_USER_NEW,
+            stage="scheduler_arbitrated",
+            stage_start_ms=in_span["stage_end_monotonic_ms"],
+            task_start_ms=t_in0,
+            parent_span_id=in_span["span_id"],
+            metadata={"decision": decision},
+        )
         self.history.log_user_input(goal, source=source)
         await self._emit("input.accepted", source=source, text=goal)
         self._active_task = asyncio.create_task(self._run_goal(goal, source=source))
@@ -2610,6 +2769,22 @@ class SkyDiveRuntime:
                 self.last_action_finished_at = time.monotonic()
             self._state = "idle"
             self._current_goal = None
+            self.scheduler.mark_foreground_active(False)
+            fin_env = self._active_task_envelope
+            if fin_env is not None and not early_partial and not proactive_watch:
+                self.scheduler.trace.record(
+                    trace_id=fin_env.trace_id,
+                    session_id=self.session_id,
+                    task_id=fin_env.task_id,
+                    revision=fin_env.revision,
+                    priority=PriorityClass.P3_ACTIVE_EXEC,
+                    stage="task_finished",
+                    stage_start_ms=time.monotonic() * 1000.0,
+                    task_start_ms=fin_env.created_monotonic_ms,
+                    cancel_reason="cancelled" if final_status == "stopped" else "",
+                    failure_reason="" if final_status in ("completed", "stopped", "early_acted", "early_noop") else final_status,
+                    metadata={"final_status": final_status},
+                )
             queued = self._pending_partial_text
             if early_partial and queued and not self._cancel_event.is_set():
                 self._pending_partial_text = None

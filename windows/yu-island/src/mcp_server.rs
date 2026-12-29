@@ -14,13 +14,42 @@ use crate::macro_engine::{default_macros_path, match_local_macro};
 use crate::memory_store::{append_memory_entry, default_memory_path, search_memory};
 use crate::office_engine::generate_office_artifact;
 use crate::ort_engine::{RustDinov2Verifier, RustLatentPredictor};
+use crate::rust_brain::global_revision_controller;
 use crate::session_bridge::assess_command_risk;
 use crate::win32_island::foreground_window_title;
-use crate::win_input::{execute_wire_command, FrameMapping};
+use crate::win_input::{
+    current_input_state, execute_wire_command, global_sync_input_mutex,
+    release_all_inputs_and_verify, safe_initialize_input_state, FrameMapping, InputState,
+};
 use crate::win_uia::{capture_foreground_uia_anchors_cached, invalidate_uia_cache};
 use crate::winrt_ocr::extract_som_markers_from_jpeg;
 
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
+
+/// Unified Rust Safety Gate entry for all MCP desktop actions:
+/// holds single sync input mutex, verifies non-Unknown InputState + revision, executes, and verifies release.
+fn execute_mcp_desktop_action(
+    cmd: &str,
+    mapping: Option<FrameMapping>,
+    dry_run: bool,
+) -> Result<(), String> {
+    if dry_run {
+        return execute_wire_command(cmd, mapping, true);
+    }
+    let _lease = global_sync_input_mutex().lock().unwrap_or_else(|e| e.into_inner());
+    let rev = global_revision_controller().current_revision();
+    if !global_revision_controller().is_revision_current(rev) {
+        return Err(format!("RevisionStale: MCP action cancelled before dispatch rev={rev}"));
+    }
+    if current_input_state() == InputState::Unknown {
+        return Err(
+            "UnknownInputState: MCP desktop input blocked until safe_initialize_input_state verifies Clean".into(),
+        );
+    }
+    let res = execute_wire_command(cmd, mapping, false);
+    let _ = release_all_inputs_and_verify();
+    res
+}
 
 /// Append each MPC pre-action alert & post-action actual change to `~/.yu-control/telemetry/mpc_alerts.jsonl`
 /// and return cumulative false-positive rate stats (alerted likely_noop, yet screen actually changed).
@@ -586,7 +615,7 @@ fn handle_tool_call(name: &str, args: &Value, state: &mut McpState) -> Value {
                 }
             }
 
-            match execute_wire_command(&resolved, state.last_mapping, dry_run) {
+            match execute_mcp_desktop_action(&resolved, state.last_mapping, dry_run) {
                 Ok(()) => {
                     if !dry_run {
                         invalidate_uia_cache();
@@ -692,7 +721,7 @@ fn handle_tool_call(name: &str, args: &Value, state: &mut McpState) -> Value {
                 .as_ref()
                 .and_then(|e| state.predictor.imagine_next(&e.cls, &resolved).ok());
 
-            if let Err(e) = execute_wire_command(&resolved, state.last_mapping, false) {
+            if let Err(e) = execute_mcp_desktop_action(&resolved, state.last_mapping, false) {
                 return json!({
                     "isError": true,
                     "content": [{ "type": "text", "text": format!("Action failed: {e}") }]
@@ -898,7 +927,7 @@ fn handle_tool_call(name: &str, args: &Value, state: &mut McpState) -> Value {
                             "content": [{ "type": "text", "text": format!("Macro blocked by high-risk gate ({risk_title}): {cmd}") }]
                         });
                     }
-                    if let Err(e) = execute_wire_command(cmd, state.last_mapping, false) {
+                    if let Err(e) = execute_mcp_desktop_action(cmd, state.last_mapping, false) {
                         return json!({
                             "isError": true,
                             "content": [{ "type": "text", "text": format!("Macro step `{cmd}` failed: {e}") }]
@@ -1159,6 +1188,11 @@ fn handle_jsonrpc_message(req: &Value, state: &mut McpState) -> Option<Value> {
             }
         })),
         "notifications/initialized" => None,
+        "notifications/cancelled" => {
+            let _ = global_revision_controller().cancel_active_task();
+            let _ = release_all_inputs_and_verify();
+            None
+        }
         "ping" => Some(json!({
             "jsonrpc": "2.0",
             "id": id.unwrap_or(Value::Null),
@@ -1197,6 +1231,9 @@ fn handle_jsonrpc_message(req: &Value, state: &mut McpState) -> Option<Value> {
 
 /// Run native Rust MCP server over stdio JSON-RPC 2.0 (`yu-island.exe --mcp`).
 pub fn run_mcp_stdio_server() {
+    if let Err(e) = safe_initialize_input_state() {
+        eprintln!("[MCP-SAFE] startup input state remained Unknown: {e}");
+    }
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = io::BufWriter::new(stdout.lock());
@@ -1228,6 +1265,8 @@ pub fn run_mcp_stdio_server() {
             let _ = out.flush();
         }
     }
+    let _ = global_revision_controller().cancel_active_task();
+    let _ = release_all_inputs_and_verify();
 }
 
 #[cfg(test)]
@@ -1303,5 +1342,31 @@ mod tests {
         let atomic_resp = handle_jsonrpc_message(&atomic_dry, &mut state).expect("atomic dry");
         assert_eq!(atomic_resp["result"]["structuredContent"]["verdict"], "dry_run_ok");
         assert_eq!(atomic_resp["result"]["structuredContent"]["resolved"], "click 420 310");
+    }
+
+    #[test]
+    fn mcp_cancelled_notification_advances_revision() {
+        let mut state = McpState::new();
+        let before = global_revision_controller().current_revision();
+        let cancel_req = json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/cancelled",
+            "params": { "requestId": 99, "reason": "user_abort" }
+        });
+        let resp = handle_jsonrpc_message(&cancel_req, &mut state);
+        assert!(resp.is_none());
+        assert!(global_revision_controller().current_revision() > before);
+    }
+
+    #[test]
+    fn mcp_desktop_act_blocks_when_input_state_unknown() {
+        let _lease = global_sync_input_mutex().lock().unwrap_or_else(|e| e.into_inner());
+        let mut ledger = crate::win_input::InputLedger::default();
+        // Force InputState::Unknown via simulated failed release (no OS SendInput invoked)
+        let _ = crate::win_input::release_all_inputs_and_verify_with(&mut ledger, |_| 0, |_| 0);
+        assert_eq!(current_input_state(), InputState::Unknown);
+        let res = crate::win_input::execute_wire_command("press enter", None, false);
+        assert!(res.is_err());
+        assert!(res.unwrap_err().contains("UnknownInputState"));
     }
 }

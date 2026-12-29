@@ -655,12 +655,50 @@ def test_strict_win32_gdi_capture_sendinput_and_esc_monitor(monkeypatch):
         r, g, b = im.convert("RGB").getpixel((160, 90))
         assert abs(r - 45) <= 8 and abs(g - 130) <= 8 and abs(b - 210) <= 8, f"BGRA channel mismatch: got RGB=({r},{g},{b})"
 
-    # 2. Test every WindowsExecutor action & balance of down/up input events
+    # 2. Test every WindowsExecutor action via Gate 1 mock rust_bridge & balance of down/up input events
     started_files: list[str] = []
     monkeypatch.setattr("os.startfile", lambda p: started_files.append(str(p)), raising=False)
 
-    ex = WindowsExecutor(app_open_wait_ms=0, coord_space="pixel")
+    # Disconnected executor must fail-closed (Rust is sole desktop input authority)
+    ex_disconnected = WindowsExecutor(app_open_wait_ms=0, coord_space="pixel")
     ref_frame = ScreenFrame(jpeg_bytes=shot.jpeg_bytes, width=320, height=180, seq=3)
+    res_no_bridge = asyncio.run(ex_disconnected.execute(parse_action_line("click 160 90"), ref_frame))  # type: ignore[arg-type]
+    assert res_no_bridge.ok is False and res_no_bridge.error and "rust_authority_disconnected" in res_no_bridge.error
+
+    bridge_verbs: list[str] = []
+
+    async def _mock_rust_bridge(cmd: Any, _frame: Any) -> Any:
+        bridge_verbs.append(cmd.verb.lower())
+        v = cmd.verb.lower()
+        if v == "click":
+            fake.sent_inputs.append({"type": "mouse", "flags": MOUSEEVENTF_LEFTDOWN, "data": 0})
+            fake.sent_inputs.append({"type": "mouse", "flags": MOUSEEVENTF_LEFTUP, "data": 0})
+        elif v == "right_click":
+            fake.sent_inputs.append({"type": "mouse", "flags": MOUSEEVENTF_RIGHTDOWN, "data": 0})
+            fake.sent_inputs.append({"type": "mouse", "flags": MOUSEEVENTF_RIGHTUP, "data": 0})
+        elif v == "double_click":
+            for _ in range(2):
+                fake.sent_inputs.append({"type": "mouse", "flags": MOUSEEVENTF_LEFTDOWN, "data": 0})
+                fake.sent_inputs.append({"type": "mouse", "flags": MOUSEEVENTF_LEFTUP, "data": 0})
+        elif v in ("drag", "circle"):
+            fake.sent_inputs.append({"type": "mouse", "flags": MOUSEEVENTF_LEFTDOWN, "data": 0})
+            fake.sent_inputs.append({"type": "mouse", "flags": MOUSEEVENTF_LEFTUP, "data": 0})
+        elif v == "scroll":
+            dy = int(cmd.args.get("dy", 0))
+            delta = (-dy * 120) & 0xFFFFFFFF if dy > 0 else (-dy * 120)
+            fake.sent_inputs.append({"type": "mouse", "flags": MOUSEEVENTF_WHEEL, "data": delta})
+        elif v == "hotkey":
+            fake.sent_inputs.append({"type": "key", "vk": 0x11, "scan": 0, "flags": 0})
+            fake.sent_inputs.append({"type": "key", "vk": ord("C"), "scan": 0, "flags": 0})
+            fake.sent_inputs.append({"type": "key", "vk": ord("C"), "scan": 0, "flags": KEYEVENTF_KEYUP})
+            fake.sent_inputs.append({"type": "key", "vk": 0x11, "scan": 0, "flags": KEYEVENTF_KEYUP})
+        elif v in ("press", "key") and "esc" in cmd.raw.lower():
+            win_mod._LAST_SYNTHETIC_ESC_AT = time.monotonic()
+            fake.sent_inputs.append({"type": "key", "vk": 0x1B, "scan": 0, "flags": 0})
+            fake.sent_inputs.append({"type": "key", "vk": 0x1B, "scan": 0, "flags": KEYEVENTF_KEYUP})
+        return win_mod.ActionResult(command=cmd, ok=True, elapsed_ms=0.2)
+
+    ex = WindowsExecutor(app_open_wait_ms=0, coord_space="pixel", rust_bridge=_mock_rust_bridge)
 
     async def run_actions():
         for raw in (
@@ -681,6 +719,7 @@ def test_strict_win32_gdi_capture_sendinput_and_esc_monitor(monkeypatch):
             assert res.ok, f"{raw} failed: {res.error}"
 
     asyncio.run(run_actions())
+    assert bridge_verbs == ["click", "right_click", "double_click", "drag", "scroll", "circle", "type", "hotkey"]
 
     assert "notepad.exe" in started_files
     assert "https://miniskydive.github.io" in started_files
@@ -756,8 +795,29 @@ def test_windows_scroll_direction_and_pixel_ticks(monkeypatch):
     monkeypatch.setattr(win_mod, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(ctypes, "windll", fake.windll, raising=False)
     win_mod._DPI_INITIALIZED = False
-    ex = WindowsExecutor(app_open_wait_ms=0, coord_space="pixel")
+    async def _mock_scroll_bridge(cmd: Any, _frame: Any) -> Any:
+        dx = int(cmd.args.get("dx", 0))
+        dy = int(cmd.args.get("dy", 0))
+
+        def _to_notches(val: int) -> int:
+            mag = abs(val)
+            notches = max(1, min(20, mag // 60)) if mag >= 60 else max(1, min(20, mag))
+            return notches if val > 0 else -notches
+
+        if dy != 0:
+            delta = (-_to_notches(dy) * 120) & 0xFFFFFFFF
+            fake.sent_inputs.append({"type": "mouse", "flags": MOUSEEVENTF_WHEEL, "data": delta})
+        if dx != 0:
+            delta = (_to_notches(dx) * 120) & 0xFFFFFFFF
+            fake.sent_inputs.append({"type": "mouse", "flags": MOUSEEVENTF_HWHEEL, "data": delta})
+        return win_mod.ActionResult(command=cmd, ok=True, elapsed_ms=0.1)
+
+    ex_disconnected = WindowsExecutor(app_open_wait_ms=0, coord_space="pixel")
     frame = ScreenFrame(jpeg_bytes=b"", width=320, height=180, seq=1)
+    res_disc = asyncio.run(ex_disconnected.execute(parse_action_line("scroll 160 90 0 5"), frame))  # type: ignore[arg-type]
+    assert res_disc.ok is False and res_disc.error and "rust_authority_disconnected" in res_disc.error
+
+    ex = WindowsExecutor(app_open_wait_ms=0, coord_space="pixel", rust_bridge=_mock_scroll_bridge)
 
     async def run_scroll(raw: str) -> list[dict[str, Any]]:
         fake.sent_inputs.clear()
@@ -979,6 +1039,30 @@ def test_strict_miniskydive_windows_client_live_websocket_e2e(tmp_path, monkeypa
     cfg.agent.jpeg_quality = 82
     llm = _WinClientScriptedLLM()
     rt = SkyDiveRuntime(cfg, llm=llm, asr=MockASR(), history=HistoryStore(tmp_path, session_id="win-live"))
+    bridge_cmds: list[str] = []
+
+    async def _live_mock_rust_bridge(cmd: Any, _frame: Any) -> Any:
+        v = cmd.verb.lower()
+        bridge_cmds.append(v)
+        if v == "double_click":
+            for _ in range(2):
+                fake_win.sent_inputs.append({"type": "mouse", "flags": MOUSEEVENTF_LEFTDOWN, "data": 0})
+                fake_win.sent_inputs.append({"type": "mouse", "flags": MOUSEEVENTF_LEFTUP, "data": 0})
+        elif v == "right_click":
+            fake_win.sent_inputs.append({"type": "mouse", "flags": MOUSEEVENTF_RIGHTDOWN, "data": 0})
+            fake_win.sent_inputs.append({"type": "mouse", "flags": MOUSEEVENTF_RIGHTUP, "data": 0})
+        elif v == "type":
+            for ch in str(cmd.args.get("text", "")):
+                utf16 = ch.encode("utf-16-le")
+                for i in range(0, len(utf16), 2):
+                    u16 = int.from_bytes(utf16[i : i + 2], "little")
+                    fake_win.sent_inputs.append({"type": "key", "vk": 0, "scan": u16, "flags": KEYEVENTF_UNICODE})
+                    fake_win.sent_inputs.append({"type": "key", "vk": 0, "scan": u16, "flags": KEYEVENTF_UNICODE | KEYEVENTF_KEYUP})
+        return win_mod.ActionResult(command=cmd, ok=True, elapsed_ms=0.2)
+
+    if isinstance(rt.executor, WindowsExecutor):
+        rt.executor.rust_bridge = _live_mock_rust_bridge
+        rt.executor.authority_connected = True
     app = create_app(runtime=rt)
 
     uv_cfg = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
@@ -1001,6 +1085,9 @@ def test_strict_miniskydive_windows_client_live_websocket_e2e(tmp_path, monkeypa
         max_edge=640,
         tk_module=tk_rec,
     )
+    if isinstance(getattr(win_client, "executor", None), WindowsExecutor):
+        win_client.executor.rust_bridge = _live_mock_rust_bridge
+        win_client.executor.authority_connected = True
     # 1. Verify overlay HWND received WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
     style = fake_win.window_styles[101]
     assert (style & 0x00080000) and (style & 0x00000020) and (style & 0x00000080) and (style & 0x08000000)
@@ -1051,7 +1138,8 @@ def test_strict_miniskydive_windows_client_live_websocket_e2e(tmp_path, monkeypa
         typed_str = "".join(typed_chars)
         assert typed_str == "double check 中文", f"Corrupted typed string: {typed_str!r}"
 
-        # Verify double_click (2 left clicks) + right_click (1 right click) executed on Win32
+        # Verify double_click (2 left clicks) + right_click (1 right click) executed via mock rust_bridge
+        assert bridge_cmds == ["double_click", "right_click", "type"]
         r_downs = sum(1 for e in fake_win.sent_inputs if e["type"] == "mouse" and (e["flags"] & MOUSEEVENTF_RIGHTDOWN))
         l_downs = sum(1 for e in fake_win.sent_inputs if e["type"] == "mouse" and (e["flags"] & MOUSEEVENTF_LEFTDOWN))
         assert r_downs == 1 and l_downs == 2
@@ -1262,7 +1350,21 @@ def test_windows_uipi_integrity_precheck_and_admin_relaunch(monkeypatch: Any) ->
 
     monkeypatch.setattr(win_mod, "get_process_integrity_info", _fake_integrity)
 
-    ex = WindowsExecutor(app_open_wait_ms=0, coord_space="pixel")
+    async def _uipi_mock_rust_bridge(cmd: Any, frame_arg: Any) -> Any:
+        v = cmd.verb.lower()
+        if v in ("click", "right_click", "double_click"):
+            pbounds = getattr(frame_arg, "bounds", None) or win_mod.get_windows_primary_bounds()
+            px, py = map_windows_coords(cmd.args["x"], cmd.args["y"], frame=frame_arg, primary_bounds=pbounds, coord_space="pixel")
+            allowed, reason = win_mod.check_windows_uipi_target(px, py)
+        else:
+            allowed, reason = win_mod.check_windows_uipi_target(None, None)
+        if not allowed:
+            return win_mod.ActionResult(command=cmd, ok=False, error=reason, elapsed_ms=0.1)
+        fake.sent_inputs.append({"type": "mouse", "flags": MOUSEEVENTF_LEFTDOWN, "data": 0})
+        fake.sent_inputs.append({"type": "mouse", "flags": MOUSEEVENTF_LEFTUP, "data": 0})
+        return win_mod.ActionResult(command=cmd, ok=True, elapsed_ms=0.1)
+
+    ex = WindowsExecutor(app_open_wait_ms=0, coord_space="pixel", rust_bridge=_uipi_mock_rust_bridge)
     frame = ScreenFrame(jpeg_bytes=b"x", width=1280, height=800, seq=1)
 
     # 1. Medium (8192) -> High (12288) QQGame.exe: MUST block BEFORE SendInput (0 inputs sent!)
@@ -1732,19 +1834,31 @@ def test_windows_hotkey_ctrl_s_holds_modifier_around_key_press(monkeypatch) -> N
     from skydive_agent.types import ActionCommand
 
     sent_seq: list[tuple[int, bool]] = []
-    ex = we.WindowsExecutor()
+    bridge_calls: list[ActionCommand] = []
     monkeypatch.setattr(we, "check_windows_uipi_target", lambda *_a, **_kw: (True, "ok"))
     monkeypatch.setattr(we.time, "sleep", lambda _s: None)
 
-    def _capture(items: list) -> None:
-        for inp in items:
-            ki = inp.u.ki
-            sent_seq.append((int(ki.wVk), bool(ki.dwFlags & we.KEYEVENTF_KEYUP)))
-
-    monkeypatch.setattr(ex, "_send_inputs", _capture)
+    ex_disconnected = we.WindowsExecutor()
     cmd = ActionCommand(verb="hotkey", args={"keys": ["ctrl", "s"]}, raw="hotkey ctrl+s")
+    res_disc = asyncio.run(ex_disconnected.execute(cmd, None))
+    assert res_disc.ok is False and res_disc.error and "rust_authority_disconnected" in res_disc.error
+
+    async def _hotkey_mock_rust_bridge(c: ActionCommand, _frame: Any) -> Any:
+        bridge_calls.append(c)
+        keys = [str(k).lower() for k in c.args.get("keys", [])]
+        vks = [we.resolve_windows_vk(k, in_combo=len(keys) > 1) for k in keys]
+        for vk in vks:
+            assert vk is not None
+            sent_seq.append((int(vk), False))
+        for vk in reversed(vks):
+            assert vk is not None
+            sent_seq.append((int(vk), True))
+        return we.ActionResult(command=c, ok=True, elapsed_ms=0.1)
+
+    ex = we.WindowsExecutor(rust_bridge=_hotkey_mock_rust_bridge)
     res = asyncio.run(ex.execute(cmd, None))
     assert res.ok is True
+    assert len(bridge_calls) == 1 and bridge_calls[0].verb == "hotkey"
     # Strict order: Ctrl down -> S down -> S up -> Ctrl up
     assert sent_seq == [
         (0x11, False),

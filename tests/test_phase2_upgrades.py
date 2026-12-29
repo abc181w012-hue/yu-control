@@ -174,17 +174,48 @@ def test_windows_clipboard_paste_routing_and_restore(monkeypatch) -> None:
 
     monkeypatch.setattr(we, "_write_win32_clipboard_text", _fake_write)
 
-    ex = we.WindowsExecutor()
+    # Gate 1 Stage B: rust_authority_only=False and Python private input entries are circuit-broken.
+    import pytest
 
-    def _capture(items: list) -> None:
-        for inp in items:
-            ki = inp.u.ki
-            sent_vks.append((int(ki.wVk), bool(ki.dwFlags & we.KEYEVENTF_KEYUP)))
+    with pytest.raises(ValueError, match="rust_authority_only=False"):
+        we.WindowsExecutor(rust_authority_only=False)
 
-    monkeypatch.setattr(ex, "_send_inputs", _capture)
+    ex_disconnected = we.WindowsExecutor()
+    with pytest.raises(ValueError, match="cannot be disabled"):
+        ex_disconnected.rust_authority_only = False
     cmd = ActionCommand(verb="type", args={"text": "你好\n世界"}, raw='type "你好\\n世界"')
+    res_disconnected = asyncio.run(ex_disconnected.execute(cmd, None))
+    assert res_disconnected.ok is False
+    assert res_disconnected.error and "rust_authority_disconnected" in res_disconnected.error
+
+    with pytest.raises(RuntimeError, match="Stage B"):
+        ex_disconnected._send_inputs([])
+    with pytest.raises(RuntimeError, match="Stage B"):
+        ex_disconnected._exec_win32_sync(cmd, None)
+    with pytest.raises(RuntimeError, match="Stage B"):
+        ex_disconnected._move_abs(10, 20)
+    with pytest.raises(RuntimeError, match="Stage B"):
+        ex_disconnected._paste_text_via_clipboard("你好\n世界")
+
+    bridge_calls: list[ActionCommand] = []
+
+    async def _mock_rust_bridge(c: ActionCommand, _frame: Any) -> Any:
+        bridge_calls.append(c)
+        # Rust authority path performs clipboard write + atomic Ctrl+V + original clipboard restore
+        text = str(c.args.get("text", ""))
+        assert we.should_use_clipboard_paste(text) is True
+        saved = we._read_win32_clipboard_text()
+        normalized = text.replace("\r\n", "\n").replace("\n", "\r\n")
+        assert we._write_win32_clipboard_text(normalized) is True
+        sent_vks.extend([(0x11, False), (ord("V"), False), (ord("V"), True), (0x11, True)])
+        if saved is not None:
+            assert we._write_win32_clipboard_text(saved) is True
+        return we.ActionResult(command=c, ok=True, elapsed_ms=0.5)
+
+    ex = we.WindowsExecutor(rust_bridge=_mock_rust_bridge)
     res = asyncio.run(ex.execute(cmd, None))
     assert res.ok is True
+    assert len(bridge_calls) == 1 and bridge_calls[0].verb == "type"
     assert writes == ["你好\r\n世界", "USER_ORIGINAL_CLIP"]
     assert clip_state["val"] == "USER_ORIGINAL_CLIP"
     assert sent_vks == [(0x11, False), (ord("V"), False), (ord("V"), True), (0x11, True)]

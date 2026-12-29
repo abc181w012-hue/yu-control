@@ -1,5 +1,6 @@
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::OnceLock;
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -20,8 +21,8 @@ use windows::Win32::System::Threading::{
 
 const CF_UNICODETEXT: u32 = 13;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC,
+    GetAsyncKeyState, MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE,
+    KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC,
     MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
     MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
     MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, VIRTUAL_KEY,
@@ -38,9 +39,309 @@ const CLICK_HOLD_MS: u64 = 18;
 const CLICK_STAY_MS: u64 = 20;
 const RIGHT_CLICK_STAY_MS: u64 = 40;
 
+/// Strict desktop input state machine (YU-PERF-3.1 Gate 1 v1.2).
+/// Starts in `Unknown` (3) on process startup/restart/reconnect — never assumes `Clean`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum InputState {
+    Clean = 0,
+    Injecting = 1,
+    Releasing = 2,
+    Unknown = 3,
+}
+
+#[allow(dead_code)]
+impl InputState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            InputState::Clean => "Clean",
+            InputState::Injecting => "Injecting",
+            InputState::Releasing => "Releasing",
+            InputState::Unknown => "Unknown",
+        }
+    }
+
+    fn from_u8(v: u8) -> Self {
+        match v {
+            0 => InputState::Clean,
+            1 => InputState::Injecting,
+            2 => InputState::Releasing,
+            _ => InputState::Unknown,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MouseBtn {
+    Left,
+    Right,
+    Middle,
+}
+
+impl MouseBtn {
+    pub fn vk(self) -> u16 {
+        match self {
+            MouseBtn::Left => 0x01,
+            MouseBtn::Right => 0x02,
+            MouseBtn::Middle => 0x04,
+        }
+    }
+
+    fn up_flag(self) -> windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS {
+        match self {
+            MouseBtn::Left => MOUSEEVENTF_LEFTUP,
+            MouseBtn::Right => MOUSEEVENTF_RIGHTUP,
+            MouseBtn::Middle => MOUSEEVENTF_MIDDLEUP,
+        }
+    }
+}
+
+/// Ledger tracking every injected key-down and mouse-button-down until verified released.
+#[derive(Debug, Default)]
+pub struct InputLedger {
+    pub pressed_keys: HashSet<u16>,
+    pub pressed_mouse: HashSet<MouseBtn>,
+    pub last_inject_error: bool,
+}
+
+impl InputLedger {
+    pub fn record_key_down(&mut self, vk: u16) {
+        if vk != 0 {
+            self.pressed_keys.insert(vk);
+        }
+    }
+
+    pub fn record_key_up(&mut self, vk: u16) {
+        self.pressed_keys.remove(&vk);
+    }
+
+    pub fn record_mouse_down(&mut self, btn: MouseBtn) {
+        self.pressed_mouse.insert(btn);
+    }
+
+    pub fn record_mouse_up(&mut self, btn: MouseBtn) {
+        self.pressed_mouse.remove(&btn);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.pressed_keys.is_empty() && self.pressed_mouse.is_empty()
+    }
+}
+
+const BASE_MODIFIER_VKS: [u16; 8] = [0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C];
+
 static AI_INJECTING: AtomicBool = AtomicBool::new(false);
+static INPUT_STATE: AtomicU8 = AtomicU8::new(InputState::Unknown as u8);
 static LAST_USER_MOVE_MS: AtomicU64 = AtomicU64::new(0);
 static INPUT_EPOCH: OnceLock<Instant> = OnceLock::new();
+static INPUT_LEDGER: OnceLock<Mutex<InputLedger>> = OnceLock::new();
+static SYNC_INPUT_MUTEX: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn global_ledger() -> &'static Mutex<InputLedger> {
+    INPUT_LEDGER.get_or_init(|| Mutex::new(InputLedger::default()))
+}
+
+pub fn global_sync_input_mutex() -> &'static Mutex<()> {
+    SYNC_INPUT_MUTEX.get_or_init(|| Mutex::new(()))
+}
+
+pub fn current_input_state() -> InputState {
+    InputState::from_u8(INPUT_STATE.load(Ordering::Acquire))
+}
+
+fn set_input_state(st: InputState) {
+    INPUT_STATE.store(st as u8, Ordering::Release);
+}
+
+/// Strictly inspects ONLY bit 15 (`0x8000`) of `GetAsyncKeyState(vk)`.
+/// Bit 0 (`0x0001`) is global/non-idempotent and MUST NEVER be treated as current pressed state.
+#[inline]
+pub fn is_vk_currently_down(raw_async_state: i16) -> bool {
+    ((raw_async_state as u16) & 0x8000) != 0
+}
+
+fn read_os_vk_state(vk: u16) -> i16 {
+    unsafe { GetAsyncKeyState(i32::from(vk)) }
+}
+
+fn ledger_apply_input(ledger: &mut InputLedger, item: &INPUT) {
+    unsafe {
+        if item.r#type == INPUT_KEYBOARD {
+            let vk = item.Anonymous.ki.wVk.0;
+            let flags = item.Anonymous.ki.dwFlags;
+            if vk != 0 && (flags & KEYEVENTF_UNICODE).0 == 0 {
+                if (flags & KEYEVENTF_KEYUP).0 != 0 {
+                    ledger.record_key_up(vk);
+                } else {
+                    ledger.record_key_down(vk);
+                }
+            }
+        } else if item.r#type == INPUT_MOUSE {
+            let flags = item.Anonymous.mi.dwFlags;
+            if (flags & MOUSEEVENTF_LEFTDOWN).0 != 0 {
+                ledger.record_mouse_down(MouseBtn::Left);
+            }
+            if (flags & MOUSEEVENTF_LEFTUP).0 != 0 {
+                ledger.record_mouse_up(MouseBtn::Left);
+            }
+            if (flags & MOUSEEVENTF_RIGHTDOWN).0 != 0 {
+                ledger.record_mouse_down(MouseBtn::Right);
+            }
+            if (flags & MOUSEEVENTF_RIGHTUP).0 != 0 {
+                ledger.record_mouse_up(MouseBtn::Right);
+            }
+            if (flags & MOUSEEVENTF_MIDDLEDOWN).0 != 0 {
+                ledger.record_mouse_down(MouseBtn::Middle);
+            }
+            if (flags & MOUSEEVENTF_MIDDLEUP).0 != 0 {
+                ledger.record_mouse_up(MouseBtn::Middle);
+            }
+        }
+    }
+}
+
+/// Core SendInput helper with partial-send detection and InputLedger tracking.
+/// On partial send (`sent < items.len()`), NEVER clears the ledger — preserves unclosed entries
+/// and transitions `InputState` to `Unknown` immediately.
+fn send_inputs_with<F>(
+    ledger: &mut InputLedger,
+    items: &[INPUT],
+    sender: F,
+) -> Result<(), String>
+where
+    F: FnOnce(&[INPUT]) -> u32,
+{
+    if items.is_empty() {
+        return Ok(());
+    }
+    let expected = items.len();
+    let sent = sender(items) as usize;
+    let applied = sent.min(expected);
+    for item in &items[..applied] {
+        ledger_apply_input(ledger, item);
+    }
+    if sent != expected {
+        ledger.last_inject_error = true;
+        set_input_state(InputState::Unknown);
+        return Err(format!(
+            "Win32 SendInput partial/failed: sent {sent}/{expected} events (UIPI or secure desktop); InputState=Unknown"
+        ));
+    }
+    Ok(())
+}
+
+/// Full ledger-backed release + OS high-bit (`0x8000`) readback verification.
+/// Transitions to `Clean` ONLY when all 4 conditions hold; otherwise remains `Unknown`.
+pub fn release_all_inputs_and_verify_with<S, R>(
+    ledger: &mut InputLedger,
+    sender: S,
+    reader: R,
+) -> Result<InputState, String>
+where
+    S: FnOnce(&[INPUT]) -> u32,
+    R: Fn(u16) -> i16,
+{
+    set_input_state(InputState::Releasing);
+
+    let mut keys_to_release: HashSet<u16> = BASE_MODIFIER_VKS.into_iter().collect();
+    for &vk in &ledger.pressed_keys {
+        keys_to_release.insert(vk);
+    }
+    let mut mouse_to_release: Vec<MouseBtn> = ledger.pressed_mouse.iter().copied().collect();
+    for btn in [MouseBtn::Left, MouseBtn::Right, MouseBtn::Middle] {
+        if !mouse_to_release.contains(&btn) {
+            mouse_to_release.push(btn);
+        }
+    }
+
+    let mut release_events: Vec<INPUT> = Vec::with_capacity(keys_to_release.len() + mouse_to_release.len());
+    let mut ordered_keys: Vec<u16> = keys_to_release.into_iter().collect();
+    ordered_keys.sort_unstable();
+    for &vk in &ordered_keys {
+        release_events.push(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(vk),
+                    wScan: 0,
+                    dwFlags: KEYEVENTF_KEYUP,
+                    time: 0,
+                    dwExtraInfo: SYNTHETIC_TAG,
+                },
+            },
+        });
+    }
+    for &btn in &mouse_to_release {
+        release_events.push(make_mouse_input(btn.up_flag(), 0, 0, 0));
+    }
+
+    let expected = release_events.len();
+    let sent = sender(&release_events) as usize;
+    let applied = sent.min(expected);
+    for item in &release_events[..applied] {
+        ledger_apply_input(ledger, item);
+    }
+    AI_INJECTING.store(false, Ordering::Release);
+
+    if sent != expected {
+        ledger.last_inject_error = true;
+        set_input_state(InputState::Unknown);
+        return Err(format!(
+            "UnknownInputState: release SendInput partial {sent}/{expected}; ledger retained"
+        ));
+    }
+
+    // Condition 3: readback ONLY high bit (0x8000) for all released keys, modifiers, and mouse buttons
+    for &vk in &ordered_keys {
+        if is_vk_currently_down(reader(vk)) {
+            ledger.last_inject_error = true;
+            set_input_state(InputState::Unknown);
+            return Err(format!(
+                "UnknownInputState: key VK 0x{vk:02X} still pressed (bit 15 set)"
+            ));
+        }
+    }
+    for &btn in &mouse_to_release {
+        if is_vk_currently_down(reader(btn.vk())) {
+            ledger.last_inject_error = true;
+            set_input_state(InputState::Unknown);
+            return Err(format!(
+                "UnknownInputState: mouse button {btn:?} still pressed (bit 15 set)"
+            ));
+        }
+    }
+
+    if !ledger.is_empty() {
+        ledger.last_inject_error = true;
+        set_input_state(InputState::Unknown);
+        return Err("UnknownInputState: ledger not empty after release".into());
+    }
+
+    ledger.last_inject_error = false;
+    set_input_state(InputState::Clean);
+    Ok(InputState::Clean)
+}
+
+/// Production entry: release all ledger-tracked keys/mouse buttons + base modifiers and verify via `GetAsyncKeyState(0x8000)`.
+pub fn release_all_inputs_and_verify() -> Result<InputState, String> {
+    let mut guard = global_ledger().lock().unwrap_or_else(|e| e.into_inner());
+    release_all_inputs_and_verify_with(
+        &mut guard,
+        |events| unsafe { SendInput(events, core::mem::size_of::<INPUT>() as i32) },
+        read_os_vk_state,
+    )
+}
+
+/// Safe startup/reconnect initialization: never assumes `Clean`; probes OS high-bit state first.
+pub fn safe_initialize_input_state() -> Result<InputState, String> {
+    release_all_inputs_and_verify()
+}
+
+/// Explicit recovery reset from `Unknown` -> `Releasing` -> `Clean` (fails back to `Unknown` if any key still pressed).
+#[allow(dead_code)]
+pub fn safe_reset_input() -> Result<InputState, String> {
+    release_all_inputs_and_verify()
+}
 
 fn now_ms() -> u64 {
     (INPUT_EPOCH
@@ -214,14 +515,10 @@ fn normalize_virtual_abs(px: i32, py: i32) -> (i32, i32) {
 }
 
 fn send_inputs(items: &[INPUT]) -> Result<(), String> {
-    if items.is_empty() {
-        return Ok(());
-    }
-    let sent = unsafe { SendInput(items, core::mem::size_of::<INPUT>() as i32) };
-    if sent == 0 {
-        return Err("Win32 SendInput returned 0 (UIPI or secure desktop)".into());
-    }
-    Ok(())
+    let mut guard = global_ledger().lock().unwrap_or_else(|e| e.into_inner());
+    send_inputs_with(&mut guard, items, |ev| unsafe {
+        SendInput(ev, core::mem::size_of::<INPUT>() as i32)
+    })
 }
 
 fn make_mouse_input(flags: windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: i32) -> INPUT {
@@ -333,20 +630,31 @@ pub fn execute_stroke_polyline(points: &[(i32, i32)]) -> Result<(), String> {
     if points.len() < 2 {
         return Ok(());
     }
-    let first = points[0];
-    guard_uipi_target(Some(first))?;
-    move_abs(first.0, first.1)?;
-    thread::sleep(Duration::from_millis(12));
-    send_inputs(&[make_mouse_input(MOUSEEVENTF_LEFTDOWN, 0, 0, 0)])?;
-    thread::sleep(Duration::from_millis(8));
-    for &(px, py) in &points[1..] {
-        let _ = move_abs(px, py);
-        thread::sleep(Duration::from_millis(4));
+    if current_input_state() == InputState::Unknown {
+        return Err(
+            "UnknownInputState: stroke polyline blocked; run safe_initialize_input_state/safe_reset_input first".into(),
+        );
     }
-    thread::sleep(Duration::from_millis(8));
-    send_inputs(&[make_mouse_input(MOUSEEVENTF_LEFTUP, 0, 0, 0)])?;
-    thread::sleep(Duration::from_millis(14));
-    Ok(())
+    let _guard = InjectGuard::enter();
+    set_input_state(InputState::Injecting);
+    let run_res = (|| -> Result<(), String> {
+        let first = points[0];
+        guard_uipi_target(Some(first))?;
+        move_abs(first.0, first.1)?;
+        thread::sleep(Duration::from_millis(12));
+        send_inputs(&[make_mouse_input(MOUSEEVENTF_LEFTDOWN, 0, 0, 0)])?;
+        thread::sleep(Duration::from_millis(8));
+        for &(px, py) in &points[1..] {
+            let _ = move_abs(px, py);
+            thread::sleep(Duration::from_millis(4));
+        }
+        thread::sleep(Duration::from_millis(8));
+        send_inputs(&[make_mouse_input(MOUSEEVENTF_LEFTUP, 0, 0, 0)])?;
+        thread::sleep(Duration::from_millis(14));
+        Ok(())
+    })();
+    let _ = release_all_inputs_and_verify();
+    run_res
 }
 
 fn scroll_pixels_to_ticks(delta: i32) -> i32 {
@@ -434,6 +742,12 @@ pub fn execute_wire_command(line: &str, mapping: Option<FrameMapping>, dry_run: 
     if s.is_empty() || dry_run {
         return Ok(());
     }
+    if current_input_state() == InputState::Unknown {
+        return Err(
+            "UnknownInputState: input state is not verified Clean; run safe_initialize_input_state/safe_reset_input first".into(),
+        );
+    }
+    set_input_state(InputState::Injecting);
     let (verb_raw, rest_raw) = match s.split_once(char::is_whitespace) {
         Some((v, r)) => (v.to_ascii_lowercase(), r.trim()),
         None => (s.to_ascii_lowercase(), ""),
@@ -641,28 +955,9 @@ fn is_modifier_vk(vk: u16) -> bool {
     )
 }
 
-/// Reliably release all stuck modifier keys (Ctrl/Shift/Alt/Win) on task cancel, pause, or abort.
+/// Reliably release all tracked keys/mouse buttons + base modifiers and verify via `GetAsyncKeyState(0x8000)`.
 pub fn release_all_modifiers() {
-    let vks: [u16; 5] = [0x11, 0x10, 0x12, 0x5B, 0x5C];
-    let inputs: Vec<INPUT> = vks
-        .iter()
-        .map(|&vk| INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: VIRTUAL_KEY(vk),
-                    wScan: 0,
-                    dwFlags: KEYEVENTF_KEYUP,
-                    time: 0,
-                    dwExtraInfo: SYNTHETIC_TAG,
-                },
-            },
-        })
-        .collect();
-    unsafe {
-        let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
-    }
-    AI_INJECTING.store(false, Ordering::Release);
+    let _ = release_all_inputs_and_verify();
 }
 
 fn split_combo_vks(vks: &[u16]) -> (Vec<u16>, Vec<u16>) {
@@ -805,5 +1100,76 @@ mod tests {
         assert!(super::should_use_clipboard_paste("王泽阳"));
         assert!(super::should_use_clipboard_paste("test@example.com"));
         assert!(super::should_use_clipboard_paste("line1\nline2"));
+    }
+
+    #[test]
+    fn async_key_state_uses_only_high_bit_0x8000_and_ignores_low_bit() {
+        assert!(super::is_vk_currently_down(-32768)); // 0x8000
+        assert!(super::is_vk_currently_down(-32767)); // 0x8001
+        assert!(!super::is_vk_currently_down(0x0001)); // low bit only MUST NOT count as pressed
+        assert!(!super::is_vk_currently_down(0x0000));
+    }
+
+    #[test]
+    fn partial_send_input_preserves_ledger_and_transitions_to_unknown() {
+        let mut ledger = super::InputLedger::default();
+        let evs = vec![
+            super::make_vk_input(0x41, false), // 'A' down
+            super::make_mouse_input(super::MOUSEEVENTF_LEFTDOWN, 0, 0, 0),
+            super::make_vk_input(0x41, true),  // 'A' up (simulated dropped!)
+        ];
+        // Partial send: only first 2 events sent -> ledger MUST retain 'A' and Left mouse down
+        let res = super::send_inputs_with(&mut ledger, &evs, |_| 2);
+        assert!(res.is_err());
+        assert_eq!(super::current_input_state(), super::InputState::Unknown);
+        assert!(ledger.pressed_keys.contains(&0x41));
+        assert!(ledger.pressed_mouse.contains(&super::MouseBtn::Left));
+        assert!(ledger.last_inject_error);
+
+        // Unknown state blocks new non-dry commands
+        let blocked = super::execute_wire_command("press enter", None, false);
+        assert!(blocked.is_err());
+        assert!(blocked.unwrap_err().contains("UnknownInputState"));
+
+        // If user is still physically holding 'A' (0x8000), release MUST stay Unknown
+        let still_held = super::release_all_inputs_and_verify_with(
+            &mut ledger,
+            |items| items.len() as u32,
+            |vk| if vk == 0x41 { -32768 } else { 0x0001 }, // low bit 0x0001 on others ignored
+        );
+        assert!(still_held.is_err());
+        assert_eq!(super::current_input_state(), super::InputState::Unknown);
+
+        // Once all keys/buttons read back bit15==0 (even with low bit 0x0001 set), transitions to Clean
+        let recovered = super::release_all_inputs_and_verify_with(
+            &mut ledger,
+            |items| items.len() as u32,
+            |_| 0x0001,
+        );
+        assert_eq!(recovered.ok(), Some(super::InputState::Clean));
+        assert_eq!(super::current_input_state(), super::InputState::Clean);
+        assert!(ledger.is_empty());
+    }
+
+    #[test]
+    fn release_partial_send_stays_unknown_and_retains_unreleased_ledger() {
+        let mut ledger = super::InputLedger::default();
+        ledger.record_key_down(0x42);
+        ledger.record_mouse_down(super::MouseBtn::Right);
+        // Simulate SendInput failing completely (0 events sent)
+        let res = super::release_all_inputs_and_verify_with(&mut ledger, |_| 0, |_| 0);
+        assert!(res.is_err());
+        assert_eq!(super::current_input_state(), super::InputState::Unknown);
+        assert!(ledger.pressed_keys.contains(&0x42));
+        assert!(ledger.pressed_mouse.contains(&super::MouseBtn::Right));
+    }
+
+    #[test]
+    fn stroke_polyline_rejects_unknown_input_state() {
+        let _lock = super::global_sync_input_mutex().lock().unwrap_or_else(|e| e.into_inner());
+        super::set_input_state(super::InputState::Unknown);
+        let res = super::execute_stroke_polyline(&[(10, 10), (20, 20)]);
+        assert!(res.is_err());
+        assert!(res.unwrap_err().contains("UnknownInputState"));
     }
 }

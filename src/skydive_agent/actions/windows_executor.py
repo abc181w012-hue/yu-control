@@ -1238,17 +1238,42 @@ def _write_win32_clipboard_text(text: str) -> bool:
 class WindowsExecutor:
     """Real Windows 10/11 desktop executor via Win32 `SendInput`."""
 
-    def __init__(self, *, app_open_wait_ms: int = 200, coord_space: str = "pixel") -> None:
+    def __init__(
+        self,
+        *,
+        app_open_wait_ms: int = 200,
+        coord_space: str = "pixel",
+        rust_authority_only: bool = True,
+        rust_bridge: Any = None,
+    ) -> None:
+        if not rust_authority_only:
+            raise ValueError(
+                "rust_authority_only=False is disabled by Gate 1 Stage B: "
+                "Python direct SendInput is prohibited; route all desktop input via Rust Safety Gate (rust_bridge)."
+            )
         self.app_open_wait_ms = app_open_wait_ms
         self.coord_space = coord_space
+        self._rust_authority_only = True
+        self.rust_bridge = rust_bridge
+        self.authority_connected = rust_bridge is not None
+
+    @property
+    def rust_authority_only(self) -> bool:
+        return True
+
+    @rust_authority_only.setter
+    def rust_authority_only(self, value: bool) -> None:
+        if not value:
+            raise ValueError(
+                "rust_authority_only cannot be disabled at runtime (Gate 1 Stage B): "
+                "Rust Safety Gate is the sole Windows desktop input authority."
+            )
 
     def _send_inputs(self, items: list[_INPUT]) -> None:
-        if not items or sys.platform != "win32":
-            return
-        arr = (_INPUT * len(items))(*items)
-        sent = ctypes.windll.user32.SendInput(len(items), arr, ctypes.sizeof(_INPUT))  # type: ignore[attr-defined]
-        if sent == 0:
-            raise RuntimeError("Win32 SendInput returned 0 (target window may be running elevated as Administrator)")
+        raise RuntimeError(
+            "Direct Python SendInput disabled (Gate 1 Stage B): "
+            "route all Windows desktop input through Rust Safety Gate (rust_bridge)."
+        )
 
     def _mouse_input(self, flags: int, dx: int = 0, dy: int = 0, data: int = 0) -> _INPUT:
         inp = _INPUT()
@@ -1320,262 +1345,23 @@ class WindowsExecutor:
         return events
 
     def _paste_text_via_clipboard(self, text: str) -> bool:
-        """Paste Unicode text via Win32 CF_UNICODETEXT + atomic Ctrl+V, preserving prior clipboard text."""
-        saved = _read_win32_clipboard_text()
-        normalized = text.replace("\r\n", "\n").replace("\n", "\r\n")
-        if not _write_win32_clipboard_text(normalized):
-            return False
-        time.sleep(0.012)
-        try:
-            self._send_inputs([self._vk_input(0x11, up=False)])
-            time.sleep(0.025)
-            try:
-                self._send_inputs([self._vk_input(ord("V"), up=False)])
-                time.sleep(0.03)
-                self._send_inputs([self._vk_input(ord("V"), up=True)])
-                time.sleep(0.015)
-            finally:
-                self._send_inputs([self._vk_input(0x11, up=True)])
-            time.sleep(0.045)
-            return True
-        except Exception:
-            return False
-        finally:
-            if saved is not None:
-                _write_win32_clipboard_text(saved)
+        """Circuit-broken in Gate 1 Stage B: Ctrl+V injection must execute via Rust Safety Gate."""
+        raise RuntimeError(
+            "Direct Python Ctrl+V paste disabled (Gate 1 Stage B): "
+            "delegate type/paste via Rust Safety Gate (rust_bridge)."
+        )
 
     def _move_abs(self, px: int, py: int) -> None:
-        ax, ay = normalize_to_win32_absolute(px, py, get_windows_virtual_bounds())
-        self._send_inputs([self._mouse_input(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, ax, ay)])
+        raise RuntimeError(
+            "Direct Python mouse move disabled (Gate 1 Stage B): "
+            "route pointer movement through Rust Safety Gate (rust_bridge)."
+        )
 
     def _exec_win32_sync(self, cmd: ActionCommand, frame: ScreenFrame | None) -> None:
-        enable_windows_dpi_awareness()
-        verb = cmd.verb.lower()
-        pbounds = getattr(frame, "bounds", None) or get_windows_primary_bounds()
-        vbounds = get_windows_virtual_bounds()
-
-        def _pt(rx: Any, ry: Any) -> tuple[int, int]:
-            return map_windows_coords(rx, ry, frame=frame, primary_bounds=pbounds, coord_space=self.coord_space)
-
-        def _guard_uipi(tx: int | None = None, ty: int | None = None) -> None:
-            allowed, reason = check_windows_uipi_target(tx, ty)
-            if not allowed:
-                raise WindowsUIPIError(reason)
-
-        if verb in ("click_element", "set_text"):
-            from .windows_uia import execute_uia_action, get_uia_snapshot_entry
-
-            elem_id = int(cmd.args["id"])
-            snap = get_uia_snapshot_entry(elem_id)
-            if snap is not None:
-                _guard_uipi(int(snap["screen_cx"]), int(snap["screen_cy"]))
-            else:
-                _guard_uipi(None, None)
-            outcome = execute_uia_action(verb, elem_id, str(cmd.args.get("text", "")))
-            mode = outcome.get("mode")
-            px, py = outcome["screen_pt"]
-            if mode == "native":
-                return
-            _guard_uipi(px, py)
-            self._move_abs(px, py)
-            time.sleep(0.01)
-            self._send_inputs([self._mouse_input(MOUSEEVENTF_LEFTDOWN), self._mouse_input(MOUSEEVENTF_LEFTUP)])
-            if mode == "fallback_type":
-                time.sleep(0.025)
-                ctrl_vk = 0x11
-                a_vk = ord("A")
-                self._send_inputs([
-                    self._vk_input(ctrl_vk, up=False),
-                    self._vk_input(a_vk, up=False),
-                    self._vk_input(a_vk, up=True),
-                    self._vk_input(ctrl_vk, up=True),
-                ])
-                time.sleep(0.01)
-                events = self._unicode_inputs(str(cmd.args.get("text", "")))
-                for idx in range(0, len(events), 64):
-                    self._send_inputs(events[idx : idx + 64])
-                    if idx + 64 < len(events):
-                        time.sleep(0.008)
-            return
-
-        if verb == "move":
-            px, py = _pt(cmd.args["x"], cmd.args["y"])
-            self._move_abs(px, py)
-            return
-
-        if verb in ("click", "right_click", "double_click"):
-            px, py = _pt(cmd.args["x"], cmd.args["y"])
-            _guard_uipi(px, py)
-            self._move_abs(px, py)
-            time.sleep(0.01)
-            btn = "right" if verb == "right_click" else str(cmd.args.get("button", "left")).lower()
-            if btn == "right":
-                down_f, up_f = MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP
-            elif btn == "middle":
-                down_f, up_f = MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP
-            else:
-                down_f, up_f = MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP
-            self._send_inputs([self._mouse_input(down_f), self._mouse_input(up_f)])
-            if verb == "double_click":
-                time.sleep(0.035)
-                self._send_inputs([self._mouse_input(down_f), self._mouse_input(up_f)])
-            return
-
-        if verb == "mouse_down":
-            px, py = _pt(cmd.args["x"], cmd.args["y"])
-            _guard_uipi(px, py)
-            self._move_abs(px, py)
-            self._send_inputs([self._mouse_input(MOUSEEVENTF_LEFTDOWN)])
-            return
-
-        if verb == "mouse_up":
-            px, py = _pt(cmd.args["x"], cmd.args["y"])
-            _guard_uipi(px, py)
-            self._move_abs(px, py)
-            self._send_inputs([self._mouse_input(MOUSEEVENTF_LEFTUP)])
-            return
-
-        if verb == "drag":
-            x1, y1 = _pt(cmd.args["x1"], cmd.args["y1"])
-            x2, y2 = _pt(cmd.args["x2"], cmd.args["y2"])
-            _guard_uipi(x1, y1)
-            self._move_abs(x1, y1)
-            time.sleep(0.015)
-            self._send_inputs([self._mouse_input(MOUSEEVENTF_LEFTDOWN)])
-            try:
-                steps = 14
-                for i in range(1, steps + 1):
-                    t = i / float(steps)
-                    ix = int(round(x1 + (x2 - x1) * t))
-                    iy = int(round(y1 + (y2 - y1) * t))
-                    ax, ay = normalize_to_win32_absolute(ix, iy, vbounds)
-                    self._send_inputs([self._mouse_input(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, ax, ay)])
-                    time.sleep(0.01)
-            finally:
-                self._send_inputs([self._mouse_input(MOUSEEVENTF_LEFTUP)])
-            return
-
-        if verb in ("stroke", "circle", "ellipse"):
-            from .executor import _catmull_rom_smooth
-
-            pts: list[tuple[float, float]] = []
-            if verb == "stroke":
-                raw_pts = [_pt(p[0], p[1]) for p in cmd.args.get("points", []) if len(p) >= 2]
-                pts = _catmull_rom_smooth([(float(a), float(b)) for a, b in raw_pts])
-            elif verb == "circle":
-                cx, cy = _pt(cmd.args["cx"], cmd.args["cy"])
-                rx_pt, _ = _pt(float(cmd.args["cx"]) + float(cmd.args["r"]), cmd.args["cy"])
-                r = max(2.0, abs(float(rx_pt - cx)))
-                segs = max(16, min(64, int(cmd.args.get("segments", 36))))
-                pts = [(cx + r * math.cos(2 * math.pi * i / segs), cy + r * math.sin(2 * math.pi * i / segs)) for i in range(segs + 1)]
-            elif verb == "ellipse":
-                cx, cy = _pt(cmd.args["cx"], cmd.args["cy"])
-                rx_pt, _ = _pt(float(cmd.args["cx"]) + float(cmd.args["rx"]), cmd.args["cy"])
-                _, ry_pt = _pt(cmd.args["cx"], float(cmd.args["cy"]) + float(cmd.args["ry"]))
-                rx, ry = max(2.0, abs(float(rx_pt - cx))), max(2.0, abs(float(ry_pt - cy)))
-                rad = math.radians(float(cmd.args.get("angle", 0.0)))
-                ca, sa = math.cos(rad), math.sin(rad)
-                segs = max(16, min(64, int(cmd.args.get("segments", 36))))
-                for i in range(segs + 1):
-                    th = 2 * math.pi * i / segs
-                    lx, ly = rx * math.cos(th), ry * math.sin(th)
-                    pts.append((cx + lx * ca - ly * sa, cy + lx * sa + ly * ca))
-            if len(pts) >= 2:
-                _guard_uipi(int(round(pts[0][0])), int(round(pts[0][1])))
-                self._move_abs(int(round(pts[0][0])), int(round(pts[0][1])))
-                time.sleep(0.015)
-                self._send_inputs([self._mouse_input(MOUSEEVENTF_LEFTDOWN)])
-                try:
-                    for fx, fy in pts[1:]:
-                        ax, ay = normalize_to_win32_absolute(int(round(fx)), int(round(fy)), vbounds)
-                        self._send_inputs([self._mouse_input(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, ax, ay)])
-                        time.sleep(0.006)
-                finally:
-                    self._send_inputs([self._mouse_input(MOUSEEVENTF_LEFTUP)])
-            return
-
-        if verb == "scroll":
-            px, py = _pt(cmd.args["x"], cmd.args["y"])
-            _guard_uipi(px, py)
-            self._move_abs(px, py)
-            dx = int(cmd.args.get("dx", 0))
-            dy = int(cmd.args.get("dy", 0))
-            events: list[_INPUT] = []
-            # Protocol convention (agent/prompts.py): DY>0 scrolls DOWN, DY<0 scrolls UP, DX>0 scrolls RIGHT
-            # (pixels). Windows wheel deltas are positive for "rotated forward, away from the user"
-            # (= scroll UP), so the vertical sign is flipped; MOUSEEVENTF_HWHEEL positive = tilted right.
-            if dy != 0:
-                ticks = scroll_pixels_to_ticks(dy)
-                events.append(self._mouse_input(MOUSEEVENTF_WHEEL, data=(-ticks if dy > 0 else ticks) * WHEEL_DELTA))
-            if dx != 0:
-                ticks = scroll_pixels_to_ticks(dx)
-                events.append(self._mouse_input(MOUSEEVENTF_HWHEEL, data=(ticks if dx > 0 else -ticks) * WHEEL_DELTA))
-            if events:
-                self._send_inputs(events)
-            return
-
-        if verb == "type":
-            _guard_uipi(None, None)
-            text = str(cmd.args.get("text", ""))
-            if not text:
-                return
-            if sys.platform == "win32" and should_use_clipboard_paste(text):
-                if self._paste_text_via_clipboard(text):
-                    return
-            events = self._unicode_inputs(text)
-            # Chunk into batches of 64 events so large text pastes never overflow UIPI input queue
-            for idx in range(0, len(events), 64):
-                self._send_inputs(events[idx : idx + 64])
-                if idx + 64 < len(events):
-                    time.sleep(0.008)
-            if events:
-                # Brief settle so a back-to-back `hotkey ctrl+s` never races an in-flight KEYEVENTF_UNICODE burst
-                time.sleep(0.015)
-            return
-
-        if verb in ("press", "hotkey"):
-            _guard_uipi(None, None)
-            raw_keys = [str(k).strip() for k in cmd.args.get("keys", []) if str(k).strip()]
-            if not raw_keys:
-                return
-            in_combo = len(raw_keys) >= 2
-            vks: list[int] = []
-            for k in raw_keys:
-                vk = resolve_windows_vk(k, in_combo=in_combo)
-                if vk is not None:
-                    vks.append(vk)
-            if not vks and len(raw_keys) == 1:
-                self._send_inputs(self._unicode_inputs(raw_keys[0]))
-                return
-            # Send modifier-down + key-down + key-up + modifier-up in a single atomic batch
-            # (with a brief hold for combo shortcuts like ctrl+s so WinUI3/Notepad 11 registers it).
-            mod_vks = {0x10, 0x11, 0x12, 0x5B, 0x5C, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5}
-            mods = [vk for vk in vks if vk in mod_vks]
-            non_mods = [vk for vk in vks if vk not in mod_vks]
-            if in_combo and mods and non_mods:
-                down_batch = [self._vk_input(vk, up=False) for vk in mods]
-                self._send_inputs(down_batch)
-                time.sleep(0.025)
-                try:
-                    for vk in non_mods:
-                        self._send_inputs([self._vk_input(vk, up=False)])
-                        time.sleep(0.03)
-                        self._send_inputs([self._vk_input(vk, up=True)])
-                        time.sleep(0.015)
-                finally:
-                    up_batch = [self._vk_input(vk, up=True) for vk in reversed(mods)]
-                    self._send_inputs(up_batch)
-                return
-            pressed: list[int] = []
-            try:
-                for vk in vks:
-                    self._send_inputs([self._vk_input(vk, up=False)])
-                    pressed.append(vk)
-                    time.sleep(0.015 if in_combo else 0.006)
-            finally:
-                for vk in reversed(pressed):
-                    self._send_inputs([self._vk_input(vk, up=True)])
-            return
+        raise RuntimeError(
+            "Direct Python Win32 input execution disabled (Gate 1 Stage B/C): "
+            "route all desktop actions through Rust Safety Gate (rust_bridge)."
+        )
 
     async def _open_app(self, raw_name: str) -> None:
         cleaned = raw_name.strip().strip('"').strip("'")
@@ -1646,8 +1432,24 @@ class WindowsExecutor:
             if verb == "open_url":
                 await self._open_url(str(cmd.args.get("text", "")))
                 return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0)
-            await asyncio.to_thread(self._exec_win32_sync, cmd, frame)
-            return ActionResult(command=cmd, ok=True, elapsed_ms=(time.perf_counter() - t0) * 1000.0)
+            # YU-PERF-3.1 Gate 1 Stage B: Rust Safety Gate is unconditionally the sole desktop input authority.
+            if self.rust_bridge is None or not self.authority_connected:
+                return ActionResult(
+                    command=cmd,
+                    ok=False,
+                    error="ExecutionFailed: rust_authority_disconnected (Python direct SendInput disabled; degrade to Guide mode)",
+                    elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+                )
+            try:
+                return await self.rust_bridge(cmd, frame)
+            except Exception as bridge_exc:
+                self.authority_connected = False
+                return ActionResult(
+                    command=cmd,
+                    ok=False,
+                    error=f"ExecutionFailed: rust_authority_bridge_error: {bridge_exc}",
+                    elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+                )
         except Exception as exc:
             return ActionResult(
                 command=cmd,
