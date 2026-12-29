@@ -2,6 +2,22 @@
 
 All notable changes to **yu-control** are documented in this file.
 
+## [0.9.0] - 2026-12-29
+
+### Added
+- **LL-0.9 Low-Latency Continuous Desktop Execution (Phases 0–5)**:
+  - **Phase 1 — Local Fast Lane & Post-Action Verification (`local_fast_ops.py`, `parser.py`, `runtime.py`)**: Zero-LLM Win32 visible top-level window enumeration & MRU/title/process window switching (`switch_window`, p50 `1013.4 ms → 102.7 ms`, **9.9× faster**), explainable `RecentProjectRegistry` with privacy exclusions & ambiguity clarification (`open_recent_project`, p50 `1074.6 ms → 118.8 ms`, **9.0× faster**), lightweight `VerificationResult` (`Verified / SentNotVerified / Failed / Unknown`), and monotonic `trace.fast_lane` timing telemetry.
+  - **Phase 2 — Rust Continuous Execution Loop & Revisioned Streaming Queue (`rust_brain.rs`, `win_input.rs`)**: Replaced hardcoded `max_steps = 6` with configurable `TaskBudget` (50 steps / 80 actions / 120s wall clock / no-progress cutoff), added `TaskRevisionController` + `tokio::sync::mpsc` streaming `ActionEnvelope` queue (zero stale-revision execution, immediate concurrent execution before stream EOF), and `release_all_modifiers()` for reliable key-up cleanup on cancel/pause.
+  - **Phase 3 — Perception Pipeline Optimization (`win_uia.rs`, `dxgi_capture.rs`, `mcp_server.rs`)**: Metadata-first `UiaTreeCache` keyed on `(HWND, window rect, title, frame size)` with automatic invalidation on window switch/resize/mutating action, zero-decode in-memory `crop_roi_jpeg()`, and on-demand OCR (`desktop_observe` p50 `348.4 ms → 24.3 ms`, **14.3× faster**).
+  - **Phase 4 — Verified Skill Engine (`macro_store.py`, `runtime.py`)**: Upgraded `MacroStore` to `SkillEngine` with verified-only compilation, app/layout preconditions, anti-blind-coordinate replay guard, postcondition checks, failure auto-demotion, and full lifecycle management (`list / disable / enable / delete`).
+  - **Phase 5 — Unified Rust/Python Execution Contract (`contract.py`, `rust_brain.rs::contract`)**: Cross-language JSON-isomorphic `TaskState`, `ActionEnvelope`, `VerificationResult`, `CancellationSemantics`, `RetryPolicy`, `ErrorCode`, and PII-scrubbed `TraceEvent` with authoritative Rust `authorize_contract_envelope()` gate.
+- **iOS 26 Fluid Dynamic Island, VisionOS Focus Overlay & Crisp High-DPI Tray Icons (`ui/`, `main.rs`, `icons/`, `scripts/build_windows_icon.py`)**: Fluid status orb, Apple Intelligence conic aura, 12-bar liquid spectrum, quick intent chips, scrollable settings drawer, dedicated 32×32 tight-cropped taskbar tray PNG (`load_crisp_tray_icon`), and multi-resolution Windows `.ico` / `.png` icons.
+- **JEPA v3 Chronological Holdout Promotion Gate & Non-Snapping MPC Alert Telemetry (`yu-jepa-train`, `ort_engine.rs`, `mcp_server.rs`)**: Single authoritative `latent_predictor_v3.safetensors` source, chronological latest-15% 3-way promotion gate (new vs old vs identity baseline), and live FPR telemetry in `mpc_alerts.jsonl` with nearby UIA/OCR candidates.
+
+### Fixed
+- Eliminated `yu-dxgi-stream` 3-second startup crash (`tokio::task::spawn_blocking` → `tauri::async_runtime::spawn_blocking`) and DXGI cold-start black-frame fallback (`session_bridge.rs`, `dxgi_capture.rs`, `main.rs`).
+- Switched default DeepSeek endpoint to native OpenAI `/v1` (`deepseek-v4-flash`, TTFT `779 ms`), added idle half-open socket recovery + 22s stalled-task watchdog, and fixed peeking bubble clipping (`island.css`).
+
 ## [0.8.0] - 2026-12-29
 
 ### Added

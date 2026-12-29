@@ -627,9 +627,23 @@ fn setup_system_tray(
             _ => {}
         });
 
-    if let Some(icon) = app.default_window_icon().cloned() {
+    if let Some(icon) = load_crisp_tray_icon(app) {
         builder = builder.icon(icon);
     }
     let _ = builder.build(app)?;
     Ok(())
+}
+
+/// Decode the dedicated 32x32 tight-cropped tray PNG for sharp Windows taskbar tray rendering,
+/// falling back cleanly to Tauri's default window icon if decoding ever fails.
+fn load_crisp_tray_icon(app: &AppHandle) -> Option<tauri::image::Image<'static>> {
+    const TRAY_PNG: &[u8] = include_bytes!("../icons/tray.png");
+    if let Ok(dyn_img) = image::load_from_memory(TRAY_PNG) {
+        let rgba = dyn_img.to_rgba8();
+        let (w, h) = rgba.dimensions();
+        if w > 0 && h > 0 {
+            return Some(tauri::image::Image::new_owned(rgba.into_raw(), w, h));
+        }
+    }
+    app.default_window_icon().cloned().map(|img| img.to_owned())
 }
