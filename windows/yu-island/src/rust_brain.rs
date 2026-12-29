@@ -720,6 +720,7 @@ pub async fn run_standalone_rust_goal_with_prior(
         }
 
         let mut parsed_actions: Vec<ParsedAction> = Vec::new();
+        let mut emitted_say = false;
         let raw_reply = stream_vision_actions(
             &http,
             &cfg,
@@ -728,6 +729,15 @@ pub async fn run_standalone_rust_goal_with_prior(
             &frame.jpeg_bytes,
             |line| {
                 if let Some(act) = parse_action_line(&line) {
+                    if let ParsedAction::Say(ref text) = act {
+                        bridge.tts.speak(text);
+                        let _ = app.emit_to(
+                            "island",
+                            "island://bubble",
+                            json!({ "text": text, "kind": "reply" }),
+                        );
+                        emitted_say = true;
+                    }
                     parsed_actions.push(act);
                 }
             },
@@ -752,12 +762,14 @@ pub async fn run_standalone_rust_goal_with_prior(
         for act in parsed_actions {
             match act {
                 ParsedAction::Say(text) => {
-                    bridge.tts.speak(&text);
-                    let _ = app.emit_to(
-                        "island",
-                        "island://bubble",
-                        json!({ "text": text, "kind": "reply" }),
-                    );
+                    if !emitted_say {
+                        bridge.tts.speak(&text);
+                        let _ = app.emit_to(
+                            "island",
+                            "island://bubble",
+                            json!({ "text": text, "kind": "reply" }),
+                        );
+                    }
                 }
                 ParsedAction::Done(msg) => {
                     if !msg.is_empty() {
@@ -823,9 +835,9 @@ pub async fn run_standalone_rust_goal_with_prior(
             break;
         }
 
-        // 动作后使用 Rust ort DINOv2-small 计算潜空间变化，给下一步提供语义反馈
+        // 动作后使用 Rust ort DINOv2-small 计算潜空间变化，单次编码同时复用给 JEPA 预测器
         if ran_wire_in_step && verifier.is_model_present() {
-            tokio::time::sleep(Duration::from_millis(260)).await;
+            tokio::time::sleep(Duration::from_millis(150)).await;
             let (cap_mode, cap_disp, cap_edge, cap_qual) = {
                 let c = bridge.capture_cfg.lock().unwrap_or_else(|e| e.into_inner());
                 (c.mode.clone(), c.display, c.max_edge, c.jpeg_quality)
@@ -836,24 +848,25 @@ pub async fn run_standalone_rust_goal_with_prior(
             })
             .await
             {
-                if let Ok(delta) = verifier.compare_frames(&frame.jpeg_bytes, &post_fr.jpeg_bytes, None) {
+                if let (Ok(e_pre), Ok(e_post)) = (
+                    verifier.encode_jpeg(&frame.jpeg_bytes),
+                    verifier.encode_jpeg(&post_fr.jpeg_bytes),
+                ) {
+                    let dot: f32 = e_pre.cls.iter().zip(e_post.cls.iter()).map(|(a, b)| a * b).sum();
+                    let effective_distance = (1.0 - dot).clamp(0.0, 2.0);
+                    let meaningful_change = effective_distance >= 0.045;
                     let mut note = format!(
                         "DINOv2 语义变化={:.3} ({})",
-                        delta.effective_distance,
-                        if delta.meaningful_change { "界面已更新" } else { "界面无明显变化" }
+                        effective_distance,
+                        if meaningful_change { "界面已更新" } else { "界面无明显变化" }
                     );
                     if !last_wire_cmd.is_empty() && predictor.is_model_present() {
-                        if let (Ok(e_pre), Ok(e_post)) = (
-                            verifier.encode_jpeg(&frame.jpeg_bytes),
-                            verifier.encode_jpeg(&post_fr.jpeg_bytes),
-                        ) {
-                            if let Ok(surp) = predictor.compute_surprise(&e_pre.cls, &last_wire_cmd, &e_post.cls) {
-                                note.push_str(&format!(
-                                    "；JEPA 惊奇度={:.3}{}",
-                                    surp.surprise,
-                                    if surp.anomalous { " (异常跳变，请复查弹窗/落点)" } else { "" }
-                                ));
-                            }
+                        if let Ok(surp) = predictor.compute_surprise(&e_pre.cls, &last_wire_cmd, &e_post.cls) {
+                            note.push_str(&format!(
+                                "；JEPA 惊奇度={:.3}{}",
+                                surp.surprise,
+                                if surp.anomalous { " (异常跳变，请复查弹窗/落点)" } else { "" }
+                            ));
                         }
                     }
                     step_notes.push(note);

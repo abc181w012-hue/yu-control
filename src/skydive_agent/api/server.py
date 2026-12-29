@@ -476,7 +476,7 @@ def create_app(cfg: AppConfig | None = None, *, runtime: SkyDiveRuntime | None =
                     if kind == "text":
                         text = str(payload.get("text", "")).strip()
                         if text:
-                            await target.submit_text(text, source="ws_text", wait=False)
+                            await target.submit_text(text, source="ws_text", wait=False, interrupt=True)
                     elif kind == "frame":
                         raw = payload.get("image_base64")
                         if isinstance(raw, str) and raw:

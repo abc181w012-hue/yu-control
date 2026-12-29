@@ -89,7 +89,7 @@ fn install_frameless_subclass(hwnd: HWND) {
 }
 
 pub const ISLAND_STAGE_WIDTH: i32 = 600;
-pub const ISLAND_STAGE_HEIGHT: i32 = 520;
+pub const ISLAND_STAGE_HEIGHT: i32 = 600;
 
 pub struct IslandHitBox {
     pub width_logical: AtomicI32,

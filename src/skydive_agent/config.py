@@ -192,7 +192,7 @@ class AgentConfig:
     local_fast_lane_enabled: bool = False
     queue_commands_while_running: bool = True
     latent_verify_enabled: bool = True
-    latent_verify_skip_reflector: bool = False
+    latent_verify_skip_reflector: bool = True
     latent_model_path: str = ""
     latent_provider: str = "cpu"  # cpu (0 VRAM) | cuda | dml
     latent_idle_unload_s: float = 60.0
@@ -212,7 +212,7 @@ class AgentConfig:
     adb_path: str = "adb"
     dry_run: bool = True
     virtual_cursor: bool = True  # Show smooth click-through AI virtual pointer overlay on desktop shells
-    post_action_settle_ms: int = 250
+    post_action_settle_ms: int = 140
     post_action_fresh_timeout_ms: int = 400
     auto_capture_screen: bool = False
     # Continuous visual screen-change trigger (audio + vision dual-driven)

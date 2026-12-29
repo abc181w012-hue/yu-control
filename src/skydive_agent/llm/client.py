@@ -607,8 +607,21 @@ class UnifiedDualModeLLM:
             yielded_any = False
             try:
                 async with self._client.stream("POST", self._endpoint(), headers=self._headers(), json=payload) as resp:
-                    if resp.status_code in (502, 503, 504) and self._activate_fallback(f"HTTP {resp.status_code}"):
-                        continue
+                    if resp.status_code in (500, 502, 503, 504):
+                        if self._activate_fallback(f"HTTP {resp.status_code}"):
+                            continue
+                        if (
+                            resp.status_code == 500
+                            and self._anthropic_deepseek()
+                            and self._effective_model() == "deepseek-flash"
+                        ):
+                            print("[LLM FALLBACK] deepseek-flash returned HTTP 500, retrying with deepseek-chat", flush=True)
+                            self.cfg.model = "deepseek-chat"
+                            await asyncio.sleep(0.15)
+                            continue
+                        if attempt < 2:
+                            await asyncio.sleep(0.2 * (attempt + 1))
+                            continue
                     if resp.status_code >= 400:
                         body = (await resp.aread()).decode("utf-8", errors="replace")[:300]
                         raise RuntimeError(f"Fast action LLM HTTP {resp.status_code}: {body}")

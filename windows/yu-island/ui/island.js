@@ -161,10 +161,10 @@
       const hudExtra = uiState.showHud ? 26 : 0;
       const chipExtra = 32;
       if (uiState.drawer === "settings") {
-        return { w: 540, h: Math.min(560, 444 + chipExtra + hudExtra + bubbleExtra + confirmExtra), r: 26 };
+        return { w: 540, h: Math.min(584, 476 + chipExtra + hudExtra + bubbleExtra + confirmExtra), r: 26 };
       }
       if (uiState.drawer === "history") {
-        return { w: 528, h: Math.min(560, 332 + chipExtra + hudExtra + bubbleExtra + confirmExtra), r: 26 };
+        return { w: 528, h: Math.min(584, 344 + chipExtra + hudExtra + bubbleExtra + confirmExtra), r: 26 };
       }
       return { w: 520, h: Math.min(490, 146 + chipExtra + hudExtra + bubbleExtra + confirmExtra), r: 24 };
     }
