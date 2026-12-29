@@ -119,9 +119,9 @@ impl BrainSupervisor {
             .map_err(|e| format!("Failed to spawn Python Brain ({}): {e}", py.display()))?;
 
         {
-            let mut guard = self.child.lock().unwrap();
+            let mut guard = self.child.lock().unwrap_or_else(|e| e.into_inner());
             *guard = Some(spawned);
-            *self.owned_flag.lock().unwrap() = true;
+            *self.owned_flag.lock().unwrap_or_else(|e| e.into_inner()) = true;
         }
 
         let deadline = Instant::now() + Duration::from_secs(45);
@@ -130,7 +130,7 @@ impl BrainSupervisor {
                 return Ok(());
             }
             {
-                let mut guard = self.child.lock().unwrap();
+                let mut guard = self.child.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(ch) = guard.as_mut() {
                     if let Ok(Some(status)) = ch.try_wait() {
                         return Err(format!("Brain exited prematurely with status {status}"));
@@ -151,7 +151,7 @@ impl BrainSupervisor {
     }
 
     pub async fn shutdown_if_owned(&self, client: &reqwest::Client, session_id: Option<&str>) {
-        let owned = *self.owned_flag.lock().unwrap();
+        let owned = *self.owned_flag.lock().unwrap_or_else(|e| e.into_inner());
         if !owned || self.handoff_marker_path().exists() {
             return;
         }
@@ -168,7 +168,7 @@ impl BrainSupervisor {
             .send()
             .await;
 
-        let mut child_opt = self.child.lock().unwrap().take();
+        let mut child_opt = self.child.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(ref mut ch) = child_opt {
             let deadline = Instant::now() + Duration::from_secs(3);
             while Instant::now() < deadline {

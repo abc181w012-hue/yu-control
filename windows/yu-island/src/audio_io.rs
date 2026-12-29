@@ -46,7 +46,7 @@ impl TtsSpeaker {
     }
 
     fn ensure_worker(&self) -> Option<std_mpsc::Sender<TtsCommand>> {
-        let mut guard = self.tx.lock().unwrap();
+        let mut guard = self.tx.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ref sender) = *guard {
             return Some(sender.clone());
         }
@@ -66,7 +66,7 @@ impl TtsSpeaker {
 
     pub fn stop(&self) {
         self.busy.store(false, Ordering::Relaxed);
-        let guard = self.tx.lock().unwrap();
+        let guard = self.tx.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ref sender) = *guard {
             let _ = sender.send(TtsCommand::Stop);
         }

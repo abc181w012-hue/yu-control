@@ -119,7 +119,7 @@ async fn send_user_text(
                     .iter()
                     .any(|cmd| assess_command_risk(cmd, &fg_title).is_some());
             if !has_risk {
-                let mapping = *state.bridge.latest_mapping.lock().unwrap();
+                let mapping = *state.bridge.latest_mapping.lock().unwrap_or_else(|e| e.into_inner());
                 let actions = entry.actions.clone();
                 let replay_ok = tokio::task::spawn_blocking(move || {
                     for line in actions {
@@ -266,7 +266,7 @@ fn set_capture_stealth(
     set_window_capture_stealth(state.island_hwnd, enabled);
     set_window_capture_stealth(state.overlay_hwnd, enabled);
     {
-        let mut snap = state.bridge.snapshot.lock().unwrap();
+        let mut snap = state.bridge.snapshot.lock().unwrap_or_else(|e| e.into_inner());
         snap.capture_stealth = enabled;
     }
     let mut patch = Map::new();
@@ -319,7 +319,7 @@ async fn save_brain_config(
     if let Some(cap) = payload.get("capture").and_then(Value::as_object) {
         if let Some(m) = cap.get("mode").and_then(Value::as_str) {
             disk_patch.insert("capture_mode".into(), Value::String(m.to_string()));
-            state.bridge.capture_cfg.lock().unwrap().mode = m.to_string();
+            state.bridge.capture_cfg.lock().unwrap_or_else(|e| e.into_inner()).mode = m.to_string();
         }
     }
     let _ = save_local_settings(&state.bridge.supervisor.data_dir, &disk_patch);

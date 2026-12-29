@@ -4922,7 +4922,7 @@ dependencies = [
 
 [[package]]
 name = "yu-island"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "base64 0.22.1",
  "cpal",
@@ -4937,6 +4937,16 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "windows 0.61.3",
+ "yu-jepa-train",
+]
+
+[[package]]
+name = "yu-jepa-train"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

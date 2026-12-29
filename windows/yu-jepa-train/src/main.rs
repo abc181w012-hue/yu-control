@@ -5,7 +5,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use yu_jepa_train::adaln::PredictorConfig;
-use yu_jepa_train::npz::{augment_dataset_if_needed, default_trajectories_dir, load_real_trajectories};
+use yu_jepa_train::npz::{
+    augment_dataset_if_needed, default_trajectories_dir, load_real_trajectories,
+    load_real_trajectories_with_space,
+};
 use yu_jepa_train::trainer::{train_and_export, TrainConfig};
 use yu_jepa_train::weights::{load_safetensors, JepaRuntime};
 
@@ -54,9 +57,18 @@ fn main() -> ExitCode {
             let traj_dir = arg_val(&args, "--trajectories")
                 .map(PathBuf::from)
                 .unwrap_or_else(default_trajectories_dir);
+            let use_patch = arg_val(&args, "--feature-space")
+                .map(|s| s.eq_ignore_ascii_case("patch"))
+                .unwrap_or(false);
             let out_path = arg_val(&args, "--out")
                 .map(PathBuf::from)
-                .unwrap_or_else(default_out_path);
+                .unwrap_or_else(|| {
+                    if use_patch {
+                        default_out_path().with_file_name("latent_patch_predictor_v3.safetensors")
+                    } else {
+                        default_out_path()
+                    }
+                });
             let epochs = arg_val(&args, "--epochs")
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(60);
@@ -83,8 +95,14 @@ fn main() -> ExitCode {
             let verbose = !has_flag(&args, "--quiet");
 
             let embed_dim = 384usize;
-            let (real, skipped_non_gui) =
-                load_real_trajectories(&traj_dir, embed_dim, 1280.0, 720.0, filter_non_gui);
+            let (real, skipped_non_gui) = load_real_trajectories_with_space(
+                &traj_dir,
+                embed_dim,
+                1280.0,
+                720.0,
+                filter_non_gui,
+                use_patch,
+            );
             if verbose {
                 eprintln!(
                     "[data] loaded {} real GUI transitions from {} (filtered {} non-GUI records)",

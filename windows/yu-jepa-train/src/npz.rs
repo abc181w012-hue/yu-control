@@ -208,10 +208,29 @@ pub fn load_real_trajectories(
     frame_h: f32,
     filter_non_gui: bool,
 ) -> (Vec<TransitionSample>, usize) {
+    load_real_trajectories_with_space(traj_dir, embed_dim, frame_w, frame_h, filter_non_gui, false)
+}
+
+/// Load real desktop transitions using either global CLS (`use_patch = false`)
+/// or localized 3x3 click-patch vectors (`use_patch = true`, G2 cross-layout generalization).
+pub fn load_real_trajectories_with_space(
+    traj_dir: &Path,
+    embed_dim: usize,
+    frame_w: f32,
+    frame_h: f32,
+    filter_non_gui: bool,
+    use_patch: bool,
+) -> (Vec<TransitionSample>, usize) {
     let events_path = traj_dir.join("events.jsonl");
     let vec_dir = traj_dir.join("vectors");
     let Ok(content) = fs::read_to_string(&events_path) else {
         return (Vec::new(), 0);
+    };
+
+    let (k_pre, k_post) = if use_patch {
+        ("z_patch_pre", "z_patch_post")
+    } else {
+        ("z_pre", "z_post")
     };
 
     let mut samples = Vec::new();
@@ -238,7 +257,7 @@ pub fn load_real_trajectories(
         let Ok(mut arrays) = read_npz_arrays(&npz_path) else {
             continue;
         };
-        let (Some(mut z_pre), Some(mut z_post)) = (arrays.remove("z_pre"), arrays.remove("z_post"))
+        let (Some(mut z_pre), Some(mut z_post)) = (arrays.remove(k_pre), arrays.remove(k_post))
         else {
             continue;
         };

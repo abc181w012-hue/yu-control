@@ -954,3 +954,74 @@ body {
 .hidden {
   display: none !important;
 }
+
+/* =========================================================================
+ * iOS Liquid Glass & Apple Intelligence Optical Refinements
+ * Preserves exact 36px Dynamic Island geometry while elevating specular depth
+ * ========================================================================= */
+@property --yu-rim-angle {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
+@keyframes yu-rim-spin {
+  to {
+    --yu-rim-angle: 360deg;
+  }
+}
+
+/* Subtle top specular glass refraction sheen */
+.island-capsule::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.11) 0%,
+    rgba(255, 255, 255, 0.025) 28%,
+    rgba(255, 255, 255, 0.0) 56%
+  );
+  z-index: 1;
+}
+
+/* Flowing Apple Intelligence conic aura during active hearing/thinking/working */
+.island-capsule.phase-hearing .island-glow-ring,
+.island-capsule.phase-thinking .island-glow-ring,
+.island-capsule.phase-working .island-glow-ring {
+  padding: 1.25px;
+  background: conic-gradient(
+    from var(--yu-rim-angle),
+    rgba(100, 210, 255, 0.78),
+    rgba(191, 90, 242, 0.72),
+    rgba(48, 209, 88, 0.56),
+    rgba(94, 92, 230, 0.76),
+    rgba(100, 210, 255, 0.78)
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  animation: yu-rim-spin 4.2s linear infinite;
+}
+
+/* Zero-jitter iOS tabular numerals for HUD, latency, and countdowns */
+.hud-strip,
+.status-pill,
+.confirm-timer,
+.metric-val,
+button {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Native iOS spring press damping on interactive buttons */
+button {
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), background-color 180ms ease, opacity 160ms ease;
+}
+
+button:active:not(:disabled) {
+  transform: scale(0.95);
+}

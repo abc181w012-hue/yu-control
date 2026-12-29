@@ -712,32 +712,50 @@ pub struct RustLatentSurprise {
 
 pub struct RustLatentPredictor {
     model_path: PathBuf,
+    safetensors_path: PathBuf,
     session: Option<Session>,
+    native_runtime: Option<yu_jepa_train::weights::JepaRuntime>,
     surprise_threshold: f32,
 }
 
 impl RustLatentPredictor {
     pub fn new(model_path: Option<PathBuf>, surprise_threshold: f32) -> Self {
-        let resolved = model_path.unwrap_or_else(|| {
-            let home = std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into());
-            PathBuf::from(home)
-                .join(".yu-control")
-                .join("models")
-                .join("latent_predictor.onnx")
-        });
+        let home = std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into());
+        let models_dir = PathBuf::from(home).join(".yu-control").join("models");
+        let threshold = surprise_threshold.clamp(0.005, 1.5);
+        let (onnx_path, st_path) = match model_path {
+            Some(p)
+                if p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("safetensors")) =>
+            {
+                (models_dir.join("latent_predictor.onnx"), p)
+            }
+            Some(p) => {
+                let sibling_st = p.with_extension("safetensors");
+                (p, sibling_st)
+            }
+            None => (
+                models_dir.join("latent_predictor.onnx"),
+                models_dir.join("latent_predictor_v3.safetensors"),
+            ),
+        };
         Self {
-            model_path: resolved,
+            model_path: onnx_path,
+            safetensors_path: st_path,
             session: None,
-            surprise_threshold: surprise_threshold.clamp(0.005, 1.5),
+            native_runtime: None,
+            surprise_threshold: threshold,
         }
     }
 
     pub fn is_model_present(&self) -> bool {
-        self.model_path.is_file()
+        self.safetensors_path.is_file() || self.model_path.is_file()
     }
 
     pub fn unload(&mut self) {
         self.session = None;
+        self.native_runtime = None;
     }
 
     fn ensure_session(&mut self) -> Result<&mut Session, String> {
@@ -778,6 +796,24 @@ impl RustLatentPredictor {
             ));
         }
         let threshold = self.surprise_threshold;
+
+        // Dual-engine routing: prefer pure-Rust SafeTensors (AdaLN-Zero + SIGReg, zero ONNX overhead)
+        // when present, falling back transparently to ONNX Runtime (`latent_predictor.onnx`).
+        if self.safetensors_path.is_file() {
+            if self.native_runtime.is_none() {
+                let rt = yu_jepa_train::weights::JepaRuntime::load(&self.safetensors_path, threshold)?;
+                self.native_runtime = Some(rt);
+            }
+            if let Some(rt) = self.native_runtime.as_ref() {
+                let sc = rt.compute_surprise(z_pre, action, z_post, 1920.0, 1080.0);
+                return Ok(RustLatentSurprise {
+                    surprise: sc.surprise,
+                    anomalous: sc.anomalous,
+                    elapsed_ms: sc.elapsed_ms,
+                });
+            }
+        }
+
         let z_tensor = Tensor::from_array(([1usize, 384], z_pre.to_vec()))
             .map_err(|e| format!("predictor z_pre tensor failed: {e}"))?;
         let act_tensor = Tensor::from_array(([1usize, ACTION_VEC_DIM], encode_action_vec_16(action).to_vec()))
@@ -894,5 +930,32 @@ mod tests {
             0.45,
         );
         assert!(!pred.is_model_present());
+    }
+
+    #[test]
+    fn rust_latent_predictor_loads_native_safetensors_without_onnx() {
+        let cfg = yu_jepa_train::adaln::PredictorConfig {
+            embed_dim: 384,
+            action_dim: yu_jepa_train::action::ACTION_DIM,
+            hidden_dim: 64,
+            mlp_dim: 128,
+            num_blocks: 1,
+            sigreg_dim: 16,
+        };
+        let model = yu_jepa_train::adaln::AdaLNJepaPredictor::init(cfg, 20261229);
+        let tmp_path = std::env::temp_dir().join("yu_test_jepa_native_v3.safetensors");
+        yu_jepa_train::weights::save_safetensors(&model, &tmp_path, false, None)
+            .expect("save safetensors");
+
+        let mut pred = RustLatentPredictor::new(Some(tmp_path.clone()), 0.03);
+        assert!(pred.is_model_present());
+        let z0 = vec![0.1f32; 384];
+        let z1 = vec![0.1f32; 384];
+        let out = pred
+            .compute_surprise(&z0, "click 640 360", &z1)
+            .expect("native safetensors surprise");
+        assert!(out.surprise.is_finite());
+        assert!(out.elapsed_ms < 50.0);
+        let _ = std::fs::remove_file(&tmp_path);
     }
 }

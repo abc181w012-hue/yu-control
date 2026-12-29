@@ -326,7 +326,7 @@ pub async fn run_standalone_rust_partial_goal(
         .map_err(|e| format!("Partial HTTP client error: {e}"))?;
 
     let (cap_mode, cap_disp, cap_edge, cap_qual) = {
-        let c = bridge.capture_cfg.lock().unwrap();
+        let c = bridge.capture_cfg.lock().unwrap_or_else(|e| e.into_inner());
         (c.mode.clone(), c.display, c.max_edge.min(800), c.jpeg_quality.min(45))
     };
     let frame = tokio::task::spawn_blocking(move || {
@@ -428,7 +428,7 @@ pub async fn run_standalone_rust_goal_with_prior(
     let fg_title_init = foreground_window_title();
     if let Some(kind) = detect_specialist_intent(&goal, &fg_title_init) {
         {
-            let mut snap = bridge.snapshot.lock().unwrap();
+            let mut snap = bridge.snapshot.lock().unwrap_or_else(|e| e.into_inner());
             snap.phase = "working".into();
             snap.status_label = match kind {
                 SpecialistKind::Cad => "CAD_ENGINE".into(),
@@ -629,7 +629,7 @@ pub async fn run_standalone_rust_goal_with_prior(
             json!({ "text": outcome, "kind": "reply" }),
         );
         {
-            let mut snap = bridge.snapshot.lock().unwrap();
+            let mut snap = bridge.snapshot.lock().unwrap_or_else(|e| e.into_inner());
             snap.active_task.clear();
             snap.phase = if snap.live_mic { "idle".into() } else { "paused".into() };
         }
@@ -647,7 +647,7 @@ pub async fn run_standalone_rust_goal_with_prior(
     let max_steps: usize = 6;
 
     {
-        let mut snap = bridge.snapshot.lock().unwrap();
+        let mut snap = bridge.snapshot.lock().unwrap_or_else(|e| e.into_inner());
         snap.phase = "working".into();
         snap.status_label = "RUST_AGENT".into();
         snap.active_task = goal.clone();
@@ -656,7 +656,7 @@ pub async fn run_standalone_rust_goal_with_prior(
 
     for step in 1..=max_steps {
         let (cap_mode, cap_disp, cap_edge, cap_qual) = {
-            let c = bridge.capture_cfg.lock().unwrap();
+            let c = bridge.capture_cfg.lock().unwrap_or_else(|e| e.into_inner());
             (c.mode.clone(), c.display, c.max_edge, c.jpeg_quality)
         };
 
@@ -827,7 +827,7 @@ pub async fn run_standalone_rust_goal_with_prior(
         if ran_wire_in_step && verifier.is_model_present() {
             tokio::time::sleep(Duration::from_millis(260)).await;
             let (cap_mode, cap_disp, cap_edge, cap_qual) = {
-                let c = bridge.capture_cfg.lock().unwrap();
+                let c = bridge.capture_cfg.lock().unwrap_or_else(|e| e.into_inner());
                 (c.mode.clone(), c.display, c.max_edge, c.jpeg_quality)
             };
             if let Ok(Ok(post_fr)) = tokio::task::spawn_blocking(move || {
@@ -865,7 +865,7 @@ pub async fn run_standalone_rust_goal_with_prior(
     verifier.unload();
     predictor.unload();
     {
-        let mut snap = bridge.snapshot.lock().unwrap();
+        let mut snap = bridge.snapshot.lock().unwrap_or_else(|e| e.into_inner());
         snap.active_task.clear();
         snap.phase = if snap.connected {
             if snap.live_mic { "idle".into() } else { "paused".into() }
@@ -899,7 +899,7 @@ pub async fn run_watch_sentinel(
     }
 
     {
-        let mut snap = bridge.snapshot.lock().unwrap();
+        let mut snap = bridge.snapshot.lock().unwrap_or_else(|e| e.into_inner());
         snap.phase = "working".into();
         snap.status_label = "WATCH_SENTINEL".into();
         snap.active_task = format!("盯屏哨兵：{}", keywords.join(" / "));
@@ -953,7 +953,7 @@ pub async fn run_watch_sentinel(
     }
 
     {
-        let mut snap = bridge.snapshot.lock().unwrap();
+        let mut snap = bridge.snapshot.lock().unwrap_or_else(|e| e.into_inner());
         snap.active_task.clear();
         snap.phase = if snap.live_mic { "idle".into() } else { "paused".into() };
     }
