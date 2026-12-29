@@ -4,7 +4,7 @@ use std::io::{self, BufRead, Write};
 use base64::Engine as _;
 use serde_json::{json, Value};
 
-use crate::action_parser::{resolve_anchor_command, AnchorRegistry};
+use crate::action_parser::{fuse_uia_and_ocr_anchors, resolve_anchor_command, AnchorRegistry};
 use crate::cad_draw_engine::{
     draw_svg_on_screen_rect, save_svg_artifact, write_blueprint_to_dxf, CadBlueprint,
 };
@@ -28,7 +28,7 @@ yu-control is the local Windows desktop-control MCP server for this machine (des
 Workflow rules:
 1. Observe before acting: call desktop_observe first. It returns @uN (IUIAutomation) and @tN (WinRT OCR) anchors; pass these handles to desktop_act, for example command=\"click @u3\". Handles are snapshots and become stale after any screen change — call desktop_observe again instead of reusing an old handle.
 2. desktop_observe is text-first and defaults include_image=false to save tokens. Set include_image=true only when you truly need pixels (layout, colour, verification); use desktop_verify_latent for numeric visual-change evidence instead.
-3. desktop_act changes state: use dry_run=true or a single small action first. After a visually meaningful action, pass the same action text to desktop_verify_latent to read DINOv2 drift; when a local latent predictor is installed, jepa_surprise/jepa_anomalous (calibrated gate 0.03) compare the result with the learned expectation. A large surprise means \"unexpected — look again\".
+3. Prefer desktop_act_and_verify for single-turn act + DINOv2 + Mini-JEPA verification (cuts MCP round-trips in half and returns structuredContent with verdict). Use desktop_act with dry_run=true when you only want to validate handle resolution. A large jepa_surprise (>0.03) without localized 3x3 patch confirmation means \"unexpected — look again\".
 4. Read-only / cheap: desktop_watch_check, desktop_memory_search. desktop_macro defaults to preview only; set execute=true only after the preview matches.
 5. File-producing helpers: cad_generate_dxf, canvas_draw_svg, canvas_trace_image, office_create_ppt/doc/excel. Confirm the path and expect an on-disk artifact.
 6. Always cite actual tool outputs; never assume an action succeeded without observing the result.";
@@ -106,6 +106,39 @@ fn tool_definitions() -> Value {
                     "dry_run": {
                         "type": "boolean",
                         "description": "Validate and resolve handles without injecting real input (default: false)."
+                    },
+                    "allow_high_risk": {
+                        "type": "boolean",
+                        "description": "Explicitly bypass the Rust high-risk gate (default: false)."
+                    }
+                },
+                "required": ["command"]
+            }
+        },
+        {
+            "name": "desktop_act_and_verify",
+            "title": "Act on desktop and verify result atomically",
+            "description": "Atomic execute-then-verify primitive (inspired by UFO2 / Agent S2): resolves @uN/@tN handles, enforces Rust high-risk gate, executes the action, waits settle_ms, captures a post-action frame, and runs DINOv2 local 3x3 patch + Mini-JEPA surprise verification with cross-layout OOD guard in a single MCP round-trip.",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "idempotentHint": false,
+                "openWorldHint": true
+            },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "command": {
+                        "type": "string",
+                        "description": "Action command to execute (supports @uN / @tN handles)."
+                    },
+                    "settle_ms": {
+                        "type": "integer",
+                        "description": "Milliseconds to wait for UI settle before post-action capture (default: 180, range: 50..2000)."
+                    },
+                    "dry_run": {
+                        "type": "boolean",
+                        "description": "Resolve and validate without injecting input (default: false)."
                     },
                     "allow_high_risk": {
                         "type": "boolean",
@@ -366,9 +399,19 @@ fn handle_tool_call(name: &str, args: &Value, state: &mut McpState) -> Value {
             let uia = capture_foreground_uia_anchors(frame.mapping, 32, 120);
             let ocr = extract_som_markers_from_jpeg(&frame.jpeg_bytes, 48);
 
+            let uia_tuples: Vec<(String, String, i32, i32)> = uia
+                .iter()
+                .map(|a| (a.role.to_string(), a.name.clone(), a.cx, a.cy))
+                .collect();
+            let ocr_tuples: Vec<(String, i32, i32)> = ocr
+                .iter()
+                .map(|m| (m.text.clone(), m.cx, m.cy))
+                .collect();
+            let fused = fuse_uia_and_ocr_anchors(&uia_tuples, &ocr_tuples, 28);
+
             let mut map: HashMap<String, (i32, i32)> = HashMap::new();
-            let mut uia_items = Vec::with_capacity(uia.len());
-            for (idx, a) in uia.iter().enumerate() {
+            let mut uia_items = Vec::with_capacity(fused.uia.len());
+            for (idx, a) in fused.uia.iter().enumerate() {
                 let handle = format!("@u{}", idx + 1);
                 map.insert(handle.clone(), (a.cx, a.cy));
                 uia_items.push(json!({
@@ -380,8 +423,8 @@ fn handle_tool_call(name: &str, args: &Value, state: &mut McpState) -> Value {
                 }));
             }
 
-            let mut ocr_items = Vec::with_capacity(ocr.len());
-            for (idx, m) in ocr.iter().enumerate() {
+            let mut ocr_items = Vec::with_capacity(fused.ocr.len());
+            for (idx, m) in fused.ocr.iter().enumerate() {
                 let handle = format!("@t{}", idx + 1);
                 map.insert(handle.clone(), (m.cx, m.cy));
                 ocr_items.push(json!({
@@ -414,6 +457,7 @@ fn handle_tool_call(name: &str, args: &Value, state: &mut McpState) -> Value {
                 "foreground_window": fg_title,
                 "frame_w": frame.mapping.frame_w,
                 "frame_h": frame.mapping.frame_h,
+                "deduped_ocr_count": fused.deduped_ocr_count,
                 "uia_controls": uia_items,
                 "ocr_anchors": ocr_items
             });
@@ -430,7 +474,10 @@ fn handle_tool_call(name: &str, args: &Value, state: &mut McpState) -> Value {
                     "mimeType": "image/jpeg"
                 }));
             }
-            json!({ "content": content })
+            json!({
+                "content": content,
+                "structuredContent": summary
+            })
         }
 
         "desktop_act" => {
@@ -466,23 +513,177 @@ fn handle_tool_call(name: &str, args: &Value, state: &mut McpState) -> Value {
             }
 
             match execute_wire_command(&resolved, state.last_mapping, dry_run) {
-                Ok(()) => json!({
-                    "content": [{
-                        "type": "text",
-                        "text": serde_json::to_string(&json!({
-                            "ok": true,
-                            "dry_run": dry_run,
-                            "input": raw_cmd,
-                            "resolved": resolved,
-                            "foreground_window": fg_title
-                        })).unwrap_or_default()
-                    }]
-                }),
+                Ok(()) => {
+                    let payload = json!({
+                        "ok": true,
+                        "dry_run": dry_run,
+                        "input": raw_cmd,
+                        "resolved": resolved,
+                        "foreground_window": fg_title
+                    });
+                    json!({
+                        "content": [{
+                            "type": "text",
+                            "text": serde_json::to_string(&payload).unwrap_or_default()
+                        }],
+                        "structuredContent": payload
+                    })
+                }
                 Err(e) => json!({
                     "isError": true,
                     "content": [{ "type": "text", "text": format!("Action failed: {e}") }]
                 }),
             }
+        }
+
+        "desktop_act_and_verify" => {
+            let raw_cmd = args
+                .get("command")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if raw_cmd.is_empty() {
+                return json!({
+                    "isError": true,
+                    "content": [{ "type": "text", "text": "Missing required parameter: command" }]
+                });
+            }
+            let dry_run = args.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
+            let allow_high_risk = args
+                .get("allow_high_risk")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let settle_ms = args
+                .get("settle_ms")
+                .and_then(Value::as_u64)
+                .unwrap_or(180)
+                .clamp(50, 2000);
+
+            let resolved = resolve_anchor_command(raw_cmd, &state.anchors);
+            let fg_title = foreground_window_title();
+            if !dry_run && !allow_high_risk {
+                if let Some((risk_title, detail)) = assess_command_risk(&resolved, &fg_title) {
+                    return json!({
+                        "isError": true,
+                        "content": [{
+                            "type": "text",
+                            "text": format!("BLOCKED by Rust high-risk gate ({risk_title}): {detail}. Resolved command: `{resolved}`.")
+                        }]
+                    });
+                }
+            }
+
+            if dry_run {
+                let payload = json!({
+                    "ok": true,
+                    "dry_run": true,
+                    "input": raw_cmd,
+                    "resolved": resolved,
+                    "foreground_window": fg_title,
+                    "verdict": "dry_run_ok"
+                });
+                return json!({
+                    "content": [{ "type": "text", "text": serde_json::to_string(&payload).unwrap_or_default() }],
+                    "structuredContent": payload
+                });
+            }
+
+            // Capture baseline if none cached yet
+            let pre_jpg = if let Some(jpg) = state.last_frame_jpg.clone() {
+                jpg
+            } else {
+                match capture_screen_with_fallback(&mut state.dxgi_slot, "primary", 0, 1280, 64) {
+                    Ok(f) => {
+                        state.last_mapping = Some(f.mapping);
+                        f.jpeg_bytes
+                    }
+                    Err(e) => {
+                        return json!({
+                            "isError": true,
+                            "content": [{ "type": "text", "text": format!("Baseline capture failed: {e}") }]
+                        });
+                    }
+                }
+            };
+
+            if let Err(e) = execute_wire_command(&resolved, state.last_mapping, false) {
+                return json!({
+                    "isError": true,
+                    "content": [{ "type": "text", "text": format!("Action failed: {e}") }]
+                });
+            }
+
+            std::thread::sleep(std::time::Duration::from_millis(settle_ms));
+            let post_frame = match capture_screen_with_fallback(&mut state.dxgi_slot, "primary", 0, 1280, 64) {
+                Ok(f) => f,
+                Err(e) => {
+                    return json!({
+                        "isError": true,
+                        "content": [{ "type": "text", "text": format!("Post-action capture failed: {e}") }]
+                    });
+                }
+            };
+
+            let focus_xy = extract_focus_norm_xy(&resolved, state.last_mapping);
+            let delta = state
+                .verifier
+                .compare_frames(&pre_jpg, &post_frame.jpeg_bytes, focus_xy)
+                .ok();
+            let surprise = if state.predictor.is_model_present() {
+                if let (Ok(e_pre), Ok(e_post)) = (
+                    state.verifier.encode_jpeg(&pre_jpg),
+                    state.verifier.encode_jpeg(&post_frame.jpeg_bytes),
+                ) {
+                    state
+                        .predictor
+                        .compute_surprise(&e_pre.cls, &resolved, &e_post.cls)
+                        .ok()
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            state.last_frame_jpg = Some(post_frame.jpeg_bytes);
+            state.last_mapping = Some(post_frame.mapping);
+
+            let global_d = delta.as_ref().map(|d| d.global_distance).unwrap_or(0.0);
+            let local_d = delta.as_ref().and_then(|d| d.local_distance);
+            let eff_d = delta.as_ref().map(|d| d.effective_distance).unwrap_or(0.0);
+            let meaningful = delta.as_ref().map(|d| d.meaningful_change).unwrap_or(false);
+            let ood_suppressed = local_d
+                .is_some_and(|ld| ld >= 0.012 && ld >= global_d * 3.0 && global_d < 0.03);
+            let raw_anom = surprise.as_ref().is_some_and(|s| s.anomalous);
+            let verdict = if raw_anom && !ood_suppressed {
+                "anomalous_surprise"
+            } else if raw_anom && ood_suppressed {
+                "ood_local_verified"
+            } else if meaningful {
+                "verified_change"
+            } else {
+                "no_visual_change"
+            };
+
+            let payload = json!({
+                "ok": true,
+                "dry_run": false,
+                "input": raw_cmd,
+                "resolved": resolved,
+                "foreground_window": foreground_window_title(),
+                "global_distance": global_d,
+                "local_distance": local_d,
+                "effective_distance": eff_d,
+                "meaningful_change": meaningful,
+                "jepa_surprise": surprise.as_ref().map(|s| s.surprise),
+                "jepa_anomalous": raw_anom && !ood_suppressed,
+                "ood_suppressed": ood_suppressed,
+                "verdict": verdict
+            });
+            json!({
+                "content": [{ "type": "text", "text": serde_json::to_string_pretty(&payload).unwrap_or_default() }],
+                "structuredContent": payload
+            })
         }
 
         "desktop_verify_latent" => {
@@ -923,13 +1124,14 @@ mod tests {
         let list_req = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
         let list_resp = handle_jsonrpc_message(&list_req, &mut state).expect("tools/list response");
         let tools = list_resp["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 12);
+        assert_eq!(tools.len(), 13);
         for t in tools {
             assert!(t["title"].as_str().is_some_and(|s| !s.is_empty()));
             assert!(t["annotations"].is_object());
         }
         assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
         assert_eq!(tools[1]["annotations"]["destructiveHint"], true);
+        assert_eq!(tools[2]["name"], "desktop_act_and_verify");
     }
 
     #[test]
@@ -963,5 +1165,18 @@ mod tests {
         });
         let risk_resp = handle_jsonrpc_message(&risk_req, &mut state).expect("risk response");
         assert_eq!(risk_resp["result"]["isError"], true);
+
+        let atomic_dry = json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "desktop_act_and_verify",
+                "arguments": { "command": "click @u3", "dry_run": true }
+            }
+        });
+        let atomic_resp = handle_jsonrpc_message(&atomic_dry, &mut state).expect("atomic dry");
+        assert_eq!(atomic_resp["result"]["structuredContent"]["verdict"], "dry_run_ok");
+        assert_eq!(atomic_resp["result"]["structuredContent"]["resolved"], "click 420 310");
     }
 }

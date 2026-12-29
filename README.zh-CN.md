@@ -11,14 +11,14 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/abc181w012-hue/yu-control/ci.yml?branch=main&style=flat-square&label=CI%20Windows%20x64)](.github/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/Rust-2021%20%7C%2020%20Native%20Modules-000000?style=flat-square&logo=rust)](windows/yu-island)
 [![Tauri 2](https://img.shields.io/badge/Tauri-2.x%20%2B%20Win32%2FDWM-24C8D8?style=flat-square&logo=tauri)](windows/yu-island/Cargo.toml)
-[![MCP](https://img.shields.io/badge/MCP%20Server-12%20Native%20Rust%20Tools%20(--mcp)-EA580C?style=flat-square)](windows/yu-island/src/mcp_server.rs)
+[![MCP](https://img.shields.io/badge/MCP%20Server-13%20Native%20Rust%20Tools%20(--mcp)-EA580C?style=flat-square)](windows/yu-island/src/mcp_server.rs)
 [![ONNX Runtime](https://img.shields.io/badge/ONNX%20Runtime-ort%20v2%20%7C%200%20VRAM%20Default-005CED?style=flat-square&logo=onnx)](windows/yu-island/src/ort_engine.rs)
 [![JEPA](https://img.shields.io/badge/World%20Model-Pure--Rust%20yu--jepa--train%20%2B%20Round%2010%20(0.11ms)-7C3AED?style=flat-square)](windows/yu-jepa-train)
-[![Tests](https://img.shields.io/badge/Tests-41%20Rust%20%2B%20227%20Python%20Passing-16A34A?style=flat-square)](tests)
+[![Tests](https://img.shields.io/badge/Tests-42%20Rust%20%2B%20227%20Python%20Passing-16A34A?style=flat-square)](tests)
 [![License](https://img.shields.io/badge/License-Apache%202.0-475569?style=flat-square)](LICENSE)
 
 <p>
-  <a href="README.md">English</a> &nbsp;|&nbsp; <strong>简体中文</strong> &nbsp;|&nbsp; <a href="docs/JINGLING_PLAN.md">鲸灵计划</a> &nbsp;|&nbsp; <a href="docs/ARCHITECTURE.md">架构白皮书</a> &nbsp;|&nbsp; <a href="SECURITY.md">安全模型</a> &nbsp;|&nbsp; <a href="CHANGELOG.md">更新日志</a> &nbsp;|&nbsp; <a href="docs/ROADMAP.md">路线图</a>
+  <a href="README.md">English</a> &nbsp;|&nbsp; <strong>简体中文</strong> &nbsp;|&nbsp; <a href="docs/JINGLING_PLAN.md">鲸灵计划</a> &nbsp;|&nbsp; <a href="docs/ENGINEERING_LESSONS.md">工程教训</a> &nbsp;|&nbsp; <a href="docs/ARCHITECTURE.md">架构白皮书</a> &nbsp;|&nbsp; <a href="SECURITY.md">安全模型</a> &nbsp;|&nbsp; <a href="CHANGELOG.md">更新日志</a> &nbsp;|&nbsp; <a href="docs/ROADMAP.md">路线图</a>
 </p>
 
 </div>

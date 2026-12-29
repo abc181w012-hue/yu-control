@@ -220,6 +220,12 @@ def train_jepa_v2(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train upgraded JEPA v2 World Model (SupervisedResidualMLP / Gated)")
     parser.add_argument("--arch", choices=["residual_mlp", "gated"], default="residual_mlp")
+    parser.add_argument(
+        "--feature-space",
+        choices=["cls", "patch"],
+        default="cls",
+        help="Train on global CLS embeddings (cls) or localized 3x3 click-patch embeddings (patch, G2 cross-layout)",
+    )
     parser.add_argument("--epochs", type=int, default=120)
     parser.add_argument("--hidden-dim", type=int, default=512)
     parser.add_argument("--min-samples", type=int, default=256)
@@ -227,22 +233,36 @@ def main() -> None:
     parser.add_argument(
         "--out",
         type=str,
-        default=str(Path.home() / ".yu-control" / "models" / "latent_predictor.onnx"),
+        default="",
     )
     args = parser.parse_args()
 
+    out_path = Path(args.out) if args.out else (
+        Path.home()
+        / ".yu-control"
+        / "models"
+        / ("latent_patch_predictor.onnx" if args.feature_space == "patch" else "latent_predictor.onnx")
+    )
+
     store = TrajectoryStore()
     real_records = store.load_dataset(limit=20000)
+    if args.feature_space == "patch":
+        real_records = [
+            {**r, "z_pre": r["z_patch_pre"], "z_post": r["z_patch_post"]}
+            for r in real_records
+            if "z_patch_pre" in r and "z_patch_post" in r
+        ]
     dataset = build_augmented_dataset(real_records, min_samples=args.min_samples)
     report = train_jepa_v2(
         dataset,
-        Path(args.out),
+        out_path,
         epochs=args.epochs,
         hidden_dim=args.hidden_dim,
         arch=args.arch,
         balanced_groups=args.balanced_groups,
     )
     report["arch"] = args.arch
+    report["feature_space"] = args.feature_space
     report["real_trajectories"] = len(real_records)
     print(json.dumps(report, ensure_ascii=False, indent=2))
 

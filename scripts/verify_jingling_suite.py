@@ -69,10 +69,10 @@ def verify_p1_native_mcp() -> dict:
 
         tl = rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         tools = tl["result"]["tools"]
-        assert len(tools) == 12
+        assert len(tools) == 13
         titles_ok = sum(1 for t in tools if t.get("title"))
         ann_ok = sum(1 for t in tools if isinstance(t.get("annotations"), dict))
-        assert titles_ok == 12 and ann_ok == 12
+        assert titles_ok == 13 and ann_ok == 13
 
         t0 = time.perf_counter()
         obs = rpc({
@@ -83,10 +83,21 @@ def verify_p1_native_mcp() -> dict:
         })
         obs_ms = round((time.perf_counter() - t0) * 1000.0, 1)
         assert not obs["result"].get("isError"), f"desktop_observe failed: {obs}"
+        obs_sc = obs["result"].get("structuredContent") or {}
+        assert "deduped_ocr_count" in obs_sc, "Missing structuredContent.deduped_ocr_count"
+
+        atomic = rpc({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {"name": "desktop_act_and_verify", "arguments": {"command": "click 640 360", "dry_run": True}},
+        })
+        atomic_sc = atomic["result"].get("structuredContent") or {}
+        assert atomic_sc.get("verdict") == "dry_run_ok"
 
         ver = rpc({
             "jsonrpc": "2.0",
-            "id": 4,
+            "id": 5,
             "method": "tools/call",
             "params": {"name": "desktop_verify_latent", "arguments": {"action": "click 640 360"}},
         })
@@ -98,7 +109,8 @@ def verify_p1_native_mcp() -> dict:
             "titles_ok": titles_ok,
             "annotations_ok": ann_ok,
             "live_observe_ms": obs_ms,
-            "live_verify_backend": ver_json.get("backend"),
+            "deduped_ocr_count": obs_sc.get("deduped_ocr_count"),
+            "atomic_dry_verdict": atomic_sc.get("verdict"),
             "live_jepa_surprise": ver_json.get("jepa_surprise"),
             "live_jepa_anomalous": ver_json.get("jepa_anomalous"),
         }

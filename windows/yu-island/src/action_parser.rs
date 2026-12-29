@@ -29,6 +29,89 @@ impl AnchorRegistry {
     }
 }
 
+/// Spatial NMS fusion between UIA interactive controls and WinRT OCR text anchors
+/// (inspired by Microsoft OmniParser v2 / UFO2 hybrid grounding).
+/// Eliminates duplicate handles when OCR text sits inside an existing UIA button.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FusedUiaItem {
+    pub role: String,
+    pub name: String,
+    pub cx: i32,
+    pub cy: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FusedOcrItem {
+    pub text: String,
+    pub cx: i32,
+    pub cy: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FusedAnchorReport {
+    pub uia: Vec<FusedUiaItem>,
+    pub ocr: Vec<FusedOcrItem>,
+    pub deduped_ocr_count: usize,
+}
+
+pub fn fuse_uia_and_ocr_anchors(
+    uia_raw: &[(String, String, i32, i32)],
+    ocr_raw: &[(String, i32, i32)],
+    radius_px: i32,
+) -> FusedAnchorReport {
+    let r2 = i64::from(radius_px.max(4)) * i64::from(radius_px.max(4));
+    let mut uia: Vec<FusedUiaItem> = uia_raw
+        .iter()
+        .map(|(role, name, cx, cy)| FusedUiaItem {
+            role: role.clone(),
+            name: name.clone(),
+            cx: *cx,
+            cy: *cy,
+        })
+        .collect();
+    let mut ocr: Vec<FusedOcrItem> = Vec::with_capacity(ocr_raw.len());
+    let mut deduped = 0usize;
+
+    for (text, ox, oy) in ocr_raw {
+        let t_low = text.trim().to_ascii_lowercase();
+        let mut merged = false;
+        for u in &mut uia {
+            let dx = i64::from(*ox - u.cx);
+            let dy = i64::from(*oy - u.cy);
+            if dx * dx + dy * dy <= r2 {
+                let u_low = u.name.trim().to_ascii_lowercase();
+                if u_low.is_empty() {
+                    u.name = text.trim().to_string();
+                    merged = true;
+                    break;
+                }
+                if !t_low.is_empty() && (u_low.contains(&t_low) || t_low.contains(&u_low)) {
+                    if text.trim().len() > u.name.trim().len() {
+                        u.name = text.trim().to_string();
+                    }
+                    merged = true;
+                    break;
+                }
+            }
+        }
+        if merged {
+            deduped += 1;
+        } else {
+            ocr.push(FusedOcrItem {
+                text: text.clone(),
+                cx: *ox,
+                cy: *oy,
+            });
+        }
+    }
+
+    FusedAnchorReport {
+        uia,
+        ocr,
+        deduped_ocr_count: deduped,
+    }
+}
+
 /// Resolve structured handle commands such as `click @u3` or `double_click @t2` into pixel coordinates.
 pub fn resolve_anchor_command(raw: &str, registry: &AnchorRegistry) -> String {
     let trimmed = raw.trim();
@@ -88,7 +171,29 @@ pub fn parse_action_line(raw: &str) -> Option<ParsedAction> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_action_line, resolve_anchor_command, AnchorRegistry, ParsedAction};
+    use super::{
+        fuse_uia_and_ocr_anchors, parse_action_line, resolve_anchor_command, AnchorRegistry,
+        ParsedAction,
+    };
+
+    #[test]
+    fn spatial_fusion_dedups_overlapping_ocr_and_enriches_unnamed_uia() {
+        let uia = vec![
+            ("Button".into(), "Send".into(), 500, 400),
+            ("Button".into(), "".into(), 700, 400),
+        ];
+        let ocr = vec![
+            ("Send".into(), 506, 404),
+            ("Confirm".into(), 705, 398),
+            ("Settings".into(), 120, 80),
+        ];
+        let fused = fuse_uia_and_ocr_anchors(&uia, &ocr, 28);
+        assert_eq!(fused.deduped_ocr_count, 2);
+        assert_eq!(fused.uia[0].name, "Send");
+        assert_eq!(fused.uia[1].name, "Confirm");
+        assert_eq!(fused.ocr.len(), 1);
+        assert_eq!(fused.ocr[0].text, "Settings");
+    }
 
     #[test]
     fn parser_handles_say_done_wait_and_wire_actions() {
