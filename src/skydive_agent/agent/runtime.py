@@ -2273,6 +2273,17 @@ class SkyDiveRuntime:
                 "last_reflection": self._last_reflection.model_dump() if self._last_reflection else None,
                 "context": self.memory.stats(),
             }
+            if pending_traj_tasks and not self._cancel_event.is_set():
+                try:
+                    await asyncio.wait_for(
+                        asyncio.gather(*pending_traj_tasks, return_exceptions=True),
+                        timeout=1.5,
+                    )
+                except (TimeoutError, asyncio.CancelledError):
+                    for tt in pending_traj_tasks:
+                        if not tt.done():
+                            tt.cancel()
+                pending_traj_tasks.clear()
             if acted_any:
                 await self._emit("task.completed", status=final_status, goal=goal, total_steps=step)
             return result
