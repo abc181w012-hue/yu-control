@@ -9,7 +9,7 @@ use yu_jepa_train::npz::{
     augment_dataset_if_needed, default_trajectories_dir, load_real_trajectories,
     load_real_trajectories_with_space,
 };
-use yu_jepa_train::trainer::{train_and_export, TrainConfig};
+use yu_jepa_train::trainer::{train_and_export, train_and_promote_chronological, TrainConfig};
 use yu_jepa_train::weights::{load_safetensors, JepaRuntime};
 
 fn default_out_path() -> PathBuf {
@@ -91,6 +91,7 @@ fn main() -> ExitCode {
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(256);
             let no_augment = has_flag(&args, "--no-augment");
+            let chrono_promote = has_flag(&args, "--chronological-promote");
             let filter_non_gui = !has_flag(&args, "--include-non-gui");
             let verbose = !has_flag(&args, "--quiet");
 
@@ -132,17 +133,33 @@ fn main() -> ExitCode {
                 ..TrainConfig::default()
             };
 
-            match train_and_export(&dataset, &out_path, &cfg, verbose) {
-                Ok(report) => {
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&report).unwrap_or_default()
-                    );
-                    ExitCode::SUCCESS
+            if chrono_promote {
+                match train_and_promote_chronological(&dataset, &out_path, &cfg, verbose) {
+                    Ok(report) => {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&report).unwrap_or_default()
+                        );
+                        ExitCode::SUCCESS
+                    }
+                    Err(err) => {
+                        eprintln!("ERROR: {err}");
+                        ExitCode::FAILURE
+                    }
                 }
-                Err(err) => {
-                    eprintln!("ERROR: {err}");
-                    ExitCode::FAILURE
+            } else {
+                match train_and_export(&dataset, &out_path, &cfg, verbose) {
+                    Ok(report) => {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&report).unwrap_or_default()
+                        );
+                        ExitCode::SUCCESS
+                    }
+                    Err(err) => {
+                        eprintln!("ERROR: {err}");
+                        ExitCode::FAILURE
+                    }
                 }
             }
         }

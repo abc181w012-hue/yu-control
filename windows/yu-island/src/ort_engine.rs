@@ -732,20 +732,19 @@ impl RustLatentPredictor {
         let home = std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into());
         let models_dir = PathBuf::from(home).join(".yu-control").join("models");
         let threshold = surprise_threshold.clamp(0.005, 1.5);
+        // Single authoritative default source: `latent_predictor_v3.safetensors` only.
+        // Explicit custom `.onnx` path is only honored when passed by caller/tests.
         let (onnx_path, st_path) = match model_path {
             Some(p)
                 if p.extension()
                     .and_then(|e| e.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("safetensors")) =>
+                    .is_some_and(|e| e.eq_ignore_ascii_case("onnx")) =>
             {
-                (models_dir.join("latent_predictor.onnx"), p)
+                (p, PathBuf::new())
             }
-            Some(p) => {
-                let sibling_st = p.with_extension("safetensors");
-                (p, sibling_st)
-            }
+            Some(p) => (PathBuf::new(), p),
             None => (
-                models_dir.join("latent_predictor.onnx"),
+                PathBuf::new(),
                 models_dir.join("latent_predictor_v3.safetensors"),
             ),
         };
@@ -760,14 +759,15 @@ impl RustLatentPredictor {
     }
 
     pub fn is_model_present(&self) -> bool {
-        self.safetensors_path.is_file() || self.model_path.is_file()
+        (!self.safetensors_path.as_os_str().is_empty() && self.safetensors_path.is_file())
+            || (!self.model_path.as_os_str().is_empty() && self.model_path.is_file())
     }
 
     pub fn active_backend_label(&self) -> &'static str {
-        if self.safetensors_path.is_file() {
+        if !self.safetensors_path.as_os_str().is_empty() && self.safetensors_path.is_file() {
             "JEPA v3"
-        } else if self.model_path.is_file() {
-            "JEPA R10"
+        } else if !self.model_path.as_os_str().is_empty() && self.model_path.is_file() {
+            "JEPA ONNX"
         } else {
             "JEPA OFF"
         }

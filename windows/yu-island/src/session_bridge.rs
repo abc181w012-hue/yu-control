@@ -885,20 +885,19 @@ pub fn spawn_session_worker(app: AppHandle, bridge: Arc<SessionBridge>, dry_run:
                                 seed: 20261229,
                                 ..Default::default()
                             };
-                            if yu_jepa_train::trainer::train_and_export(
+                            if let Ok(rep) = yu_jepa_train::trainer::train_and_promote_chronological(
                                 &real, &out_path, &tcfg, false,
-                            )
-                            .is_ok()
-                            {
+                            ) {
                                 last_trained_count = cur_count;
-                                {
+                                if rep.promoted {
                                     let mut snap = br_ev
                                         .snapshot
                                         .lock()
                                         .unwrap_or_else(|e| e.into_inner());
-                                    snap.hud_jepa_label = "JEPA v3 · LIVE".into();
+                                    snap.hud_jepa_label = "JEPA v3 · PROMOTED".into();
+                                    drop(snap);
+                                    emit_snapshot(&app_ev, &br_ev);
                                 }
-                                emit_snapshot(&app_ev, &br_ev);
                             }
                         }
                     }

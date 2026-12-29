@@ -22,6 +22,71 @@ use crate::winrt_ocr::extract_som_markers_from_jpeg;
 
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 
+/// Append each MPC pre-action alert & post-action actual change to `~/.yu-control/telemetry/mpc_alerts.jsonl`
+/// and return cumulative false-positive rate stats (alerted likely_noop, yet screen actually changed).
+fn record_mpc_alert_telemetry(
+    resolved_cmd: &str,
+    expected_delta: Option<f32>,
+    alerted_noop: bool,
+    actual_effective_distance: f32,
+    actual_changed: bool,
+) -> Value {
+    let home = std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into());
+    let dir = std::path::PathBuf::from(home).join(".yu-control").join("telemetry");
+    let _ = std::fs::create_dir_all(&dir);
+    let log_path = dir.join("mpc_alerts.jsonl");
+    let is_fp = alerted_noop && actual_changed;
+    let ts_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let rec = json!({
+        "ts_ms": ts_ms,
+        "command": resolved_cmd,
+        "expected_delta": expected_delta,
+        "alerted_noop": alerted_noop,
+        "actual_effective_distance": actual_effective_distance,
+        "actual_changed": actual_changed,
+        "false_positive": is_fp
+    });
+    if let Ok(mut fh) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+    {
+        let _ = writeln!(fh, "{rec}");
+    }
+
+    let mut total_events = 0u64;
+    let mut total_alerts = 0u64;
+    let mut false_positives = 0u64;
+    if let Ok(content) = std::fs::read_to_string(&log_path) {
+        for line in content.lines() {
+            if let Ok(v) = serde_json::from_str::<Value>(line) {
+                total_events += 1;
+                if v.get("alerted_noop").and_then(Value::as_bool).unwrap_or(false) {
+                    total_alerts += 1;
+                    if v.get("false_positive").and_then(Value::as_bool).unwrap_or(false) {
+                        false_positives += 1;
+                    }
+                }
+            }
+        }
+    }
+    let fpr = if total_alerts > 0 {
+        ((false_positives as f64 / total_alerts as f64) * 10000.0).round() / 10000.0
+    } else {
+        0.0
+    };
+    json!({
+        "total_events": total_events,
+        "total_alerts": total_alerts,
+        "false_positives": false_positives,
+        "false_positive_rate": fpr,
+        "log_path": log_path.display().to_string()
+    })
+}
+
 const MCP_SERVER_INSTRUCTIONS: &str = "\
 yu-control is the local Windows desktop-control MCP server for this machine (desktop_observe, desktop_act, desktop_verify_latent, desktop_macro, desktop_watch_check, desktop_memory_search, plus CAD/canvas/Office helpers).
 
@@ -674,6 +739,38 @@ fn handle_tool_call(name: &str, args: &Value, state: &mut McpState) -> Value {
                 "no_visual_change"
             };
 
+            let likely_noop = imagination.as_ref().is_some_and(|i| i.likely_noop);
+            let nearby_candidates: Vec<Value> = if likely_noop {
+                let parts: Vec<&str> = resolved.split_whitespace().collect();
+                if parts.len() >= 3 {
+                    if let (Ok(cx), Ok(cy)) = (parts[1].parse::<i32>(), parts[2].parse::<i32>()) {
+                        state
+                            .anchors
+                            .nearby(cx, cy, 180, 6)
+                            .into_iter()
+                            .map(|(h, x, y, dist_px)| {
+                                json!({ "handle": h, "x": x, "y": y, "dist_px": dist_px })
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    }
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
+            };
+
+            // Log MPC pre-action alert vs actual post-action change to compute live false-positive rate
+            let mpc_alert_stats = record_mpc_alert_telemetry(
+                &resolved,
+                imagination.as_ref().map(|i| i.expected_delta),
+                likely_noop,
+                eff_d,
+                meaningful,
+            );
+
             let payload = json!({
                 "ok": true,
                 "dry_run": false,
@@ -684,7 +781,9 @@ fn handle_tool_call(name: &str, args: &Value, state: &mut McpState) -> Value {
                 "pre_action_backend": imagination.as_ref().map(|i| i.backend),
                 "pre_action_imagine_ms": imagination.as_ref().map(|i| i.elapsed_ms),
                 "pre_action_expected_delta": imagination.as_ref().map(|i| i.expected_delta),
-                "pre_action_likely_noop": imagination.as_ref().map(|i| i.likely_noop),
+                "pre_action_likely_noop": likely_noop,
+                "nearby_candidates": nearby_candidates,
+                "mpc_alert_stats": mpc_alert_stats,
                 "global_distance": global_d,
                 "local_distance": local_d,
                 "effective_distance": eff_d,

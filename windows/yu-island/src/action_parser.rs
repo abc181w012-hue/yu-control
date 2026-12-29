@@ -27,6 +27,29 @@ impl AnchorRegistry {
     pub fn get(&self, handle: &str) -> Option<(i32, i32)> {
         self.coords.get(&handle.to_ascii_lowercase()).copied()
     }
+
+    /// Return up to `limit` nearest UIA/OCR anchors within `radius_px` of `(x, y)`
+    /// so the planner can re-decide when MPC flags a likely no-op click (no auto-snap).
+    pub fn nearby(&self, x: i32, y: i32, radius_px: i32, limit: usize) -> Vec<(String, i32, i32, i32)> {
+        let r2 = i64::from(radius_px.max(1)) * i64::from(radius_px.max(1));
+        let mut hits: Vec<(String, i32, i32, i32)> = self
+            .coords
+            .iter()
+            .filter_map(|(h, &(ax, ay))| {
+                let dx = i64::from(ax - x);
+                let dy = i64::from(ay - y);
+                let d2 = dx * dx + dy * dy;
+                if d2 <= r2 {
+                    Some((h.clone(), ax, ay, (d2 as f64).sqrt().round() as i32))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        hits.sort_by_key(|(_, _, _, d)| *d);
+        hits.truncate(limit);
+        hits
+    }
 }
 
 /// Spatial NMS fusion between UIA interactive controls and WinRT OCR text anchors

@@ -257,10 +257,166 @@ pub fn train_and_export(
     })
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct PromotionReport {
+    pub total_samples: usize,
+    pub train_samples: usize,
+    pub holdout_samples: usize,
+    pub identity_val_loss: f32,
+    pub old_model_val_loss: Option<f32>,
+    pub new_model_val_loss: f32,
+    pub promoted: bool,
+    pub reason: String,
+    pub backup_path: Option<String>,
+    pub output_path: String,
+}
+
+fn eval_model_on_slice(model: &AdaLNJepaPredictor, slice: &[TransitionSample], action_dim: usize) -> f32 {
+    if slice.is_empty() {
+        return 0.0;
+    }
+    let mut sum = 0.0f32;
+    for s in slice {
+        let z_pred = model.infer_one(&s.z_pre, &s.action_vec[..action_dim]);
+        sum += cosine_distance_slices(&z_pred, &s.z_post);
+    }
+    sum / (slice.len() as f32)
+}
+
+fn eval_identity_on_slice(slice: &[TransitionSample]) -> f32 {
+    if slice.is_empty() {
+        return 0.0;
+    }
+    let mut sum = 0.0f32;
+    for s in slice {
+        sum += cosine_distance_slices(&s.z_pre, &s.z_post);
+    }
+    sum / (slice.len() as f32)
+}
+
+/// Chronological 85/15 train-and-promote gate:
+/// Holds out the latest 15% of trajectories (never seen during training), evaluates
+/// New Model vs Old Model vs Identity ("screen unchanged") baseline, and promotes
+/// ONLY when New Model beats both Identity and Old Model (backing up the old weights first).
+pub fn train_and_promote_chronological(
+    dataset: &[TransitionSample],
+    output_path: &Path,
+    cfg: &TrainConfig,
+    verbose: bool,
+) -> Result<PromotionReport, String> {
+    if dataset.len() < 16 {
+        return Err(format!(
+            "need at least 16 chronological samples, got {}",
+            dataset.len()
+        ));
+    }
+
+    let holdout_count = ((dataset.len() as f32) * 0.15).round().max(4.0) as usize;
+    let split = dataset.len().saturating_sub(holdout_count).max(8);
+    let train_slice = &dataset[..split];
+    let holdout_slice = &dataset[split..];
+
+    let staging_path = output_path.with_extension("staging.safetensors");
+    let _ = train_and_export(train_slice, &staging_path, cfg, verbose)?;
+
+    let (new_model, _) = crate::weights::load_safetensors(&staging_path)?;
+    let identity_val = eval_identity_on_slice(holdout_slice);
+    let new_val = eval_model_on_slice(&new_model, holdout_slice, cfg.model.action_dim);
+
+    let old_val = if output_path.is_file() {
+        crate::weights::load_safetensors(output_path)
+            .ok()
+            .filter(|(m, _)| {
+                m.cfg.embed_dim == cfg.model.embed_dim && m.cfg.action_dim == cfg.model.action_dim
+            })
+            .map(|(m, _)| eval_model_on_slice(&m, holdout_slice, m.cfg.action_dim))
+    } else {
+        None
+    };
+
+    let beats_identity = new_val < identity_val;
+    let beats_old = old_val.map(|ov| new_val < ov).unwrap_or(true);
+    let promoted = beats_identity && beats_old;
+
+    let mut backup_path_str: Option<String> = None;
+    let reason = if promoted {
+        if output_path.is_file() {
+            let bak = output_path.with_file_name("latent_predictor_v3.backup.safetensors");
+            std::fs::copy(output_path, &bak)
+                .map_err(|e| format!("failed to backup old v3 weights: {e}"))?;
+            backup_path_str = Some(bak.display().to_string());
+        }
+        std::fs::rename(&staging_path, output_path).or_else(|_| {
+            std::fs::copy(&staging_path, output_path)?;
+            std::fs::remove_file(&staging_path)
+        }).map_err(|e| format!("failed to promote staging weights: {e}"))?;
+        format!(
+            "PROMOTED: new ({new_val:.5}) beat identity ({identity_val:.5}) and old ({})",
+            old_val
+                .map(|v| format!("{v:.5}"))
+                .unwrap_or_else(|| "none".into())
+        )
+    } else {
+        let _ = std::fs::remove_file(&staging_path);
+        if !beats_identity {
+            format!("REJECTED: new ({new_val:.5}) did not beat identity baseline ({identity_val:.5})")
+        } else {
+            format!(
+                "REJECTED: new ({new_val:.5}) did not beat old model ({:.5})",
+                old_val.unwrap_or(0.0)
+            )
+        }
+    };
+
+    Ok(PromotionReport {
+        total_samples: dataset.len(),
+        train_samples: train_slice.len(),
+        holdout_samples: holdout_slice.len(),
+        identity_val_loss: (identity_val * 100_000.0).round() / 100_000.0,
+        old_model_val_loss: old_val.map(|v| (v * 100_000.0).round() / 100_000.0),
+        new_model_val_loss: (new_val * 100_000.0).round() / 100_000.0,
+        promoted,
+        reason,
+        backup_path: backup_path_str,
+        output_path: output_path.display().to_string(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::npz::augment_dataset_if_needed;
+
+    #[test]
+    fn chronological_promotion_gate_checks_identity_and_old_model() {
+        let cfg = TrainConfig {
+            model: PredictorConfig {
+                embed_dim: 32,
+                action_dim: crate::action::ACTION_DIM,
+                hidden_dim: 32,
+                mlp_dim: 48,
+                num_blocks: 2,
+                sigreg_dim: 16,
+            },
+            epochs: 70,
+            batch_size: 16,
+            lr: 4e-3,
+            lambda_sigreg: 0.02,
+            sigreg_num_proj: 32,
+            ..TrainConfig::default()
+        };
+        let ds = augment_dataset_if_needed(Vec::new(), 140, 32, 999);
+        let out = std::env::temp_dir().join("yu_jepa_chrono_gate_test.safetensors");
+        let _ = std::fs::remove_file(&out);
+        let rep = train_and_promote_chronological(&ds, &out, &cfg, false)
+            .expect("chronological train should succeed");
+        assert_eq!(rep.train_samples + rep.holdout_samples, 140);
+        assert!(rep.promoted, "first trained model should beat identity: {:?}", rep);
+        assert!(rep.new_model_val_loss < rep.identity_val_loss);
+        assert!(out.is_file());
+        let _ = std::fs::remove_file(&out);
+        let _ = std::fs::remove_file(out.with_file_name("latent_predictor_v3.backup.safetensors"));
+    }
 
     #[test]
     fn pure_rust_training_converges_and_separates_anomalies() {
