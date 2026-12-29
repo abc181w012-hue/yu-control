@@ -79,7 +79,11 @@ def train_jepa_v2(
     z_post = np.stack([_l2(np.asarray(r["z_post"], dtype=np.float32)) for r in dataset], axis=0)
     a_vec = np.stack([encode_action_vector(str(r.get("action") or "")) for r in dataset], axis=0).astype(np.float32)
 
-    # 85/15 train/val split
+    # Deterministic shuffled 85/15 train/val split so all desktop layouts appear in both splits
+    perm = np.random.default_rng(20261229).permutation(len(dataset))
+    z_pre = z_pre[perm]
+    z_post = z_post[perm]
+    a_vec = a_vec[perm]
     split = max(16, int(len(dataset) * 0.85))
     t_pre_tr = torch.from_numpy(z_pre[:split]).to(device)
     t_act_tr = torch.from_numpy(a_vec[:split]).to(device)
