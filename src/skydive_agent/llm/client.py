@@ -118,12 +118,13 @@ class UnifiedDualModeLLM:
 
     def _build_http_client(self) -> httpx.AsyncClient:
         sys_proxy = _resolve_system_proxy(self.cfg.base_url)
+        read_s = min(float(self.cfg.timeout_s), 20.0)
         client_kwargs: dict[str, Any] = {
-            "timeout": httpx.Timeout(self.cfg.timeout_s, connect=4.0),
-            # Disable idle keepalive reuse when going through local HTTP proxy to avoid half-closed TLS ConnectError
+            "timeout": httpx.Timeout(read_s, connect=4.0, write=10.0, pool=5.0),
+            # Short keepalive prevents reusing NAT-dropped/half-open TLS sockets after minutes of idle
             "limits": httpx.Limits(
                 max_keepalive_connections=0 if sys_proxy else 4,
-                keepalive_expiry=15.0,
+                keepalive_expiry=8.0,
             ),
         }
         if sys_proxy:
@@ -132,14 +133,15 @@ class UnifiedDualModeLLM:
         return httpx.AsyncClient(**client_kwargs)
 
     async def _reset_http_client(self) -> None:
-        if not self._owns_client:
-            return
         old = self._client
+        was_owner = self._owns_client
         self._client = self._build_http_client()
-        try:
-            await old.aclose()
-        except Exception:
-            pass
+        self._owns_client = True
+        if was_owner:
+            try:
+                await old.aclose()
+            except Exception:
+                pass
 
     def for_session(self, session_id: str) -> "UnifiedDualModeLLM":
         """Create a lightweight session-isolated client sharing the underlying HTTP pool."""
@@ -663,8 +665,15 @@ class UnifiedDualModeLLM:
                         self.last_usage = self._anthropic_usage(raw_usage)
                     break
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError, httpx.ReadTimeout) as exc:
-                if not yielded_any and self._activate_fallback(type(exc).__name__):
-                    continue
+                if not yielded_any:
+                    if self._activate_fallback(type(exc).__name__):
+                        await self._reset_http_client()
+                        continue
+                    if attempt < 2:
+                        print(f"[LLM RETRY] anthropic {type(exc).__name__} on attempt {attempt + 1}, rebuilding pool...", flush=True)
+                        await self._reset_http_client()
+                        await asyncio.sleep(0.1)
+                        continue
                 raise
 
     async def reflect_low_thinking(self, messages: list[dict[str, Any]]) -> LLMCallResult:

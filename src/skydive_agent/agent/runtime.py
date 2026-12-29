@@ -719,7 +719,12 @@ class SkyDiveRuntime:
             if self.is_pure_stop_command(goal):
                 await self.stop_current(reason="voice_revoke")
                 return {"status": "stopped", "goal": goal, "source": source, "reason": "voice_revoke"}
-            if (
+            stalled_s = time.monotonic() - float(getattr(self, "_last_progress_at", time.monotonic()))
+            if stalled_s >= 22.0:
+                print(f"[WATCHDOG] Active task stalled for {stalled_s:.1f}s; preempting for {goal!r}", flush=True)
+                await self.stop_current(reason="stalled_watchdog")
+                active_running = False
+            elif (
                 self.cfg.agent.queue_commands_while_running
                 and interrupt is not True
                 and not wait
@@ -747,6 +752,7 @@ class SkyDiveRuntime:
         self._live_speech_event.clear()
         self._current_goal = goal
         self._state = "running"
+        self._last_progress_at = time.monotonic()
         self.history.log_user_input(goal, source=source)
         await self._emit("input.accepted", source=source, text=goal)
         self._active_task = asyncio.create_task(self._run_goal(goal, source=source))
@@ -1609,6 +1615,7 @@ class SkyDiveRuntime:
                         cmd_queue.put_nowait(instant_clear)
                     else:
                         async for delta in self.llm.stream_fast_action(action_messages):
+                            self._last_progress_at = time.monotonic()
                             if self._cancel_event.is_set():
                                 break
                             raw_chunks.append(delta)
