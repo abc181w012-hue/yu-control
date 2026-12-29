@@ -1726,3 +1726,29 @@ def test_windows_pixel_mapping_preserves_identity_and_corners():
     assert map_windows_coords(-10, 800, frame=frame, primary_bounds=bounds) == (-2560, 1449)
     tiny = ScreenFrame(jpeg_bytes=b"", width=1, height=1)
     assert map_windows_coords(0, 0, frame=tiny, primary_bounds=bounds) == (-2560, 10)
+def test_windows_hotkey_ctrl_s_holds_modifier_around_key_press(monkeypatch) -> None:
+    import asyncio
+    from skydive_agent.actions import windows_executor as we
+    from skydive_agent.types import ActionCommand
+
+    sent_seq: list[tuple[int, bool]] = []
+    ex = we.WindowsExecutor()
+    monkeypatch.setattr(we, "check_windows_uipi_target", lambda *_a, **_kw: (True, "ok"))
+    monkeypatch.setattr(we.time, "sleep", lambda _s: None)
+
+    def _capture(items: list) -> None:
+        for inp in items:
+            ki = inp.u.ki
+            sent_seq.append((int(ki.wVk), bool(ki.dwFlags & we.KEYEVENTF_KEYUP)))
+
+    monkeypatch.setattr(ex, "_send_inputs", _capture)
+    cmd = ActionCommand(verb="hotkey", args={"keys": ["ctrl", "s"]}, raw="hotkey ctrl+s")
+    res = asyncio.run(ex.execute(cmd, None))
+    assert res.ok is True
+    # Strict order: Ctrl down -> S down -> S up -> Ctrl up
+    assert sent_seq == [
+        (0x11, False),
+        (ord("S"), False),
+        (ord("S"), True),
+        (0x11, True),
+    ]

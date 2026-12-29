@@ -1137,11 +1137,17 @@ class WindowsExecutor:
         flags = KEYEVENTF_KEYUP if up else 0
         if vk in EXTENDED_VKS:
             flags |= KEYEVENTF_EXTENDEDKEY
+        scan = 0
+        if sys.platform == "win32":
+            try:
+                scan = int(ctypes.windll.user32.MapVirtualKeyW(vk, 0)) & 0xFFFF  # type: ignore[attr-defined]
+            except Exception:
+                scan = 0
         inp = _INPUT()
         inp.type = INPUT_KEYBOARD
         inp.u.ki = _KEYBDINPUT(
             wVk=vk,
-            wScan=0,
+            wScan=scan,
             dwFlags=flags,
             time=0,
             dwExtraInfo=SYNTHETIC_WIN_TAG,
@@ -1359,6 +1365,9 @@ class WindowsExecutor:
                 self._send_inputs(events[idx : idx + 64])
                 if idx + 64 < len(events):
                     time.sleep(0.008)
+            if events:
+                # Brief settle so a back-to-back `hotkey ctrl+s` never races an in-flight KEYEVENTF_UNICODE burst
+                time.sleep(0.015)
             return
 
         if verb in ("press", "hotkey"):
@@ -1375,12 +1384,31 @@ class WindowsExecutor:
             if not vks and len(raw_keys) == 1:
                 self._send_inputs(self._unicode_inputs(raw_keys[0]))
                 return
+            # Send modifier-down + key-down + key-up + modifier-up in a single atomic batch
+            # (with a brief hold for combo shortcuts like ctrl+s so WinUI3/Notepad 11 registers it).
+            mod_vks = {0x10, 0x11, 0x12, 0x5B, 0x5C, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5}
+            mods = [vk for vk in vks if vk in mod_vks]
+            non_mods = [vk for vk in vks if vk not in mod_vks]
+            if in_combo and mods and non_mods:
+                down_batch = [self._vk_input(vk, up=False) for vk in mods]
+                self._send_inputs(down_batch)
+                time.sleep(0.025)
+                try:
+                    for vk in non_mods:
+                        self._send_inputs([self._vk_input(vk, up=False)])
+                        time.sleep(0.03)
+                        self._send_inputs([self._vk_input(vk, up=True)])
+                        time.sleep(0.015)
+                finally:
+                    up_batch = [self._vk_input(vk, up=True) for vk in reversed(mods)]
+                    self._send_inputs(up_batch)
+                return
             pressed: list[int] = []
             try:
                 for vk in vks:
                     self._send_inputs([self._vk_input(vk, up=False)])
                     pressed.append(vk)
-                    time.sleep(0.006)
+                    time.sleep(0.015 if in_combo else 0.006)
             finally:
                 for vk in reversed(pressed):
                     self._send_inputs([self._vk_input(vk, up=True)])
