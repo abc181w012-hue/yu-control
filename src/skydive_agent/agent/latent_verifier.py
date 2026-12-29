@@ -223,6 +223,7 @@ class LatentStateVerifier:
             )
         g_dist = _cosine_distance(emb_pre.global_vec, emb_post.global_vec)
         l_dist: float | None = None
+        self.last_focus_patch_pair: tuple[np.ndarray, np.ndarray] | None = None
 
         if (
             focus_norm_xy is not None
@@ -241,6 +242,10 @@ class LatentStateVerifier:
             p2 = emb_post.patch_grid[y0:y1, x0:x1]
             sims = np.sum(p1 * p2, axis=-1)
             l_dist = float(max(0.0, min(2.0, 1.0 - float(np.mean(sims)))))
+            v1 = self.extract_focus_patch_vec(emb_pre.patch_grid, focus_norm_xy)
+            v2 = self.extract_focus_patch_vec(emb_post.patch_grid, focus_norm_xy)
+            if v1 is not None and v2 is not None:
+                self.last_focus_patch_pair = (v1, v2)
 
         eff = max(g_dist, l_dist) if l_dist is not None else g_dist
         delta = LatentDelta(
@@ -252,6 +257,27 @@ class LatentStateVerifier:
             elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
         )
         return delta, emb_pre.global_vec, emb_post.global_vec
+
+    @staticmethod
+    def extract_focus_patch_vec(
+        patch_grid: np.ndarray | None,
+        focus_norm_xy: tuple[float, float] | None,
+    ) -> np.ndarray | None:
+        """Extract an L2-normalized 384-dim mean vector over the 3x3 DINOv2 patch neighborhood around (nx, ny)."""
+        if patch_grid is None or focus_norm_xy is None or patch_grid.ndim != 3:
+            return None
+        gh, gw = patch_grid.shape[:2]
+        if gh <= 0 or gw <= 0:
+            return None
+        nx = max(0.0, min(0.999, float(focus_norm_xy[0])))
+        ny = max(0.0, min(0.999, float(focus_norm_xy[1])))
+        cx = int(nx * gw)
+        cy = int(ny * gh)
+        y0, y1 = max(0, cy - 1), min(gh, cy + 2)
+        x0, x1 = max(0, cx - 1), min(gw, cx + 2)
+        mean_vec = np.mean(patch_grid[y0:y1, x0:x1], axis=(0, 1)).astype(np.float32)
+        norm = float(np.linalg.norm(mean_vec))
+        return mean_vec / max(norm, 1e-8)
 
     def compare_frames(
         self,

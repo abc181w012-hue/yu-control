@@ -56,6 +56,8 @@ class TrajectoryStore:
         effective_distance: float,
         backend: str,
         source_key: str | None = None,
+        pre_patch_vec: np.ndarray | None = None,
+        post_patch_vec: np.ndarray | None = None,
     ) -> str | None:
         try:
             self.vectors_dir.mkdir(parents=True, exist_ok=True)
@@ -67,11 +69,14 @@ class TrajectoryStore:
                 self._seq_counter += 1
                 sample_id = f"tr_{ts_ms}_{step}_{self._seq_counter}"
                 vec_path = self.vectors_dir / f"{sample_id}.npz"
-            np.savez_compressed(
-                vec_path,
-                z_pre=np.asarray(pre_vec, dtype=np.float16),
-                z_post=np.asarray(post_vec, dtype=np.float16),
-            )
+            payload: dict[str, Any] = {
+                "z_pre": np.asarray(pre_vec, dtype=np.float16),
+                "z_post": np.asarray(post_vec, dtype=np.float16),
+            }
+            if pre_patch_vec is not None and post_patch_vec is not None:
+                payload["z_patch_pre"] = np.asarray(pre_patch_vec, dtype=np.float16)
+                payload["z_patch_post"] = np.asarray(post_patch_vec, dtype=np.float16)
+            np.savez_compressed(vec_path, **payload)
             record: dict[str, Any] = {
                 "id": sample_id,
                 "ts": round(time.time(), 3),
@@ -123,6 +128,9 @@ class TrajectoryStore:
                 with np.load(vec_file) as data:
                     meta["z_pre"] = np.asarray(data["z_pre"], dtype=np.float32)
                     meta["z_post"] = np.asarray(data["z_post"], dtype=np.float32)
+                    if "z_patch_pre" in data and "z_patch_post" in data:
+                        meta["z_patch_pre"] = np.asarray(data["z_patch_pre"], dtype=np.float32)
+                        meta["z_patch_post"] = np.asarray(data["z_patch_post"], dtype=np.float32)
                 rows.append(meta)
             except Exception:
                 continue

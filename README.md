@@ -18,7 +18,7 @@
 [![License](https://img.shields.io/badge/License-Apache%202.0-475569?style=flat-square)](LICENSE)
 
 <p>
-  <strong>English</strong> &nbsp;|&nbsp; <a href="README.zh-CN.md">简体中文</a> &nbsp;|&nbsp; <a href="docs/ARCHITECTURE.md">Architecture</a> &nbsp;|&nbsp; <a href="SECURITY.md">Security</a> &nbsp;|&nbsp; <a href="CHANGELOG.md">Changelog</a> &nbsp;|&nbsp; <a href="docs/ROADMAP.md">Roadmap</a>
+  <strong>English</strong> &nbsp;|&nbsp; <a href="README.zh-CN.md">简体中文</a> &nbsp;|&nbsp; <a href="docs/JINGLING_PLAN.md">Project Jingling</a> &nbsp;|&nbsp; <a href="docs/ARCHITECTURE.md">Architecture</a> &nbsp;|&nbsp; <a href="SECURITY.md">Security</a> &nbsp;|&nbsp; <a href="CHANGELOG.md">Changelog</a> &nbsp;|&nbsp; <a href="docs/ROADMAP.md">Roadmap</a>
 </p>
 
 </div>

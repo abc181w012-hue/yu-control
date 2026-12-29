@@ -18,7 +18,7 @@
 [![License](https://img.shields.io/badge/License-Apache%202.0-475569?style=flat-square)](LICENSE)
 
 <p>
-  <a href="README.md">English</a> &nbsp;|&nbsp; <strong>简体中文</strong> &nbsp;|&nbsp; <a href="docs/ARCHITECTURE.md">架构白皮书</a> &nbsp;|&nbsp; <a href="SECURITY.md">安全模型</a> &nbsp;|&nbsp; <a href="CHANGELOG.md">更新日志</a> &nbsp;|&nbsp; <a href="docs/ROADMAP.md">路线图</a>
+  <a href="README.md">English</a> &nbsp;|&nbsp; <strong>简体中文</strong> &nbsp;|&nbsp; <a href="docs/JINGLING_PLAN.md">鲸灵计划</a> &nbsp;|&nbsp; <a href="docs/ARCHITECTURE.md">架构白皮书</a> &nbsp;|&nbsp; <a href="SECURITY.md">安全模型</a> &nbsp;|&nbsp; <a href="CHANGELOG.md">更新日志</a> &nbsp;|&nbsp; <a href="docs/ROADMAP.md">路线图</a>
 </p>
 
 </div>

@@ -937,7 +937,22 @@ class SkyDiveRuntime:
             )
             threshold = max(0.005, float(getattr(self.cfg.agent, "jepa_surprise_threshold", 0.03)))
             if surprise is not None and surprise > threshold:
-                return True
+                # G2 cross-layout OOD guard: if the clicked 3x3 local DINOv2 patch clearly flipped
+                # (>=3x stronger than global drift) while the global scene stayed calm (<0.03),
+                # suppress false-positive Reflector triggers on unseen UI layouts.
+                if (
+                    delta.local_distance is not None
+                    and delta.local_distance >= 0.012
+                    and delta.local_distance >= delta.global_distance * 3.0
+                    and delta.global_distance < 0.03
+                ):
+                    print(
+                        f"[JEPA-GATE] OOD-suppressed surprise={surprise:.4f} (th={threshold:.3f}) "
+                        f"local={delta.local_distance:.4f} global={delta.global_distance:.4f}",
+                        flush=True,
+                    )
+                else:
+                    return True
         # 语义变化清晰时返回 False 允许跳过慢速 Reflector；变化微弱时返回 True 触发反思纠偏
         return not delta.meaningful_change
 
@@ -979,6 +994,7 @@ class SkyDiveRuntime:
             )
             if z_pre is None or z_post is None:
                 return False
+            patch_pair = getattr(self.latent_verifier, "last_focus_patch_pair", None)
             sid = await asyncio.to_thread(
                 self.trajectory_store.record_transition,
                 goal=goal,
@@ -989,6 +1005,8 @@ class SkyDiveRuntime:
                 post_vec=z_post,
                 effective_distance=latent_delta.effective_distance,
                 backend=latent_delta.backend,
+                pre_patch_vec=patch_pair[0] if patch_pair else None,
+                post_patch_vec=patch_pair[1] if patch_pair else None,
             )
             return sid is not None
         except Exception:
@@ -1957,6 +1975,7 @@ class SkyDiveRuntime:
                     ):
                         gui_act = self._last_real_gui_result(burst_action_results)
                         if gui_act is not None:
+                            patch_pair = getattr(self.latent_verifier, "last_focus_patch_pair", None)
                             await asyncio.to_thread(
                                 self.trajectory_store.record_transition,
                                 goal=goal,
@@ -1967,6 +1986,8 @@ class SkyDiveRuntime:
                                 post_vec=z_post,
                                 effective_distance=latent_delta.effective_distance,
                                 backend=latent_delta.backend,
+                                pre_patch_vec=patch_pair[0] if patch_pair else None,
+                                post_patch_vec=patch_pair[1] if patch_pair else None,
                             )
                     if (
                         self.cfg.agent.latent_verify_skip_reflector

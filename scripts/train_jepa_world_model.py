@@ -69,6 +69,7 @@ def train_jepa_v2(
     hidden_dim: int = 512,
     temperature: float = 0.15,
     arch: str = "residual_mlp",
+    balanced_groups: bool = False,
 ) -> dict[str, Any]:
     import torch
     import torch.nn as nn
@@ -78,16 +79,33 @@ def train_jepa_v2(
     z_pre = np.stack([_l2(np.asarray(r["z_pre"], dtype=np.float32)) for r in dataset], axis=0)
     z_post = np.stack([_l2(np.asarray(r["z_post"], dtype=np.float32)) for r in dataset], axis=0)
     a_vec = np.stack([encode_action_vector(str(r.get("action") or "")) for r in dataset], axis=0).astype(np.float32)
+    goals = [str(r.get("goal") or "default").strip() or "default" for r in dataset]
 
     # Deterministic shuffled 85/15 train/val split so all desktop layouts appear in both splits
     perm = np.random.default_rng(20261229).permutation(len(dataset))
     z_pre = z_pre[perm]
     z_post = z_post[perm]
     a_vec = a_vec[perm]
+    goals_perm = [goals[int(i)] for i in perm]
     split = max(16, int(len(dataset) * 0.85))
     t_pre_tr = torch.from_numpy(z_pre[:split]).to(device)
     t_act_tr = torch.from_numpy(a_vec[:split]).to(device)
     t_post_tr = torch.from_numpy(z_post[:split]).to(device)
+
+    # Damped inverse-sqrt group weights clamped to [0.25, 4.0] so minority layouts
+    # get boosted without letting 1-sample singleton goals distort the loss landscape.
+    tr_goals = goals_perm[:split]
+    group_counts: dict[str, int] = {}
+    for g in tr_goals:
+        group_counts[g] = group_counts.get(g, 0) + 1
+    if balanced_groups and len(group_counts) > 1:
+        raw_w = np.array([1.0 / np.sqrt(max(1, group_counts[g])) for g in tr_goals], dtype=np.float32)
+        raw_w = raw_w / max(float(raw_w.mean()), 1e-8)
+        raw_w = np.clip(raw_w, 0.25, 4.0)
+        raw_w = raw_w / max(float(raw_w.mean()), 1e-8)
+        t_weights_tr = torch.from_numpy(raw_w).to(device)
+    else:
+        t_weights_tr = torch.ones(split, dtype=torch.float32, device=device)
 
     t_pre_va = torch.from_numpy(z_pre[split:]).to(device)
     t_act_va = torch.from_numpy(a_vec[split:]).to(device)
@@ -139,7 +157,8 @@ def train_jepa_v2(
     for _ in range(epochs):
         opt.zero_grad()
         pred = model(t_pre_tr, t_act_tr)
-        cos_loss = (1.0 - (pred * t_post_tr).sum(dim=-1)).mean()
+        per_sample_cos = 1.0 - (pred * t_post_tr).sum(dim=-1)
+        cos_loss = (per_sample_cos * t_weights_tr).mean()
         if use_mlp:
             loss = cos_loss
             final_nce = 0.0
@@ -193,6 +212,8 @@ def train_jepa_v2(
         "onnx_path": str(output_path),
         "onnx_size_kb": round(output_path.stat().st_size / 1024.0, 1),
         "cpu_infer_ms": round(p0.elapsed_ms, 3) if p0 else None,
+        "balanced_groups": balanced_groups,
+        "group_count": len(group_counts),
     }
 
 
@@ -202,6 +223,7 @@ def main() -> None:
     parser.add_argument("--epochs", type=int, default=120)
     parser.add_argument("--hidden-dim", type=int, default=512)
     parser.add_argument("--min-samples", type=int, default=256)
+    parser.add_argument("--balanced-groups", action="store_true", help="Apply inverse-frequency group weighting by goal")
     parser.add_argument(
         "--out",
         type=str,
@@ -218,6 +240,7 @@ def main() -> None:
         epochs=args.epochs,
         hidden_dim=args.hidden_dim,
         arch=args.arch,
+        balanced_groups=args.balanced_groups,
     )
     report["arch"] = args.arch
     report["real_trajectories"] = len(real_records)

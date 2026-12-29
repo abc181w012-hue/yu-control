@@ -22,6 +22,17 @@ use crate::winrt_ocr::extract_som_markers_from_jpeg;
 
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 
+const MCP_SERVER_INSTRUCTIONS: &str = "\
+yu-control is the local Windows desktop-control MCP server for this machine (desktop_observe, desktop_act, desktop_verify_latent, desktop_macro, desktop_watch_check, desktop_memory_search, plus CAD/canvas/Office helpers).
+
+Workflow rules:
+1. Observe before acting: call desktop_observe first. It returns @uN (IUIAutomation) and @tN (WinRT OCR) anchors; pass these handles to desktop_act, for example command=\"click @u3\". Handles are snapshots and become stale after any screen change — call desktop_observe again instead of reusing an old handle.
+2. desktop_observe is text-first and defaults include_image=false to save tokens. Set include_image=true only when you truly need pixels (layout, colour, verification); use desktop_verify_latent for numeric visual-change evidence instead.
+3. desktop_act changes state: use dry_run=true or a single small action first. After a visually meaningful action, pass the same action text to desktop_verify_latent to read DINOv2 drift; when a local latent predictor is installed, jepa_surprise/jepa_anomalous (calibrated gate 0.03) compare the result with the learned expectation. A large surprise means \"unexpected — look again\".
+4. Read-only / cheap: desktop_watch_check, desktop_memory_search. desktop_macro defaults to preview only; set execute=true only after the preview matches.
+5. File-producing helpers: cad_generate_dxf, canvas_draw_svg, canvas_trace_image, office_create_ppt/doc/excel. Confirm the path and expect an on-disk artifact.
+6. Always cite actual tool outputs; never assume an action succeeded without observing the result.";
+
 struct McpState {
     dxgi_slot: Option<DxgiScreenCapturer>,
     last_frame_jpg: Option<Vec<u8>>,
@@ -48,7 +59,14 @@ fn tool_definitions() -> Value {
     json!([
         {
             "name": "desktop_observe",
+            "title": "Observe desktop (UIA + OCR anchors)",
             "description": "Capture the current Windows desktop via DXGI/GDI and extract structured IUIAutomation controls (@u1..) and zero-VRAM WinRT OCR text anchors (@t1..).",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -70,7 +88,14 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "desktop_act",
+            "title": "Act on desktop",
             "description": "Execute a Windows desktop action (supports @uN / @tN handles from desktop_observe, e.g. 'click @u3', or raw wire commands like 'click 640 360', 'type \"hello\"', 'hotkey ctrl+s', 'press enter'). Enforces Rust high-risk safety gate by default.",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "idempotentHint": false,
+                "openWorldHint": true
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -92,7 +117,14 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "desktop_verify_latent",
+            "title": "Verify latent state",
             "description": "Capture a post-action frame and compute zero-VRAM DINOv2-small semantic drift (and Mini-JEPA surprise when latent_predictor.onnx is installed) against the last observed frame.",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -105,7 +137,14 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "desktop_macro",
+            "title": "Match or run local macro",
             "description": "Match or execute a zero-VLM local macro recorded by yu-control.",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "idempotentHint": false,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -123,7 +162,14 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "desktop_watch_check",
+            "title": "Watch screen keywords",
             "description": "Zero-token visual sentinel check: inspect foreground window title and WinRT OCR text for any target keywords.",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -138,7 +184,14 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "cad_generate_dxf",
+            "title": "Generate DXF CAD drawing",
             "description": "Generate a millimeter-accurate AC1009 DXF CAD drawing natively in Rust (zero Python dependency) from structured layers and geometric entities (line, rect, circle, arc, polyline, text).",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -156,7 +209,14 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "canvas_draw_svg",
+            "title": "Draw SVG on screen",
             "description": "Parse standard <svg> markup (Bezier C/Q paths, circles, rects, polygons) and smoothly draw it onto a screen canvas rectangle via Win32 SendInput, also saving the .svg file.",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "idempotentHint": false,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -172,7 +232,14 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "canvas_trace_image",
+            "title": "Vectorize image into strokes",
             "description": "Pure-Rust image-to-strokes vectorizer (Canny + Zhang-Suen skeleton thinning + Douglas-Peucker + Chaikin smooth). Converts any illustration/photo into ordered vector strokes, saves .svg/.jpg, and optionally traces onto a screen canvas.",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "idempotentHint": false,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -190,7 +257,14 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "desktop_memory_search",
+            "title": "Search desktop memory",
             "description": "Search local pure-Rust desktop long-horizon memory (window titles, OCR snippets, and DINOv2 visual vectors) with zero cloud API cost.",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -203,7 +277,14 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "office_create_ppt",
+            "title": "Create PowerPoint deck",
             "description": "Generate a styled 16:9 PowerPoint (.pptx) + interactive HTML deck supporting 6 commercial layouts (cover, metrics, two_column, timeline, table, bullets) and 3 themes (obsidian, executive, editorial).",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -215,7 +296,14 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "office_create_doc",
+            "title": "Create Word document",
             "description": "Generate a structured Word (.docx) + Markdown (.md) report/article with executive summary, headings, paragraphs, bullets, and tables.",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -227,7 +315,14 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "office_create_excel",
+            "title": "Create Excel workbook",
             "description": "Generate a styled Excel (.xlsx) workbook with frozen headers, zebra rows, auto-widths, native formulas, and embedded charts.",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -730,8 +825,11 @@ fn handle_jsonrpc_message(req: &Value, state: &mut McpState) -> Option<Value> {
                 },
                 "serverInfo": {
                     "name": "yu-control",
+                    "title": "yu-control Desktop",
+                    "description": "Local Windows desktop control: screen observation, UIA/OCR anchors, actions, latent verification and Office/CAD helpers.",
                     "version": env!("CARGO_PKG_VERSION")
-                }
+                },
+                "instructions": MCP_SERVER_INSTRUCTIONS
             }
         })),
         "notifications/initialized" => None,
@@ -817,11 +915,21 @@ mod tests {
         let init_resp = handle_jsonrpc_message(&init_req, &mut state).expect("init response");
         assert_eq!(init_resp["result"]["protocolVersion"], MCP_PROTOCOL_VERSION);
         assert_eq!(init_resp["result"]["serverInfo"]["name"], "yu-control");
+        assert_eq!(init_resp["result"]["serverInfo"]["title"], "yu-control Desktop");
+        let instructions = init_resp["result"]["instructions"].as_str().unwrap_or("");
+        assert!(instructions.contains("desktop_observe"));
+        assert!(instructions.contains("jepa_surprise"));
 
         let list_req = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
         let list_resp = handle_jsonrpc_message(&list_req, &mut state).expect("tools/list response");
         let tools = list_resp["result"]["tools"].as_array().expect("tools array");
         assert_eq!(tools.len(), 12);
+        for t in tools {
+            assert!(t["title"].as_str().is_some_and(|s| !s.is_empty()));
+            assert!(t["annotations"].is_object());
+        }
+        assert_eq!(tools[0]["annotations"]["readOnlyHint"], true);
+        assert_eq!(tools[1]["annotations"]["destructiveHint"], true);
     }
 
     #[test]
