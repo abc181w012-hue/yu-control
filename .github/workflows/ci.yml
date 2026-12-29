@@ -29,15 +29,29 @@ jobs:
       - name: Cache Cargo registry and target
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: windows/yu-island
+          workspaces: |
+            windows/yu-island
+            windows/yu-jepa-train
 
-      - name: Run Clippy (deny warnings)
+      - name: Run Clippy (yu-island, deny warnings)
         run: cargo clippy --all-targets -- -D warnings
 
-      - name: Run Rust unit tests
+      - name: Run Rust unit tests (yu-island)
         run: cargo test --verbose
 
-      - name: Verify Release build
+      - name: Verify Release build (yu-island)
+        run: cargo build --release
+
+      - name: Run Clippy (yu-jepa-train, deny warnings)
+        working-directory: windows/yu-jepa-train
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run Rust unit tests (yu-jepa-train)
+        working-directory: windows/yu-jepa-train
+        run: cargo test --verbose
+
+      - name: Verify Release build (yu-jepa-train)
+        working-directory: windows/yu-jepa-train
         run: cargo build --release
 
   python-brain:
