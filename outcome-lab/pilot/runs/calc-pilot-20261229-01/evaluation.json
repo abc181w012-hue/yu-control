@@ -1,0 +1,309 @@
+{
+  "run": "calc-pilot-20261229-01",
+  "app": "Windows Calculator (standard mode)",
+  "n_steps": 41,
+  "label_counts": {
+    "success": 32,
+    "no_effect": 6,
+    "unexpected": 3
+  },
+  "controlled": true,
+  "note": "Small controlled single-app pilot, not the target 2000-step multi-app benchmark.",
+  "rules": {
+    "B0_pixel_any_tiny": {
+      "description": "任一像素有任意差异（exact-same 的补集）就判成功",
+      "binary_tp_success": 32,
+      "binary_fn_success": 0,
+      "binary_fp_non_success": 7,
+      "binary_tn_non_success": 2,
+      "recall_success": 1.0,
+      "precision_called_success": 0.8205,
+      "specificity_non_success": 0.2222,
+      "no_effect_false_alarm": "4/6",
+      "unexpected_false_accept": "3/3",
+      "accuracy_3class": 0.8293,
+      "wrongly_called_success_ids": [
+        6,
+        7,
+        8,
+        9,
+        33,
+        38,
+        40
+      ],
+      "missed_success_ids": []
+    },
+    "B1_pixel_mean_gt_0.5": {
+      "description": "截图 RGB 平均绝对差 > 0.5 判成功",
+      "binary_tp_success": 27,
+      "binary_fn_success": 5,
+      "binary_fp_non_success": 3,
+      "binary_tn_non_success": 6,
+      "recall_success": 0.8438,
+      "precision_called_success": 0.9,
+      "specificity_non_success": 0.6667,
+      "no_effect_false_alarm": "0/6",
+      "unexpected_false_accept": "3/3",
+      "accuracy_3class": 0.8049,
+      "wrongly_called_success_ids": [
+        33,
+        38,
+        40
+      ],
+      "missed_success_ids": [
+        12,
+        18,
+        24,
+        32,
+        36
+      ]
+    },
+    "B2_pixel_frac_gt10_gt_0.005": {
+      "description": "最大通道差 > 10 的像素占比 > 0.5% 判成功",
+      "binary_tp_success": 9,
+      "binary_fn_success": 23,
+      "binary_fp_non_success": 2,
+      "binary_tn_non_success": 7,
+      "recall_success": 0.2812,
+      "precision_called_success": 0.8182,
+      "specificity_non_success": 0.7778,
+      "no_effect_false_alarm": "0/6",
+      "unexpected_false_accept": "2/3",
+      "accuracy_3class": 0.3659,
+      "wrongly_called_success_ids": [
+        33,
+        38
+      ],
+      "missed_success_ids": [
+        1,
+        2,
+        3,
+        4,
+        11,
+        12,
+        13,
+        16,
+        17,
+        18,
+        19,
+        22,
+        24,
+        25,
+        28,
+        29,
+        30,
+        31,
+        32,
+        35,
+        36,
+        37,
+        41
+      ]
+    },
+    "B3_uia_changed": {
+      "description": "UIA 可见状态签名有任何变化判成功",
+      "binary_tp_success": 32,
+      "binary_fn_success": 0,
+      "binary_fp_non_success": 3,
+      "binary_tn_non_success": 6,
+      "recall_success": 1.0,
+      "precision_called_success": 0.9143,
+      "specificity_non_success": 0.6667,
+      "no_effect_false_alarm": "0/6",
+      "unexpected_false_accept": "3/3",
+      "accuracy_3class": 0.9268,
+      "wrongly_called_success_ids": [
+        33,
+        38,
+        40
+      ],
+      "missed_success_ids": []
+    },
+    "B4_pixel_frac_or_uia": {
+      "description": "B2 或 B3 任一为真判成功",
+      "binary_tp_success": 32,
+      "binary_fn_success": 0,
+      "binary_fp_non_success": 3,
+      "binary_tn_non_success": 6,
+      "recall_success": 1.0,
+      "precision_called_success": 0.9143,
+      "specificity_non_success": 0.6667,
+      "no_effect_false_alarm": "0/6",
+      "unexpected_false_accept": "3/3",
+      "accuracy_3class": 0.9268,
+      "wrongly_called_success_ids": [
+        33,
+        38,
+        40
+      ],
+      "missed_success_ids": []
+    }
+  },
+  "score_summary_by_label": {
+    "success": {
+      "pixel_mean_abs": {
+        "min": 0.36548,
+        "median": 0.85399,
+        "max": 9.05777
+      },
+      "pixel_frac_gt10": {
+        "min": 0.00022,
+        "median": 0.00279,
+        "max": 0.25454
+      },
+      "pixel_p99": {
+        "min": 8.0,
+        "median": 9.0,
+        "max": 227.0
+      },
+      "uia_changed": "32/32"
+    },
+    "no_effect": {
+      "pixel_mean_abs": {
+        "min": 0.0,
+        "median": 0.26724,
+        "max": 0.36053
+      },
+      "pixel_frac_gt10": {
+        "min": 0.0,
+        "median": 0.0,
+        "max": 0.0
+      },
+      "pixel_p99": {
+        "min": 0.0,
+        "median": 9.0,
+        "max": 10.0
+      },
+      "uia_changed": "0/6"
+    },
+    "unexpected": {
+      "pixel_mean_abs": {
+        "min": 0.71395,
+        "median": 6.29151,
+        "max": 9.01948
+      },
+      "pixel_frac_gt10": {
+        "min": 0.00222,
+        "median": 0.22196,
+        "max": 0.25426
+      },
+      "pixel_p99": {
+        "min": 9.0,
+        "median": 226.0,
+        "max": 227.0
+      },
+      "uia_changed": "3/3"
+    }
+  },
+  "auc": {
+    "pixel_mean_abs": {
+      "success_vs_no_effect": 1.0,
+      "success_vs_all_non_success": 0.75
+    },
+    "pixel_frac_gt10": {
+      "success_vs_no_effect": 1.0,
+      "success_vs_all_non_success": 0.7569
+    },
+    "pixel_p99": {
+      "success_vs_no_effect": 0.6146,
+      "success_vs_all_non_success": 0.4826
+    }
+  },
+  "no_effect_rows": [
+    {
+      "step": 5,
+      "target": "清除",
+      "mean_abs": 0.0,
+      "frac_gt10": 0.0,
+      "changed_pixels": 0,
+      "uia_changed": false
+    },
+    {
+      "step": 6,
+      "target": "Backspace",
+      "mean_abs": 0.36053281351526967,
+      "frac_gt10": 0.0,
+      "changed_pixels": 11415,
+      "uia_changed": false
+    },
+    {
+      "step": 7,
+      "target": "正负",
+      "mean_abs": 0.3508039458916652,
+      "frac_gt10": 0.0,
+      "changed_pixels": 11428,
+      "uia_changed": false
+    },
+    {
+      "step": 8,
+      "target": "清除条目",
+      "mean_abs": 0.35525311595487036,
+      "frac_gt10": 0.0,
+      "changed_pixels": 11392,
+      "uia_changed": false
+    },
+    {
+      "step": 9,
+      "target": "记忆调用",
+      "mean_abs": 0.18367416858644928,
+      "frac_gt10": 0.0,
+      "changed_pixels": 5676,
+      "uia_changed": false
+    },
+    {
+      "step": 10,
+      "target": "标题栏空白处",
+      "mean_abs": 0.0,
+      "frac_gt10": 0.0,
+      "changed_pixels": 0,
+      "uia_changed": false
+    }
+  ],
+  "unexpected_rows": [
+    {
+      "step": 33,
+      "target": "平方根",
+      "before": {
+        "display": "-1",
+        "expression": ""
+      },
+      "after": {
+        "display": "无效输入",
+        "expression": "√(-1)"
+      },
+      "mean_abs": 6.29150688168232,
+      "frac_gt10": 0.22195995038100302,
+      "uia_changed": true
+    },
+    {
+      "step": 38,
+      "target": "等于",
+      "before": {
+        "display": "0",
+        "expression": "8 ÷"
+      },
+      "after": {
+        "display": "除数不能为零",
+        "expression": "8 ÷"
+      },
+      "mean_abs": 9.019483726150392,
+      "frac_gt10": 0.25426191741981213,
+      "uia_changed": true
+    },
+    {
+      "step": 40,
+      "target": "九",
+      "before": {
+        "display": "0",
+        "expression": ""
+      },
+      "after": {
+        "display": "9",
+        "expression": ""
+      },
+      "mean_abs": 0.713953570795676,
+      "frac_gt10": 0.0022186780081516924,
+      "uia_changed": true
+    }
+  ]
+}

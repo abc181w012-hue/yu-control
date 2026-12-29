@@ -224,6 +224,14 @@ python scripts/export_dinov2_onnx.py
 python scripts/train_jepa_world_model.py
 ```
 
+## 实验研究：Outcome Lab（动作结果判断）
+
+[`outcome-lab/`](outcome-lab/README.md) 是一套独立于核心运行时的可复现实验，研究“这一步操作是否达成意图”（`success` / `no_effect` / `unexpected`），而不是只看画面是否变化。
+
+- 当前包含 4 款受控 Windows 软件（计算器、画图、字符映射表、WinRAR 文件选择）的 256 步采集样本、独立标签/像素/UIA 审计、无训练基线与分层人工复核模板。
+- 只依赖通用变化信号的留一软件 MLP 探针未通过未见软件测试；逐软件动作条件化后置条件验证器在已见 schema 上达到 1.000，但这是人工规则的上界诊断，不是通用模型。
+- 因此该实验**尚未接入自动重试、反思门控或默认判断逻辑**，也不修改现有潜向量模型；是否接入必须以未见软件测试通过为前提。
+
 ---
 
 ## 协议与致谢

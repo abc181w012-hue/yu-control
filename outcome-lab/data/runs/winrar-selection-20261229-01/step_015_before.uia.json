@@ -1,0 +1,1219 @@
+{
+ "captured_at": 1798543307.3989906,
+ "foreground": {
+  "name": "winrar-sandbox (评估版本)",
+  "class": "WinRarWindow",
+  "type": "WindowControl",
+  "pid": 10704,
+  "process": "WinRAR.exe",
+  "hwnd": 2165448,
+  "rect": [
+   128,
+   128,
+   1568,
+   1003
+  ]
+ },
+ "nodes": [
+  {
+   "path": "0",
+   "type": "WindowControl",
+   "name": "winrar-sandbox (评估版本)",
+   "automation_id": "",
+   "class": "WinRarWindow",
+   "rect": [
+    128,
+    128,
+    1568,
+    1003
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "1",
+   "type": "PaneControl",
+   "name": "",
+   "automation_id": "15",
+   "class": "ReBarWindow32",
+   "rect": [
+    137,
+    191,
+    1559,
+    301
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "2",
+   "type": "PaneControl",
+   "name": "D:\\YuControl\\outcome-lab\\winrar-sandbox",
+   "automation_id": "16",
+   "class": "ComboBoxEx32",
+   "rect": [
+    192,
+    270,
+    1559,
+    299
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "3",
+   "type": "ComboBoxControl",
+   "name": "",
+   "automation_id": "16",
+   "class": "ComboBox",
+   "rect": [
+    192,
+    270,
+    1559,
+    299
+   ],
+   "enabled": true,
+   "offscreen": false,
+   "value": "D:\\YuControl\\outcome-lab\\winrar-sandbox",
+   "value_length": 39
+  },
+  {
+   "path": "4",
+   "type": "EditControl",
+   "name": "",
+   "automation_id": "16",
+   "class": "Edit",
+   "rect": [
+    220,
+    274,
+    1535,
+    294
+   ],
+   "enabled": true,
+   "offscreen": false,
+   "value": "D:\\YuControl\\outcome-lab\\winrar-sandbox",
+   "value_length": 39
+  },
+  {
+   "path": "5",
+   "type": "ButtonControl",
+   "name": "打开",
+   "automation_id": "DropDown",
+   "class": "",
+   "rect": [
+    1539,
+    271,
+    1558,
+    298
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "6",
+   "type": "ToolBarControl",
+   "name": "",
+   "automation_id": "13",
+   "class": "ToolbarWindow32",
+   "rect": [
+    148,
+    270,
+    177,
+    299
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "7",
+   "type": "ButtonControl",
+   "name": "向上",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    148,
+    270,
+    175,
+    296
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "8",
+   "type": "ToolBarControl",
+   "name": "",
+   "automation_id": "12",
+   "class": "ToolbarWindow32",
+   "rect": [
+    148,
+    193,
+    1559,
+    266
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "9",
+   "type": "ButtonControl",
+   "name": "添加",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    148,
+    193,
+    215,
+    265
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "10",
+   "type": "ButtonControl",
+   "name": "解压到",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    215,
+    193,
+    282,
+    265
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "11",
+   "type": "ButtonControl",
+   "name": "测试",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    282,
+    193,
+    349,
+    265
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "12",
+   "type": "ButtonControl",
+   "name": "查看",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    349,
+    193,
+    416,
+    265
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "13",
+   "type": "ButtonControl",
+   "name": "删除",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    416,
+    193,
+    483,
+    265
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "14",
+   "type": "ButtonControl",
+   "name": "查找",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    483,
+    193,
+    550,
+    265
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "15",
+   "type": "ButtonControl",
+   "name": "向导",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    550,
+    193,
+    617,
+    265
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "16",
+   "type": "ButtonControl",
+   "name": "信息",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    617,
+    193,
+    684,
+    265
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "17",
+   "type": "SeparatorControl",
+   "name": "",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    684,
+    193,
+    692,
+    265
+   ],
+   "enabled": false,
+   "offscreen": false
+  },
+  {
+   "path": "18",
+   "type": "ButtonControl",
+   "name": "修复",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    692,
+    193,
+    759,
+    265
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "19",
+   "type": "StatusBarControl",
+   "name": "",
+   "automation_id": "14",
+   "class": "msctls_statusbar32",
+   "rect": [
+    137,
+    965,
+    1559,
+    994
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "20",
+   "type": "TextControl",
+   "name": "",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    137,
+    967,
+    189,
+    994
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "21",
+   "type": "TextControl",
+   "name": "已经选择 20 字节(1 个文件)",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    191,
+    967,
+    874,
+    994
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "22",
+   "type": "TextControl",
+   "name": "总计 2 文件夹 和 100 字节(4 个文件)",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    876,
+    967,
+    1539,
+    994
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "23",
+   "type": "ListControl",
+   "name": "",
+   "automation_id": "11",
+   "class": "SysListView32",
+   "rect": [
+    137,
+    301,
+    1559,
+    965
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "24",
+   "type": "HeaderControl",
+   "name": "标头控件",
+   "automation_id": "Header",
+   "class": "SysHeader32",
+   "rect": [
+    137,
+    301,
+    1559,
+    327
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "25",
+   "type": "HeaderItemControl",
+   "name": "名称",
+   "automation_id": "HeaderItem 0",
+   "class": "",
+   "rect": [
+    137,
+    301,
+    287,
+    327
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "26",
+   "type": "HeaderItemControl",
+   "name": "大小",
+   "automation_id": "HeaderItem 1",
+   "class": "",
+   "rect": [
+    287,
+    301,
+    387,
+    327
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "27",
+   "type": "HeaderItemControl",
+   "name": "类型",
+   "automation_id": "HeaderItem 2",
+   "class": "",
+   "rect": [
+    387,
+    301,
+    537,
+    327
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "28",
+   "type": "HeaderItemControl",
+   "name": "修改时间",
+   "automation_id": "HeaderItem 3",
+   "class": "",
+   "rect": [
+    537,
+    301,
+    662,
+    327
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "29",
+   "type": "ListItemControl",
+   "name": "..",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    137,
+    327,
+    662,
+    351
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "30",
+   "type": "EditControl",
+   "name": "..",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    137,
+    327,
+    662,
+    351
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "31",
+   "type": "TextControl",
+   "name": "",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    287,
+    327,
+    387,
+    351
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "32",
+   "type": "TextControl",
+   "name": "文件夹",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    387,
+    327,
+    537,
+    351
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "33",
+   "type": "TextControl",
+   "name": "",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    537,
+    327,
+    662,
+    351
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "34",
+   "type": "ListItemControl",
+   "name": "alpha",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    137,
+    351,
+    662,
+    375
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "35",
+   "type": "EditControl",
+   "name": "alpha",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    137,
+    351,
+    662,
+    375
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "36",
+   "type": "TextControl",
+   "name": "",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    287,
+    351,
+    387,
+    375
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "37",
+   "type": "TextControl",
+   "name": "文件夹",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    387,
+    351,
+    537,
+    375
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "38",
+   "type": "TextControl",
+   "name": "2026/12/29 19:20",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    537,
+    351,
+    662,
+    375
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "39",
+   "type": "ListItemControl",
+   "name": "beta",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    137,
+    375,
+    662,
+    399
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "40",
+   "type": "EditControl",
+   "name": "beta",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    137,
+    375,
+    662,
+    399
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "41",
+   "type": "TextControl",
+   "name": "",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    287,
+    375,
+    387,
+    399
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "42",
+   "type": "TextControl",
+   "name": "文件夹",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    387,
+    375,
+    537,
+    399
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "43",
+   "type": "TextControl",
+   "name": "2026/12/29 19:20",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    537,
+    375,
+    662,
+    399
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "44",
+   "type": "ListItemControl",
+   "name": "file1.txt",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    137,
+    399,
+    662,
+    423
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "45",
+   "type": "EditControl",
+   "name": "file1.txt",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    137,
+    399,
+    662,
+    423
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "46",
+   "type": "TextControl",
+   "name": "10",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    287,
+    399,
+    387,
+    423
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "47",
+   "type": "TextControl",
+   "name": "文本文档",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    387,
+    399,
+    537,
+    423
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "48",
+   "type": "TextControl",
+   "name": "2026/12/29 19:20",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    537,
+    399,
+    662,
+    423
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "49",
+   "type": "ListItemControl",
+   "name": "file2.txt",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    137,
+    423,
+    662,
+    447
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "50",
+   "type": "EditControl",
+   "name": "file2.txt",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    137,
+    423,
+    662,
+    447
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "51",
+   "type": "TextControl",
+   "name": "20",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    287,
+    423,
+    387,
+    447
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "52",
+   "type": "TextControl",
+   "name": "文本文档",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    387,
+    423,
+    537,
+    447
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "53",
+   "type": "TextControl",
+   "name": "2026/12/29 19:20",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    537,
+    423,
+    662,
+    447
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "54",
+   "type": "ListItemControl",
+   "name": "file3.txt",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    137,
+    447,
+    662,
+    471
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "55",
+   "type": "EditControl",
+   "name": "file3.txt",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    137,
+    447,
+    662,
+    471
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "56",
+   "type": "TextControl",
+   "name": "30",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    287,
+    447,
+    387,
+    471
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "57",
+   "type": "TextControl",
+   "name": "文本文档",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    387,
+    447,
+    537,
+    471
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "58",
+   "type": "TextControl",
+   "name": "2026/12/29 19:20",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    537,
+    447,
+    662,
+    471
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "59",
+   "type": "ListItemControl",
+   "name": "file4.txt",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    137,
+    471,
+    662,
+    495
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "60",
+   "type": "EditControl",
+   "name": "file4.txt",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    137,
+    471,
+    662,
+    495
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "61",
+   "type": "TextControl",
+   "name": "40",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    287,
+    471,
+    387,
+    495
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "62",
+   "type": "TextControl",
+   "name": "文本文档",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    387,
+    471,
+    537,
+    495
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "63",
+   "type": "TextControl",
+   "name": "2026/12/29 19:20",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    537,
+    471,
+    662,
+    495
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "64",
+   "type": "TitleBarControl",
+   "name": "",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    157,
+    131,
+    1559,
+    166
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "65",
+   "type": "MenuBarControl",
+   "name": "系统",
+   "automation_id": "MenuBar",
+   "class": "",
+   "rect": [
+    137,
+    137,
+    165,
+    165
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "66",
+   "type": "MenuItemControl",
+   "name": "系统",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    137,
+    137,
+    165,
+    165
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "67",
+   "type": "ButtonControl",
+   "name": "最小化",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    1381,
+    129,
+    1441,
+    166
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "68",
+   "type": "ButtonControl",
+   "name": "最大化",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    1441,
+    129,
+    1500,
+    166
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "69",
+   "type": "ButtonControl",
+   "name": "关闭",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    1500,
+    129,
+    1560,
+    166
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "70",
+   "type": "MenuBarControl",
+   "name": "应用程序",
+   "automation_id": "MenuBar",
+   "class": "",
+   "rect": [
+    137,
+    166,
+    1559,
+    190
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "71",
+   "type": "MenuItemControl",
+   "name": "文件(F)",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    137,
+    166,
+    203,
+    190
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "72",
+   "type": "MenuItemControl",
+   "name": "命令(C)",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    203,
+    166,
+    271,
+    190
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "73",
+   "type": "MenuItemControl",
+   "name": "工具(S)",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    271,
+    166,
+    338,
+    190
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "74",
+   "type": "MenuItemControl",
+   "name": "收藏夹(O)",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    338,
+    166,
+    423,
+    190
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "75",
+   "type": "MenuItemControl",
+   "name": "选项(N)",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    423,
+    166,
+    493,
+    190
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "76",
+   "type": "MenuItemControl",
+   "name": "帮助(H)",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    493,
+    166,
+    563,
+    190
+   ],
+   "enabled": true,
+   "offscreen": false
+  }
+ ],
+ "node_count": 77,
+ "truncated": false,
+ "focused": {
+  "name": "file2.txt",
+  "type": "ListItemControl",
+  "class": "",
+  "rect": [
+   137,
+   423,
+   662,
+   447
+  ]
+ },
+ "windows": [
+  {
+   "name": "winrar-sandbox (评估版本)",
+   "class": "WinRarWindow",
+   "type": "WindowControl",
+   "rect": [
+    128,
+    128,
+    1568,
+    1003
+   ],
+   "pid": 10704,
+   "hwnd": 2165448
+  }
+ ],
+ "image": "D:\\YuControl\\outcome-lab\\data\\runs\\winrar-selection-20261229-01\\step_015_before.png",
+ "image_size": [
+  1440,
+  875
+ ],
+ "crop": [
+  128,
+  128,
+  1568,
+  1003
+ ],
+ "capture_started_at": 1798543307.0382354,
+ "capture_finished_at": 1798543307.4015079
+}

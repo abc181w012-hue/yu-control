@@ -1,0 +1,116 @@
+{
+  "schema": "action-conditioned-verifier-v1",
+  "n": 256,
+  "warning": "Hand-written adapters read expected_state; 100% is an oracle-conditioned upper bound on seen schemas, not a deployable general outcome model. Unseen-app coverage=0.",
+  "adapters": [
+    "calculator(display,expression)",
+    "paint(foreground color)",
+    "paint(stroke color/new pixels)",
+    "charmap(text/copy)",
+    "winrar(path/selection)"
+  ],
+  "per_app": {
+    "calculator": {
+      "n": 41,
+      "accuracy": 1.0,
+      "gold_counts": {
+        "success": 32,
+        "no_effect": 6,
+        "unexpected": 3
+      },
+      "pred_counts": {
+        "success": 32,
+        "no_effect": 6,
+        "unexpected": 3
+      },
+      "confusion_gold_to_pred": {
+        "no_effect->no_effect": 6,
+        "success->success": 32,
+        "unexpected->unexpected": 3
+      },
+      "rules_used": {
+        "calculator(display,expression)": 41
+      }
+    },
+    "paint": {
+      "n": 91,
+      "accuracy": 1.0,
+      "gold_counts": {
+        "success": 65,
+        "no_effect": 11,
+        "unexpected": 15
+      },
+      "pred_counts": {
+        "success": 65,
+        "no_effect": 11,
+        "unexpected": 15
+      },
+      "confusion_gold_to_pred": {
+        "no_effect->no_effect": 11,
+        "success->success": 65,
+        "unexpected->unexpected": 15
+      },
+      "rules_used": {
+        "paint(foreground color)": 51,
+        "paint(stroke color/new pixels)": 40
+      }
+    },
+    "charmap": {
+      "n": 74,
+      "accuracy": 1.0,
+      "gold_counts": {
+        "no_effect": 1,
+        "unexpected": 11,
+        "success": 62
+      },
+      "pred_counts": {
+        "no_effect": 1,
+        "unexpected": 11,
+        "success": 62
+      },
+      "confusion_gold_to_pred": {
+        "no_effect->no_effect": 1,
+        "success->success": 62,
+        "unexpected->unexpected": 11
+      },
+      "rules_used": {
+        "charmap(text/copy)": 74
+      }
+    },
+    "winrar": {
+      "n": 50,
+      "accuracy": 1.0,
+      "gold_counts": {
+        "success": 36,
+        "no_effect": 8,
+        "unexpected": 6
+      },
+      "pred_counts": {
+        "success": 36,
+        "no_effect": 8,
+        "unexpected": 6
+      },
+      "confusion_gold_to_pred": {
+        "no_effect->no_effect": 8,
+        "success->success": 36,
+        "unexpected->unexpected": 6
+      },
+      "rules_used": {
+        "winrar(path/selection)": 50
+      }
+    }
+  },
+  "gold_counts": {
+    "success": 195,
+    "no_effect": 26,
+    "unexpected": 35
+  },
+  "pred_counts": {
+    "success": 195,
+    "no_effect": 26,
+    "unexpected": 35
+  },
+  "mismatches": [],
+  "accuracy": 1.0,
+  "unsupported_schema_steps": 0
+}

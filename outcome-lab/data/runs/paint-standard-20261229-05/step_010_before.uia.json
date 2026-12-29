@@ -1,0 +1,3531 @@
+{
+ "captured_at": 1798541583.583841,
+ "foreground": {
+  "name": "无标题 - 画图",
+  "class": "MSPaintApp",
+  "type": "WindowControl",
+  "pid": 4232,
+  "process": "mspaint.exe",
+  "hwnd": 4331728,
+  "rect": [
+   191,
+   119,
+   1727,
+   1079
+  ]
+ },
+ "nodes": [
+  {
+   "path": "0",
+   "type": "WindowControl",
+   "name": "无标题 - 画图",
+   "automation_id": "",
+   "class": "MSPaintApp",
+   "rect": [
+    191,
+    119,
+    1727,
+    1079
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "1",
+   "type": "PaneControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Microsoft.UI.Content.DesktopChildSiteBridge",
+   "rect": [
+    200,
+    157,
+    1718,
+    1070
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "2",
+   "type": "PaneControl",
+   "name": "",
+   "automation_id": "",
+   "class": "InputSiteWindowClass",
+   "rect": [
+    200,
+    157,
+    1718,
+    1070
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "3",
+   "type": "CustomControl",
+   "name": "",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    200,
+    157,
+    1718,
+    1070
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "4",
+   "type": "MenuBarControl",
+   "name": "",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    200,
+    157,
+    410,
+    207
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "5",
+   "type": "MenuItemControl",
+   "name": "文件",
+   "automation_id": "",
+   "class": "Microsoft.UI.Xaml.Controls.MenuBarItem",
+   "rect": [
+    205,
+    162,
+    265,
+    202
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "6",
+   "type": "ButtonControl",
+   "name": "文件",
+   "automation_id": "ContentButton",
+   "class": "Button",
+   "rect": [
+    205,
+    162,
+    265,
+    202
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "7",
+   "type": "TextControl",
+   "name": "文件",
+   "automation_id": "",
+   "class": "TextBlock",
+   "rect": [
+    218,
+    170,
+    253,
+    194
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "8",
+   "type": "MenuItemControl",
+   "name": "编辑",
+   "automation_id": "",
+   "class": "Microsoft.UI.Xaml.Controls.MenuBarItem",
+   "rect": [
+    275,
+    162,
+    335,
+    202
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "9",
+   "type": "ButtonControl",
+   "name": "编辑",
+   "automation_id": "ContentButton",
+   "class": "Button",
+   "rect": [
+    275,
+    162,
+    335,
+    202
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "10",
+   "type": "TextControl",
+   "name": "编辑",
+   "automation_id": "",
+   "class": "TextBlock",
+   "rect": [
+    288,
+    170,
+    323,
+    194
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "11",
+   "type": "MenuItemControl",
+   "name": "查看",
+   "automation_id": "",
+   "class": "Microsoft.UI.Xaml.Controls.MenuBarItem",
+   "rect": [
+    345,
+    162,
+    405,
+    202
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "12",
+   "type": "ButtonControl",
+   "name": "查看",
+   "automation_id": "ContentButton",
+   "class": "Button",
+   "rect": [
+    345,
+    162,
+    405,
+    202
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "13",
+   "type": "TextControl",
+   "name": "查看",
+   "automation_id": "",
+   "class": "TextBlock",
+   "rect": [
+    358,
+    170,
+    393,
+    194
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "14",
+   "type": "ButtonControl",
+   "name": "保存",
+   "automation_id": "",
+   "class": "AppBarButton",
+   "rect": [
+    421,
+    162,
+    461,
+    202
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "15",
+   "type": "TextControl",
+   "name": "",
+   "automation_id": "",
+   "class": "TextBlock",
+   "rect": [
+    430,
+    171,
+    453,
+    191
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "16",
+   "type": "ButtonControl",
+   "name": "共享",
+   "automation_id": "",
+   "class": "AppBarButton",
+   "rect": [
+    477,
+    162,
+    517,
+    202
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "17",
+   "type": "TextControl",
+   "name": "",
+   "automation_id": "",
+   "class": "TextBlock",
+   "rect": [
+    486,
+    171,
+    509,
+    191
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "18",
+   "type": "ButtonControl",
+   "name": "撤消",
+   "automation_id": "",
+   "class": "AppBarButton",
+   "rect": [
+    533,
+    162,
+    573,
+    202
+   ],
+   "enabled": false,
+   "offscreen": false
+  },
+  {
+   "path": "19",
+   "type": "TextControl",
+   "name": "",
+   "automation_id": "",
+   "class": "TextBlock",
+   "rect": [
+    542,
+    171,
+    565,
+    191
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "20",
+   "type": "ButtonControl",
+   "name": "重做",
+   "automation_id": "",
+   "class": "AppBarButton",
+   "rect": [
+    583,
+    162,
+    623,
+    202
+   ],
+   "enabled": false,
+   "offscreen": false
+  },
+  {
+   "path": "21",
+   "type": "TextControl",
+   "name": "",
+   "automation_id": "",
+   "class": "TextBlock",
+   "rect": [
+    592,
+    171,
+    615,
+    191
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "22",
+   "type": "ButtonControl",
+   "name": "最近更新",
+   "automation_id": "",
+   "class": "AppBarButton",
+   "rect": [
+    1628,
+    162,
+    1668,
+    202
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "23",
+   "type": "TextControl",
+   "name": "",
+   "automation_id": "",
+   "class": "TextBlock",
+   "rect": [
+    1637,
+    171,
+    1660,
+    191
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "24",
+   "type": "ButtonControl",
+   "name": "打开设置",
+   "automation_id": "SettingsButton",
+   "class": "AppBarButton",
+   "rect": [
+    1673,
+    162,
+    1713,
+    202
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "25",
+   "type": "TextControl",
+   "name": "",
+   "automation_id": "",
+   "class": "TextBlock",
+   "rect": [
+    1682,
+    171,
+    1705,
+    191
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "26",
+   "type": "GroupControl",
+   "name": "",
+   "automation_id": "",
+   "class": "LandmarkTarget",
+   "rect": [
+    200,
+    208,
+    1718,
+    345
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "27",
+   "type": "PaneControl",
+   "name": "",
+   "automation_id": "ScrollViewer",
+   "class": "ScrollViewer",
+   "rect": [
+    200,
+    208,
+    1686,
+    344
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "28",
+   "type": "GroupControl",
+   "name": "选择",
+   "automation_id": "",
+   "class": "NamedContainerAutomationPeer",
+   "rect": [
+    200,
+    213,
+    281,
+    339
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "29",
+   "type": "RadioButtonControl",
+   "name": "选择",
+   "automation_id": "",
+   "class": "Microsoft.UI.Xaml.Controls.SplitButton",
+   "rect": [
+    215,
+    230,
+    265,
+    297
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "30",
+   "type": "ButtonControl",
+   "name": "",
+   "automation_id": "PrimaryButton",
+   "class": "Button",
+   "rect": [
+    216,
+    231,
+    264,
+    274
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "31",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    225,
+    238,
+    255,
+    268
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "32",
+   "type": "ButtonControl",
+   "name": "更多选项",
+   "automation_id": "SecondaryButton",
+   "class": "Button",
+   "rect": [
+    216,
+    276,
+    264,
+    296
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "33",
+   "type": "TextControl",
+   "name": "选择",
+   "automation_id": "",
+   "class": "TextBlock",
+   "rect": [
+    225,
+    314,
+    255,
+    334
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "34",
+   "type": "GroupControl",
+   "name": "图像",
+   "automation_id": "",
+   "class": "NamedContainerAutomationPeer",
+   "rect": [
+    281,
+    213,
+    479,
+    339
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "35",
+   "type": "ButtonControl",
+   "name": "裁剪",
+   "automation_id": "CropButton",
+   "class": "Button",
+   "rect": [
+    296,
+    219,
+    336,
+    259
+   ],
+   "enabled": false,
+   "offscreen": false
+  },
+  {
+   "path": "36",
+   "type": "TextControl",
+   "name": "",
+   "automation_id": "",
+   "class": "TextBlock",
+   "rect": [
+    306,
+    229,
+    326,
+    249
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "37",
+   "type": "ButtonControl",
+   "name": "删除背景",
+   "automation_id": "",
+   "class": "Button",
+   "rect": [
+    296,
+    269,
+    336,
+    309
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "38",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    301,
+    274,
+    331,
+    304
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "39",
+   "type": "ButtonControl",
+   "name": "旋转",
+   "automation_id": "RotateDropdown",
+   "class": "Microsoft.UI.Xaml.Controls.DropDownButton",
+   "rect": [
+    346,
+    219,
+    413,
+    259
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "40",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    357,
+    229,
+    377,
+    249
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "41",
+   "type": "ButtonControl",
+   "name": "翻转",
+   "automation_id": "Flip",
+   "class": "Microsoft.UI.Xaml.Controls.DropDownButton",
+   "rect": [
+    346,
+    269,
+    413,
+    309
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "42",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    357,
+    279,
+    377,
+    299
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "43",
+   "type": "ButtonControl",
+   "name": "重设大小和倾斜",
+   "automation_id": "",
+   "class": "Button",
+   "rect": [
+    423,
+    244,
+    463,
+    284
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "44",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    428,
+    249,
+    458,
+    279
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "45",
+   "type": "TextControl",
+   "name": "图像",
+   "automation_id": "Label",
+   "class": "TextBlock",
+   "rect": [
+    365,
+    314,
+    395,
+    334
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "46",
+   "type": "GroupControl",
+   "name": "工具",
+   "automation_id": "",
+   "class": "NamedContainerAutomationPeer",
+   "rect": [
+    479,
+    213,
+    650,
+    339
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "47",
+   "type": "ButtonControl",
+   "name": "铅笔",
+   "automation_id": "PencilTool",
+   "class": "ToggleButton",
+   "rect": [
+    494,
+    219,
+    534,
+    259
+   ],
+   "enabled": true,
+   "offscreen": false,
+   "toggle_state": 0
+  },
+  {
+   "path": "48",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    504,
+    229,
+    524,
+    249
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "49",
+   "type": "ButtonControl",
+   "name": "填充",
+   "automation_id": "",
+   "class": "ToggleButton",
+   "rect": [
+    544,
+    219,
+    584,
+    259
+   ],
+   "enabled": true,
+   "offscreen": false,
+   "toggle_state": 0
+  },
+  {
+   "path": "50",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    554,
+    229,
+    574,
+    249
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "51",
+   "type": "ButtonControl",
+   "name": "文本",
+   "automation_id": "",
+   "class": "ToggleButton",
+   "rect": [
+    594,
+    219,
+    634,
+    259
+   ],
+   "enabled": true,
+   "offscreen": false,
+   "toggle_state": 0
+  },
+  {
+   "path": "52",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    604,
+    229,
+    624,
+    249
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "53",
+   "type": "ButtonControl",
+   "name": "橡皮擦",
+   "automation_id": "EraserTool",
+   "class": "ToggleButton",
+   "rect": [
+    494,
+    269,
+    534,
+    309
+   ],
+   "enabled": true,
+   "offscreen": false,
+   "toggle_state": 0
+  },
+  {
+   "path": "54",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    504,
+    279,
+    524,
+    299
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "55",
+   "type": "ButtonControl",
+   "name": "颜色选取器",
+   "automation_id": "",
+   "class": "ToggleButton",
+   "rect": [
+    544,
+    269,
+    584,
+    309
+   ],
+   "enabled": true,
+   "offscreen": false,
+   "toggle_state": 0
+  },
+  {
+   "path": "56",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    554,
+    279,
+    574,
+    299
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "57",
+   "type": "ButtonControl",
+   "name": "放大镜",
+   "automation_id": "",
+   "class": "ToggleButton",
+   "rect": [
+    594,
+    269,
+    634,
+    309
+   ],
+   "enabled": true,
+   "offscreen": false,
+   "toggle_state": 0
+  },
+  {
+   "path": "58",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    604,
+    279,
+    624,
+    299
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "59",
+   "type": "TextControl",
+   "name": "工具",
+   "automation_id": "Label",
+   "class": "TextBlock",
+   "rect": [
+    549,
+    314,
+    579,
+    334
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "60",
+   "type": "GroupControl",
+   "name": "画笔",
+   "automation_id": "",
+   "class": "NamedContainerAutomationPeer",
+   "rect": [
+    650,
+    213,
+    731,
+    339
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "61",
+   "type": "RadioButtonControl",
+   "name": "画笔",
+   "automation_id": "BrushesSplitButton",
+   "class": "Microsoft.UI.Xaml.Controls.SplitButton",
+   "rect": [
+    665,
+    230,
+    715,
+    297
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "62",
+   "type": "ButtonControl",
+   "name": "",
+   "automation_id": "PrimaryButton",
+   "class": "Button",
+   "rect": [
+    666,
+    231,
+    714,
+    274
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "63",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    675,
+    238,
+    705,
+    268
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "64",
+   "type": "ButtonControl",
+   "name": "更多选项",
+   "automation_id": "SecondaryButton",
+   "class": "Button",
+   "rect": [
+    666,
+    276,
+    714,
+    296
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "65",
+   "type": "TextControl",
+   "name": "画笔",
+   "automation_id": "",
+   "class": "TextBlock",
+   "rect": [
+    675,
+    314,
+    705,
+    334
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "66",
+   "type": "GroupControl",
+   "name": "形状",
+   "automation_id": "",
+   "class": "NamedContainerAutomationPeer",
+   "rect": [
+    731,
+    213,
+    1037,
+    339
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "67",
+   "type": "ListControl",
+   "name": "",
+   "automation_id": "",
+   "class": "GridView",
+   "rect": [
+    741,
+    214,
+    903,
+    314
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "68",
+   "type": "ListItemControl",
+   "name": "直线",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    747,
+    220,
+    775,
+    248
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "69",
+   "type": "ButtonControl",
+   "name": "直线",
+   "automation_id": "",
+   "class": "ToggleButton",
+   "rect": [
+    748,
+    221,
+    773,
+    246
+   ],
+   "enabled": true,
+   "offscreen": false,
+   "toggle_state": 0
+  },
+  {
+   "path": "70",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    748,
+    221,
+    771,
+    243
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "71",
+   "type": "ListItemControl",
+   "name": "曲线",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    775,
+    220,
+    803,
+    248
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "72",
+   "type": "ButtonControl",
+   "name": "曲线",
+   "automation_id": "",
+   "class": "ToggleButton",
+   "rect": [
+    776,
+    221,
+    801,
+    246
+   ],
+   "enabled": true,
+   "offscreen": false,
+   "toggle_state": 0
+  },
+  {
+   "path": "73",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    776,
+    221,
+    799,
+    243
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "74",
+   "type": "ListItemControl",
+   "name": "椭圆",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    803,
+    220,
+    831,
+    248
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "75",
+   "type": "ButtonControl",
+   "name": "椭圆",
+   "automation_id": "",
+   "class": "ToggleButton",
+   "rect": [
+    804,
+    221,
+    829,
+    246
+   ],
+   "enabled": true,
+   "offscreen": false,
+   "toggle_state": 0
+  },
+  {
+   "path": "76",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    804,
+    221,
+    827,
+    243
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "77",
+   "type": "ListItemControl",
+   "name": "矩形",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    831,
+    220,
+    859,
+    248
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "78",
+   "type": "ButtonControl",
+   "name": "矩形",
+   "automation_id": "",
+   "class": "ToggleButton",
+   "rect": [
+    832,
+    221,
+    857,
+    246
+   ],
+   "enabled": true,
+   "offscreen": false,
+   "toggle_state": 0
+  },
+  {
+   "path": "79",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    832,
+    221,
+    855,
+    243
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "80",
+   "type": "ListItemControl",
+   "name": "圆角矩形",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    859,
+    220,
+    887,
+    248
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "81",
+   "type": "ButtonControl",
+   "name": "圆角矩形",
+   "automation_id": "",
+   "class": "ToggleButton",
+   "rect": [
+    860,
+    221,
+    885,
+    246
+   ],
+   "enabled": true,
+   "offscreen": false,
+   "toggle_state": 0
+  },
+  {
+   "path": "82",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    860,
+    221,
+    882,
+    243
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "83",
+   "type": "ListItemControl",
+   "name": "多边形",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    747,
+    248,
+    775,
+    276
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "84",
+   "type": "ButtonControl",
+   "name": "多边形",
+   "automation_id": "",
+   "class": "ToggleButton",
+   "rect": [
+    748,
+    249,
+    773,
+    273
+   ],
+   "enabled": true,
+   "offscreen": false,
+   "toggle_state": 0
+  },
+  {
+   "path": "85",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    748,
+    249,
+    771,
+    272
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "86",
+   "type": "ListItemControl",
+   "name": "三角形",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    775,
+    248,
+    803,
+    276
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "87",
+   "type": "ButtonControl",
+   "name": "三角形",
+   "automation_id": "",
+   "class": "ToggleButton",
+   "rect": [
+    776,
+    249,
+    801,
+    273
+   ],
+   "enabled": true,
+   "offscreen": false,
+   "toggle_state": 0
+  },
+  {
+   "path": "88",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    776,
+    249,
+    799,
+    272
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "89",
+   "type": "ListItemControl",
+   "name": "直角三角形",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    803,
+    248,
+    831,
+    276
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "90",
+   "type": "ButtonControl",
+   "name": "直角三角形",
+   "automation_id": "",
+   "class": "ToggleButton",
+   "rect": [
+    804,
+    249,
+    829,
+    273
+   ],
+   "enabled": true,
+   "offscreen": false,
+   "toggle_state": 0
+  },
+  {
+   "path": "91",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    804,
+    249,
+    827,
+    272
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "92",
+   "type": "ListItemControl",
+   "name": "菱形",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    831,
+    248,
+    859,
+    276
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "93",
+   "type": "ButtonControl",
+   "name": "菱形",
+   "automation_id": "",
+   "class": "ToggleButton",
+   "rect": [
+    832,
+    249,
+    857,
+    273
+   ],
+   "enabled": true,
+   "offscreen": false,
+   "toggle_state": 0
+  },
+  {
+   "path": "94",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    832,
+    249,
+    855,
+    272
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "95",
+   "type": "ListItemControl",
+   "name": "五边形",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    859,
+    248,
+    887,
+    276
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "96",
+   "type": "ButtonControl",
+   "name": "五边形",
+   "automation_id": "",
+   "class": "ToggleButton",
+   "rect": [
+    860,
+    249,
+    885,
+    273
+   ],
+   "enabled": true,
+   "offscreen": false,
+   "toggle_state": 0
+  },
+  {
+   "path": "97",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    860,
+    249,
+    882,
+    272
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "98",
+   "type": "ListItemControl",
+   "name": "六边形",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    747,
+    276,
+    775,
+    304
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "99",
+   "type": "ButtonControl",
+   "name": "六边形",
+   "automation_id": "",
+   "class": "ToggleButton",
+   "rect": [
+    748,
+    277,
+    773,
+    302
+   ],
+   "enabled": true,
+   "offscreen": false,
+   "toggle_state": 0
+  },
+  {
+   "path": "100",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    748,
+    277,
+    771,
+    300
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "101",
+   "type": "ListItemControl",
+   "name": "向右键",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    775,
+    276,
+    803,
+    304
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "102",
+   "type": "ButtonControl",
+   "name": "向右键",
+   "automation_id": "",
+   "class": "ToggleButton",
+   "rect": [
+    776,
+    277,
+    801,
+    302
+   ],
+   "enabled": true,
+   "offscreen": false,
+   "toggle_state": 0
+  },
+  {
+   "path": "103",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    776,
+    277,
+    799,
+    300
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "104",
+   "type": "ListItemControl",
+   "name": "向左键",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    803,
+    276,
+    831,
+    304
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "105",
+   "type": "ButtonControl",
+   "name": "向左键",
+   "automation_id": "",
+   "class": "ToggleButton",
+   "rect": [
+    804,
+    277,
+    829,
+    302
+   ],
+   "enabled": true,
+   "offscreen": false,
+   "toggle_state": 0
+  },
+  {
+   "path": "106",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    804,
+    277,
+    827,
+    300
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "107",
+   "type": "ListItemControl",
+   "name": "向上箭头",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    831,
+    276,
+    859,
+    304
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "108",
+   "type": "ButtonControl",
+   "name": "向上箭头",
+   "automation_id": "",
+   "class": "ToggleButton",
+   "rect": [
+    832,
+    277,
+    857,
+    302
+   ],
+   "enabled": true,
+   "offscreen": false,
+   "toggle_state": 0
+  },
+  {
+   "path": "109",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    832,
+    277,
+    855,
+    300
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "110",
+   "type": "ListItemControl",
+   "name": "向下箭头",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    859,
+    276,
+    887,
+    304
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "111",
+   "type": "ButtonControl",
+   "name": "向下箭头",
+   "automation_id": "",
+   "class": "ToggleButton",
+   "rect": [
+    860,
+    277,
+    885,
+    302
+   ],
+   "enabled": true,
+   "offscreen": false,
+   "toggle_state": 0
+  },
+  {
+   "path": "112",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    860,
+    277,
+    882,
+    300
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "113",
+   "type": "ListItemControl",
+   "name": "四角星",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    747,
+    304,
+    775,
+    313
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "114",
+   "type": "ButtonControl",
+   "name": "四角星",
+   "automation_id": "",
+   "class": "ToggleButton",
+   "rect": [
+    748,
+    305,
+    773,
+    312
+   ],
+   "enabled": true,
+   "offscreen": false,
+   "toggle_state": 0
+  },
+  {
+   "path": "115",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    748,
+    305,
+    771,
+    312
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "116",
+   "type": "ListItemControl",
+   "name": "五角星",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    775,
+    304,
+    803,
+    313
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "117",
+   "type": "ButtonControl",
+   "name": "五角星",
+   "automation_id": "",
+   "class": "ToggleButton",
+   "rect": [
+    776,
+    305,
+    801,
+    312
+   ],
+   "enabled": true,
+   "offscreen": false,
+   "toggle_state": 0
+  },
+  {
+   "path": "118",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    776,
+    305,
+    799,
+    312
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "119",
+   "type": "ListItemControl",
+   "name": "六角星",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    803,
+    304,
+    831,
+    313
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "120",
+   "type": "ButtonControl",
+   "name": "六角星",
+   "automation_id": "",
+   "class": "ToggleButton",
+   "rect": [
+    804,
+    305,
+    829,
+    312
+   ],
+   "enabled": true,
+   "offscreen": false,
+   "toggle_state": 0
+  },
+  {
+   "path": "121",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    804,
+    305,
+    827,
+    312
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "122",
+   "type": "ListItemControl",
+   "name": "圆角矩形标注",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    831,
+    304,
+    859,
+    313
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "123",
+   "type": "ButtonControl",
+   "name": "圆角矩形标注",
+   "automation_id": "",
+   "class": "ToggleButton",
+   "rect": [
+    832,
+    305,
+    857,
+    312
+   ],
+   "enabled": true,
+   "offscreen": false,
+   "toggle_state": 0
+  },
+  {
+   "path": "124",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    832,
+    305,
+    855,
+    312
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "125",
+   "type": "ListItemControl",
+   "name": "椭圆形标注",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    859,
+    304,
+    887,
+    313
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "126",
+   "type": "ButtonControl",
+   "name": "椭圆形标注",
+   "automation_id": "",
+   "class": "ToggleButton",
+   "rect": [
+    860,
+    305,
+    885,
+    312
+   ],
+   "enabled": true,
+   "offscreen": false,
+   "toggle_state": 0
+  },
+  {
+   "path": "127",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    860,
+    305,
+    882,
+    312
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "128",
+   "type": "ListItemControl",
+   "name": "云形标注",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "enabled": true,
+   "offscreen": true
+  },
+  {
+   "path": "129",
+   "type": "ButtonControl",
+   "name": "云形标注",
+   "automation_id": "",
+   "class": "ToggleButton",
+   "rect": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "enabled": true,
+   "offscreen": true,
+   "toggle_state": 0
+  },
+  {
+   "path": "130",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "enabled": true,
+   "offscreen": true
+  },
+  {
+   "path": "131",
+   "type": "ListItemControl",
+   "name": "心形",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "enabled": true,
+   "offscreen": true
+  },
+  {
+   "path": "132",
+   "type": "ButtonControl",
+   "name": "心形",
+   "automation_id": "",
+   "class": "ToggleButton",
+   "rect": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "enabled": true,
+   "offscreen": true,
+   "toggle_state": 0
+  },
+  {
+   "path": "133",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "enabled": true,
+   "offscreen": true
+  },
+  {
+   "path": "134",
+   "type": "ListItemControl",
+   "name": "闪电",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "enabled": true,
+   "offscreen": true
+  },
+  {
+   "path": "135",
+   "type": "ButtonControl",
+   "name": "闪电",
+   "automation_id": "",
+   "class": "ToggleButton",
+   "rect": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "enabled": true,
+   "offscreen": true,
+   "toggle_state": 0
+  },
+  {
+   "path": "136",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "enabled": true,
+   "offscreen": true
+  },
+  {
+   "path": "137",
+   "type": "ButtonControl",
+   "name": "形状轮廓",
+   "automation_id": "",
+   "class": "Microsoft.UI.Xaml.Controls.DropDownButton",
+   "rect": [
+    908,
+    219,
+    975,
+    259
+   ],
+   "enabled": false,
+   "offscreen": false
+  },
+  {
+   "path": "138",
+   "type": "ButtonControl",
+   "name": "形状填充",
+   "automation_id": "",
+   "class": "Microsoft.UI.Xaml.Controls.DropDownButton",
+   "rect": [
+    908,
+    269,
+    975,
+    309
+   ],
+   "enabled": false,
+   "offscreen": false
+  },
+  {
+   "path": "139",
+   "type": "ButtonControl",
+   "name": "大小",
+   "automation_id": "",
+   "class": "Microsoft.UI.Xaml.Controls.DropDownButton",
+   "rect": [
+    975,
+    234,
+    1021,
+    295
+   ],
+   "enabled": false,
+   "offscreen": false
+  },
+  {
+   "path": "140",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    982,
+    242,
+    1012,
+    272
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "141",
+   "type": "TextControl",
+   "name": "",
+   "automation_id": "",
+   "class": "TextBlock",
+   "rect": [
+    977,
+    282,
+    1017,
+    292
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "142",
+   "type": "TextControl",
+   "name": "形状",
+   "automation_id": "Label",
+   "class": "TextBlock",
+   "rect": [
+    869,
+    314,
+    898,
+    334
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "143",
+   "type": "GroupControl",
+   "name": "颜色",
+   "automation_id": "",
+   "class": "NamedContainerAutomationPeer",
+   "rect": [
+    1049,
+    217,
+    1461,
+    334
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "144",
+   "type": "RadioButtonControl",
+   "name": "颜色 1: 橙色",
+   "automation_id": "",
+   "class": "RadioButton",
+   "rect": [
+    1049,
+    217,
+    1094,
+    262
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "145",
+   "type": "RadioButtonControl",
+   "name": "颜色 2: 白色",
+   "automation_id": "",
+   "class": "RadioButton",
+   "rect": [
+    1049,
+    265,
+    1094,
+    310
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "146",
+   "type": "ListControl",
+   "name": "",
+   "automation_id": "",
+   "class": "GridView",
+   "rect": [
+    1102,
+    218,
+    1402,
+    309
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "147",
+   "type": "ListItemControl",
+   "name": "黑色",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    1102,
+    218,
+    1132,
+    248
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "148",
+   "type": "ListItemControl",
+   "name": "灰色",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    1132,
+    218,
+    1162,
+    248
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "149",
+   "type": "ListItemControl",
+   "name": "深红色",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    1162,
+    218,
+    1192,
+    248
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "150",
+   "type": "ListItemControl",
+   "name": "红色",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    1192,
+    218,
+    1222,
+    248
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "151",
+   "type": "ListItemControl",
+   "name": "橙色",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    1222,
+    218,
+    1252,
+    248
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "152",
+   "type": "ListItemControl",
+   "name": "黄色",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    1252,
+    218,
+    1282,
+    248
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "153",
+   "type": "ListItemControl",
+   "name": "绿色",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    1282,
+    218,
+    1312,
+    248
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "154",
+   "type": "ListItemControl",
+   "name": "青绿",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    1312,
+    218,
+    1342,
+    248
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "155",
+   "type": "ListItemControl",
+   "name": "靛蓝色",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    1342,
+    218,
+    1372,
+    248
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "156",
+   "type": "ListItemControl",
+   "name": "紫色",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    1372,
+    218,
+    1402,
+    248
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "157",
+   "type": "ListItemControl",
+   "name": "白色",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    1102,
+    248,
+    1132,
+    278
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "158",
+   "type": "ListItemControl",
+   "name": "浅灰",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    1132,
+    248,
+    1162,
+    278
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "159",
+   "type": "ListItemControl",
+   "name": "褐色",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    1162,
+    248,
+    1192,
+    278
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "160",
+   "type": "ListItemControl",
+   "name": "玫瑰红",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    1192,
+    248,
+    1222,
+    278
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "161",
+   "type": "ListItemControl",
+   "name": "金色",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    1222,
+    248,
+    1252,
+    278
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "162",
+   "type": "ListItemControl",
+   "name": "浅黄色",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    1252,
+    248,
+    1282,
+    278
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "163",
+   "type": "ListItemControl",
+   "name": "酸橙色",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    1282,
+    248,
+    1312,
+    278
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "164",
+   "type": "ListItemControl",
+   "name": "淡青绿色",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    1312,
+    248,
+    1342,
+    278
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "165",
+   "type": "ListItemControl",
+   "name": "蓝灰色",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    1342,
+    248,
+    1372,
+    278
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "166",
+   "type": "ListItemControl",
+   "name": "淡紫色",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    1372,
+    248,
+    1402,
+    278
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "167",
+   "type": "ListItemControl",
+   "name": "空",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    1102,
+    278,
+    1132,
+    308
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "168",
+   "type": "ListItemControl",
+   "name": "空",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    1132,
+    278,
+    1162,
+    308
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "169",
+   "type": "ListItemControl",
+   "name": "空",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    1162,
+    278,
+    1192,
+    308
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "170",
+   "type": "ListItemControl",
+   "name": "空",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    1192,
+    278,
+    1222,
+    308
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "171",
+   "type": "ListItemControl",
+   "name": "空",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    1222,
+    278,
+    1252,
+    308
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "172",
+   "type": "ListItemControl",
+   "name": "空",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    1252,
+    278,
+    1282,
+    308
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "173",
+   "type": "ListItemControl",
+   "name": "空",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    1282,
+    278,
+    1312,
+    308
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "174",
+   "type": "ListItemControl",
+   "name": "空",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    1312,
+    278,
+    1342,
+    308
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "175",
+   "type": "ListItemControl",
+   "name": "空",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    1342,
+    278,
+    1372,
+    308
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "176",
+   "type": "ListItemControl",
+   "name": "空",
+   "automation_id": "",
+   "class": "GridViewItem",
+   "rect": [
+    1372,
+    278,
+    1402,
+    308
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "177",
+   "type": "ButtonControl",
+   "name": "编辑颜色",
+   "automation_id": "",
+   "class": "Button",
+   "rect": [
+    1412,
+    239,
+    1462,
+    289
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "178",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    1420,
+    247,
+    1455,
+    282
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "179",
+   "type": "TextControl",
+   "name": "颜色",
+   "automation_id": "Label",
+   "class": "TextBlock",
+   "rect": [
+    1242,
+    314,
+    1272,
+    334
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "180",
+   "type": "GroupControl",
+   "name": "Copilot",
+   "automation_id": "",
+   "class": "NamedContainerAutomationPeer",
+   "rect": [
+    1477,
+    213,
+    1557,
+    339
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "181",
+   "type": "ButtonControl",
+   "name": "Copilot",
+   "automation_id": "CopilotDropDownButton",
+   "class": "Microsoft.UI.Xaml.Controls.DropDownButton",
+   "rect": [
+    1497,
+    235,
+    1539,
+    292
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "182",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    1503,
+    241,
+    1533,
+    271
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "183",
+   "type": "TextControl",
+   "name": "",
+   "automation_id": "",
+   "class": "TextBlock",
+   "rect": [
+    1503,
+    276,
+    1533,
+    286
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "184",
+   "type": "TextControl",
+   "name": "Copilot",
+   "automation_id": "",
+   "class": "TextBlock",
+   "rect": [
+    1493,
+    314,
+    1542,
+    334
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "185",
+   "type": "GroupControl",
+   "name": "层",
+   "automation_id": "",
+   "class": "NamedContainerAutomationPeer",
+   "rect": [
+    1557,
+    213,
+    1638,
+    339
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "186",
+   "type": "ButtonControl",
+   "name": "",
+   "automation_id": "",
+   "class": "ToggleButton",
+   "rect": [
+    1573,
+    239,
+    1623,
+    289
+   ],
+   "enabled": true,
+   "offscreen": false,
+   "toggle_state": 0
+  },
+  {
+   "path": "187",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    1583,
+    249,
+    1613,
+    279
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "188",
+   "type": "TextControl",
+   "name": "层",
+   "automation_id": "",
+   "class": "TextBlock",
+   "rect": [
+    1590,
+    314,
+    1605,
+    334
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "189",
+   "type": "ButtonControl",
+   "name": "工具栏选项",
+   "automation_id": "OptionsButton",
+   "class": "Button",
+   "rect": [
+    1686,
+    312,
+    1713,
+    338
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "190",
+   "type": "TextControl",
+   "name": "",
+   "automation_id": "",
+   "class": "TextBlock",
+   "rect": [
+    1692,
+    318,
+    1707,
+    333
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "191",
+   "type": "PaneControl",
+   "name": "",
+   "automation_id": "scrollViewer",
+   "class": "ScrollViewer",
+   "rect": [
+    200,
+    345,
+    1718,
+    1023
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "192",
+   "type": "GroupControl",
+   "name": "在画布上使用 画笔 工具",
+   "automation_id": "image",
+   "class": "NamedContainerAutomationPeer",
+   "rect": [
+    382,
+    377,
+    1534,
+    1023
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "193",
+   "type": "ScrollBarControl",
+   "name": "垂直",
+   "automation_id": "VerticalScrollBar",
+   "class": "ScrollBar",
+   "rect": [
+    1703,
+    345,
+    1718,
+    1023
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "194",
+   "type": "ButtonControl",
+   "name": "垂直小幅下降",
+   "automation_id": "VerticalSmallDecrease",
+   "class": "RepeatButton",
+   "rect": [
+    1703,
+    345,
+    1718,
+    360
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "195",
+   "type": "TextControl",
+   "name": "",
+   "automation_id": "",
+   "class": "TextBlock",
+   "rect": [
+    1703,
+    350,
+    1718,
+    360
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "196",
+   "type": "ButtonControl",
+   "name": "垂直大幅下降",
+   "automation_id": "VerticalLargeDecrease",
+   "class": "RepeatButton",
+   "rect": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "enabled": true,
+   "offscreen": true
+  },
+  {
+   "path": "197",
+   "type": "ThumbControl",
+   "name": "垂直缩略图",
+   "automation_id": "VerticalThumb",
+   "class": "Thumb",
+   "rect": [
+    1703,
+    360,
+    1718,
+    920
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "198",
+   "type": "ButtonControl",
+   "name": "垂直大幅增长",
+   "automation_id": "VerticalLargeIncrease",
+   "class": "RepeatButton",
+   "rect": [
+    1703,
+    920,
+    1718,
+    1008
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "199",
+   "type": "ButtonControl",
+   "name": "垂直小幅增长",
+   "automation_id": "VerticalSmallIncrease",
+   "class": "RepeatButton",
+   "rect": [
+    1703,
+    1008,
+    1718,
+    1023
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "200",
+   "type": "TextControl",
+   "name": "",
+   "automation_id": "",
+   "class": "TextBlock",
+   "rect": [
+    1703,
+    1008,
+    1718,
+    1018
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "201",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    230,
+    475,
+    250,
+    495
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "202",
+   "type": "SliderControl",
+   "name": "大小",
+   "automation_id": "",
+   "class": "Slider",
+   "rect": [
+    220,
+    510,
+    261,
+    892
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "203",
+   "type": "ThumbControl",
+   "name": "",
+   "automation_id": "VerticalThumb",
+   "class": "Thumb",
+   "rect": [
+    227,
+    860,
+    255,
+    887
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "204",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    290,
+    475,
+    310,
+    495
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "205",
+   "type": "SliderControl",
+   "name": "不透明度",
+   "automation_id": "",
+   "class": "Slider",
+   "rect": [
+    280,
+    508,
+    321,
+    892
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "206",
+   "type": "ThumbControl",
+   "name": "",
+   "automation_id": "VerticalThumb",
+   "class": "Thumb",
+   "rect": [
+    287,
+    508,
+    315,
+    535
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "207",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    215,
+    1039,
+    230,
+    1054
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "208",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    380,
+    1039,
+    395,
+    1054
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "209",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    545,
+    1039,
+    560,
+    1054
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "210",
+   "type": "TextControl",
+   "name": "1152 × 720像素",
+   "automation_id": "CanvasSizeTextBlock",
+   "class": "TextBlock",
+   "rect": [
+    570,
+    1037,
+    685,
+    1057
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "211",
+   "type": "ButtonControl",
+   "name": "适应窗口大小",
+   "automation_id": "",
+   "class": "Button",
+   "rect": [
+    1278,
+    1031,
+    1325,
+    1063
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "212",
+   "type": "TextControl",
+   "name": "",
+   "automation_id": "",
+   "class": "TextBlock",
+   "rect": [
+    1289,
+    1034,
+    1314,
+    1059
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "213",
+   "type": "ComboBoxControl",
+   "name": "缩放",
+   "automation_id": "ZoomValuesComboBox",
+   "class": "ComboBox",
+   "rect": [
+    1330,
+    1024,
+    1455,
+    1069
+   ],
+   "enabled": true,
+   "offscreen": false,
+   "value": "",
+   "value_length": 0
+  },
+  {
+   "path": "214",
+   "type": "EditControl",
+   "name": "缩放",
+   "automation_id": "EditableText",
+   "class": "TextBox",
+   "rect": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "enabled": true,
+   "offscreen": true,
+   "value": "100%",
+   "value_length": 4
+  },
+  {
+   "path": "215",
+   "type": "EditControl",
+   "name": "缩放",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "enabled": true,
+   "offscreen": true,
+   "value": "100%",
+   "value_length": 4
+  },
+  {
+   "path": "216",
+   "type": "PaneControl",
+   "name": "",
+   "automation_id": "ContentElement",
+   "class": "ScrollViewer",
+   "rect": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "enabled": true,
+   "offscreen": true
+  },
+  {
+   "path": "217",
+   "type": "ButtonControl",
+   "name": "缩小",
+   "automation_id": "",
+   "class": "Button",
+   "rect": [
+    1460,
+    1034,
+    1500,
+    1059
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "218",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    1471,
+    1037,
+    1489,
+    1054
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "219",
+   "type": "SliderControl",
+   "name": "缩放",
+   "automation_id": "ZoomSliderControl",
+   "class": "Slider",
+   "rect": [
+    1505,
+    1027,
+    1668,
+    1068
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "220",
+   "type": "ThumbControl",
+   "name": "",
+   "automation_id": "HorizontalThumb",
+   "class": "Thumb",
+   "rect": [
+    1515,
+    1034,
+    1543,
+    1062
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "221",
+   "type": "ButtonControl",
+   "name": "放大",
+   "automation_id": "",
+   "class": "Button",
+   "rect": [
+    1673,
+    1034,
+    1713,
+    1059
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "222",
+   "type": "ImageControl",
+   "name": "",
+   "automation_id": "",
+   "class": "Image",
+   "rect": [
+    1684,
+    1037,
+    1702,
+    1054
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "223",
+   "type": "TitleBarControl",
+   "name": "",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    220,
+    122,
+    1718,
+    157
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "224",
+   "type": "MenuBarControl",
+   "name": "系统",
+   "automation_id": "MenuBar",
+   "class": "",
+   "rect": [
+    200,
+    128,
+    228,
+    156
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "225",
+   "type": "MenuItemControl",
+   "name": "系统",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    200,
+    128,
+    228,
+    156
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "226",
+   "type": "ButtonControl",
+   "name": "最小化",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    1540,
+    120,
+    1600,
+    157
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "227",
+   "type": "ButtonControl",
+   "name": "最大化",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    1600,
+    120,
+    1659,
+    157
+   ],
+   "enabled": true,
+   "offscreen": false
+  },
+  {
+   "path": "228",
+   "type": "ButtonControl",
+   "name": "关闭",
+   "automation_id": "",
+   "class": "",
+   "rect": [
+    1659,
+    120,
+    1719,
+    157
+   ],
+   "enabled": true,
+   "offscreen": false
+  }
+ ],
+ "node_count": 229,
+ "truncated": false,
+ "focused": {
+  "name": "橙色",
+  "type": "ListItemControl",
+  "class": "GridViewItem",
+  "rect": [
+   1222,
+   218,
+   1252,
+   248
+  ]
+ },
+ "windows": [
+  {
+   "name": "无标题 - 画图",
+   "class": "MSPaintApp",
+   "type": "WindowControl",
+   "rect": [
+    191,
+    119,
+    1727,
+    1079
+   ],
+   "pid": 4232,
+   "hwnd": 4331728
+  }
+ ],
+ "image": "D:\\YuControl\\outcome-lab\\data\\runs\\paint-standard-20261229-05\\step_010_before.png",
+ "image_size": [
+  1536,
+  960
+ ],
+ "crop": [
+  191,
+  119,
+  1727,
+  1079
+ ],
+ "capture_started_at": 1798541582.9688866,
+ "capture_finished_at": 1798541583.5858412
+}

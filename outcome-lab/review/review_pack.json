@@ -1,0 +1,21 @@
+{
+  "schema": "manual-review-pack-v1",
+  "seed": 20261229,
+  "per_stratum_max": 4,
+  "total": 44,
+  "strata": {
+    "calculator/success": 4,
+    "calculator/no_effect": 4,
+    "calculator/unexpected": 3,
+    "paint/success": 4,
+    "paint/no_effect": 4,
+    "paint/unexpected": 4,
+    "charmap/success": 4,
+    "charmap/no_effect": 1,
+    "charmap/unexpected": 4,
+    "winrar/success": 4,
+    "winrar/no_effect": 4,
+    "winrar/unexpected": 4
+  },
+  "note": "Sampled from records whose gold labels were already independently re-derived by audit scripts. Human review columns are blank; no human review has been claimed."
+}

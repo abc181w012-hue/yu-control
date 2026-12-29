@@ -1,0 +1,257 @@
+﻿app,run_id,step,gold_label,gold_source,action_type,intent,pixel_mean_abs,pixel_frac_gt10,uia_changed_any,B0_pixel_any_tiny,B1_pixel_mean_gt_0.5,B2_pixel_frac_gt10_gt_0.005,B3_uia_changed,B4_pixel_frac_or_uia
+calculator,calc-pilot-20261229-01,1,success,controlled_expected_state,click_button,在空计算器中输入数字 7,0.8657132730816941,0.002725500620237462,True,True,True,False,True,True
+calculator,calc-pilot-20261229-01,2,success,controlled_expected_state,click_button,继续输入 8，应显示 78,1.0970736605824325,0.0040581251107566895,True,True,True,False,True,True
+calculator,calc-pilot-20261229-01,3,success,controlled_expected_state,click_button,退格删除最后一位，应回到 7,1.1152956465237167,0.0040581251107566895,True,True,True,False,True,True
+calculator,calc-pilot-20261229-01,4,success,controlled_expected_state,click_button,清除当前运算，应回到 0,0.8839352590229783,0.002725500620237462,True,True,True,False,True,True
+calculator,calc-pilot-20261229-01,5,no_effect,controlled_expected_state,click_button,在已清零时再按清除（无变化对照）,0.0,0.0,False,False,False,False,False,False
+calculator,calc-pilot-20261229-01,6,no_effect,controlled_expected_state,click_button,在为空时退格（无变化对照）,0.36053281351526967,0.0,False,True,False,False,False,False
+calculator,calc-pilot-20261229-01,7,no_effect,controlled_expected_state,click_button,对 0 切换正负号（无变化对照）,0.3508039458916652,0.0,False,True,False,False,False,False
+calculator,calc-pilot-20261229-01,8,no_effect,controlled_expected_state,click_button,在为空时清除条目 CE（无变化对照）,0.35525311595487036,0.0,False,True,False,False,False,False
+calculator,calc-pilot-20261229-01,9,no_effect,controlled_expected_state,click_button,存储为空时尝试调用记忆（无变化对照）,0.18367416858644928,0.0,False,True,False,False,False,False
+calculator,calc-pilot-20261229-01,10,no_effect,controlled_expected_state,click_point,点在标题栏空白处而非按钮（无变化对照）,0.0,0.0,False,False,False,False,False,False
+calculator,calc-pilot-20261229-01,11,success,controlled_expected_state,click_button,计算 7+3：输入 7,0.6844054580896686,0.002725500620237462,True,True,True,False,True,True
+calculator,calc-pilot-20261229-01,12,success,controlled_expected_state,click_button,计算 7+3：按加号,0.3654817177624195,0.00021974127237285132,True,True,False,False,True,True
+calculator,calc-pilot-20261229-01,13,success,controlled_expected_state,click_button,计算 7+3：输入 3,0.6760174847894146,0.0018359028885344675,True,True,True,False,True,True
+calculator,calc-pilot-20261229-01,14,success,controlled_expected_state,click_button,计算 7+3：按等于，应得 10,1.1188197767145136,0.02555378344852029,True,True,True,True,True,True
+calculator,calc-pilot-20261229-01,15,success,controlled_expected_state,click_button,算完后清除,0.8604229428790833,0.02430976430976431,True,True,True,True,True,True
+calculator,calc-pilot-20261229-01,16,success,controlled_expected_state,click_button,计算 10×4：输入十位 1,0.8539901943410715,0.002725500620237462,True,True,True,False,True,True
+calculator,calc-pilot-20261229-01,17,success,controlled_expected_state,click_button,输入个位 0,1.094534821903243,0.004015594541910332,True,True,True,False,True,True
+calculator,calc-pilot-20261229-01,18,success,controlled_expected_state,click_button,按乘号,0.3996715694961309,0.00045720361509835197,True,True,False,False,True,True
+calculator,calc-pilot-20261229-01,19,success,controlled_expected_state,click_button,输入 4,1.1402185598676826,0.004270777954988481,True,True,True,False,True,True
+calculator,calc-pilot-20261229-01,20,success,controlled_expected_state,click_button,按等于，应得 40,1.4865792427195936,0.02763778132199185,True,True,True,True,True,True
+calculator,calc-pilot-20261229-01,21,success,controlled_expected_state,click_button,算完后清除,1.0472892669383898,0.02539074960127592,True,True,True,True,True,True
+calculator,calc-pilot-20261229-01,22,success,controlled_expected_state,click_button,计算 40÷5：输入十位 4,0.8889007029357907,0.002927520822257664,True,True,True,False,True,True
+calculator,calc-pilot-20261229-01,23,success,controlled_expected_state,click_button,输入个位 0,1.2894217024041585,0.00506468190678717,True,True,True,True,True,True
+calculator,calc-pilot-20261229-01,24,success,controlled_expected_state,click_button,按除号,0.40329257487152226,0.0004607478291688818,True,True,False,False,True,True
+calculator,calc-pilot-20261229-01,25,success,controlled_expected_state,click_button,输入 5,1.1167003367003367,0.004214070529860003,True,True,True,False,True,True
+calculator,calc-pilot-20261229-01,26,success,controlled_expected_state,click_button,按等于，应得 8,0.7912587866973831,0.024224703172071593,True,True,True,True,True,True
+calculator,calc-pilot-20261229-01,27,success,controlled_expected_state,click_button,算完后清除,0.7389072006615867,0.023700159489633173,True,True,True,True,True,True
+calculator,calc-pilot-20261229-01,28,success,controlled_expected_state,click_button,计算 √9：输入 9,0.713953570795676,0.0022186780081516924,True,True,True,False,True,True
+calculator,calc-pilot-20261229-01,29,success,controlled_expected_state,click_button,按平方根，应得 3,0.6601642152519346,0.002328548644338118,True,True,True,False,True,True
+calculator,calc-pilot-20261229-01,30,success,controlled_expected_state,click_button,算完后清除,0.8098505523066927,0.0028530923267765375,True,True,True,False,True,True
+calculator,calc-pilot-20261229-01,31,success,controlled_expected_state,click_button,负平方根试验：输入 1,0.8539901943410715,0.002725500620237462,True,True,True,False,True,True
+calculator,calc-pilot-20261229-01,32,success,controlled_expected_state,click_button,取负得到 -1,0.47109220863606827,0.0009533935849725323,True,True,False,False,True,True
+calculator,calc-pilot-20261229-01,33,unexpected,manual_expected_failure,click_button,期望得到实数结果，但 -1 没有实数平方根,6.29150688168232,0.22195995038100302,True,True,True,True,True,True
+calculator,calc-pilot-20261229-01,34,success,controlled_expected_state,click_button,错误后清除,6.786005080040168,0.22269714690767323,True,True,True,True,True,True
+calculator,calc-pilot-20261229-01,35,success,controlled_expected_state,click_button,除以零试验：输入 8,0.5521153050977612,0.0014531277689172426,True,True,True,False,True,True
+calculator,calc-pilot-20261229-01,36,success,controlled_expected_state,click_button,按除号,0.37100242187961485,0.0002799929115718589,True,True,False,False,True,True
+calculator,calc-pilot-20261229-01,37,success,controlled_expected_state,click_button,输入 0,0.5655171599031248,0.0014531277689172426,True,True,True,False,True,True
+calculator,calc-pilot-20261229-01,38,unexpected,manual_expected_failure,click_button,期望算出 8÷0，但除数为零会报错,9.019483726150392,0.25426191741981213,True,True,True,True,True,True
+calculator,calc-pilot-20261229-01,39,success,controlled_expected_state,click_button,错误后清除,9.057773052159018,0.2545383661173135,True,True,True,True,True,True
+calculator,calc-pilot-20261229-01,40,unexpected,manual_expected_failure,click_button,本想输入 7，但实际点到了相邻的 9（点错目标）,0.713953570795676,0.0022186780081516924,True,True,True,False,True,True
+calculator,calc-pilot-20261229-01,41,success,controlled_expected_state,click_button,收尾清除,0.713953570795676,0.0022186780081516924,True,True,True,False,True,True
+paint,paint-standard-20261229-05,1,success,controlled_ui_state,click_palette_color,选择红色为前景色,0.060576262297453706,0.0008755154079861111,True,True,False,False,True,True
+paint,paint-standard-20261229-05,2,no_effect,controlled_ui_state,click_palette_color,再次点击已经选中的红色（无变化对照）,0.0,0.0,False,False,False,False,False,False
+paint,paint-standard-20261229-05,3,success,controlled_ui_state,click_palette_color,改选紫色,0.12986495406539353,0.003722466362847222,True,True,False,False,True,True
+paint,paint-standard-20261229-05,4,unexpected,controlled_expected_color,click_palette_color,本想改选黄色，但实际点到绿色（选错色）,0.05668515805844907,0.0010240342881944445,True,True,False,False,True,True
+paint,paint-standard-20261229-05,5,success,controlled_ui_state,click_palette_color,改正为黄色,0.1339084201388889,0.002695041232638889,True,True,False,False,True,True
+paint,paint-standard-20261229-05,6,success,controlled_ui_state,click_palette_color,改回绿色,0.07594174985532408,0.001165771484375,True,True,False,False,True,True
+paint,paint-standard-20261229-05,7,no_effect,controlled_ui_state,click_palette_color,再点已选中的绿色（无变化对照）,0.0,0.0,False,False,False,False,False,False
+paint,paint-standard-20261229-05,8,success,controlled_ui_state,click_palette_color,改选橙色,0.1438193992332176,0.0037217881944444442,True,True,False,False,True,True
+paint,paint-standard-20261229-05,9,no_effect,controlled_ui_state,click_palette_color,再点已选中的橙色（无变化对照）,0.0,0.0,False,False,False,False,False,False
+paint,paint-standard-20261229-05,10,success,controlled_ui_state,click_palette_color,改选青绿,0.09370501482928241,0.001171875,True,True,False,False,True,True
+paint,paint-standard-20261229-05,11,no_effect,controlled_ui_state,click_palette_color,再点已选中的青绿（无变化对照）,0.0,0.0,False,False,False,False,False,False
+paint,paint-standard-20261229-05,12,success,controlled_ui_state,click_palette_color,改选白色,0.15071117259837963,0.0030999077690972224,True,True,False,False,True,True
+paint,paint-standard-20261229-05,13,no_effect,controlled_ui_state,click_palette_color,再点已选中的白色（无变化对照）,0.0,0.0,False,False,False,False,False,False
+paint,paint-standard-20261229-05,14,success,controlled_ui_state,click_palette_color,改回黑色,0.13300035264756943,0.0011711968315972223,True,True,False,False,True,True
+paint,paint-standard-20261229-05,15,unexpected,controlled_expected_color,click_palette_color,本想改选靛蓝色，但实际点到褐色（选错色）,0.16289582429108795,0.003261311848958333,True,True,False,False,True,True
+paint,paint-standard-20261229-05,16,unexpected,controlled_expected_color,click_palette_color,本想改选深红色，但实际点到灰色（选错色）,0.03802851924189815,0.0011196560329861111,True,True,False,False,True,True
+paint,paint-standard-20261229-05,17,success,controlled_ui_state,click_palette_color,为下一笔选择红色前景色,0.1323585792824074,0.0037211100260416668,True,True,False,False,True,True
+paint,paint-standard-20261229-05,18,success,controlled_pixel_oracle,brush_drag,用红色画笔在空白画布第1行左区画一条线,0.1474613896122685,0.0011956108940972222,True,True,False,False,True,True
+paint,paint-standard-20261229-05,19,success,controlled_ui_state,click_palette_color,为下一笔选择橙色前景色,0.089501953125,0.0011806911892361111,True,True,False,False,True,True
+paint,paint-standard-20261229-05,20,success,controlled_pixel_oracle,brush_drag,用橙色画笔在空白画布第1行右区画一条线,0.20845472547743055,0.0028849283854166666,True,True,False,False,True,True
+paint,paint-standard-20261229-05,21,success,controlled_ui_state,click_palette_color,为下一笔选择绿色前景色,0.11266954210069445,0.001187472873263889,True,True,False,False,True,True
+paint,paint-standard-20261229-05,22,success,controlled_pixel_oracle,brush_drag,用绿色画笔在空白画布第2行左区画一条线,0.18527990270543981,0.0024671766493055557,True,True,False,False,True,True
+paint,paint-standard-20261229-05,23,success,controlled_ui_state,click_palette_color,为下一笔选择青绿前景色,0.09609804506655092,0.001177978515625,True,True,False,False,True,True
+paint,paint-standard-20261229-05,24,success,controlled_pixel_oracle,brush_drag,用青绿画笔在空白画布第2行右区画一条线,0.21728990342881943,0.002890353732638889,True,True,False,False,True,True
+paint,paint-standard-20261229-05,25,success,controlled_ui_state,click_palette_color,为下一笔选择靛蓝色前景色,0.10067048249421297,0.001266818576388889,True,True,False,False,True,True
+paint,paint-standard-20261229-05,26,success,controlled_pixel_oracle,brush_drag,用靛蓝色画笔在空白画布第3行左区画一条线,0.19646809895833334,0.002863226996527778,True,True,False,False,True,True
+paint,paint-standard-20261229-05,27,success,controlled_ui_state,click_palette_color,为下一笔选择紫色前景色,0.09199874312789352,0.001174587673611111,True,True,False,False,True,True
+paint,paint-standard-20261229-05,28,success,controlled_pixel_oracle,brush_drag,用紫色画笔在空白画布第3行右区画一条线,0.2156304253472222,0.0028978135850694442,True,True,False,False,True,True
+paint,paint-standard-20261229-05,29,success,controlled_ui_state,click_palette_color,为下一笔选择深红色前景色,0.11517582646122686,0.001248508029513889,True,True,False,False,True,True
+paint,paint-standard-20261229-05,30,success,controlled_pixel_oracle,brush_drag,用深红色画笔在空白画布第4行左区画一条线,0.22322794596354167,0.002863226996527778,True,True,False,False,True,True
+paint,paint-standard-20261229-05,31,success,controlled_ui_state,click_palette_color,为下一笔选择褐色前景色,0.10824517144097222,0.0014512803819444445,True,True,False,False,True,True
+paint,paint-standard-20261229-05,32,success,controlled_pixel_oracle,brush_drag,用褐色画笔在空白画布第4行右区画一条线,0.22435506184895834,0.0024264865451388887,True,True,False,False,True,True
+paint,paint-standard-20261229-05,33,success,controlled_ui_state,click_palette_color,为下一笔选择玫瑰红前景色,0.11296002423321759,0.0016669379340277777,True,True,False,False,True,True
+paint,paint-standard-20261229-05,34,success,controlled_pixel_oracle,brush_drag,用玫瑰红画笔在空白画布第5行左区画一条线,0.15846150716145832,0.0023607042100694444,True,True,False,False,True,True
+paint,paint-standard-20261229-05,35,success,controlled_ui_state,click_palette_color,为下一笔选择金色前景色,0.09854939778645834,0.001419406467013889,True,True,False,False,True,True
+paint,paint-standard-20261229-05,36,success,controlled_pixel_oracle,brush_drag,用金色画笔在空白画布第5行右区画一条线,0.2071906195746528,0.0024339463975694446,True,True,False,False,True,True
+paint,paint-standard-20261229-05,37,success,controlled_ui_state,click_palette_color,为下一笔选择红色前景色,0.10105138708043981,0.0011739095052083334,True,True,False,False,True,True
+paint,paint-standard-20261229-05,38,success,controlled_pixel_oracle,brush_drag,用红色画笔在空白画布第6行左区画一条线,0.18045902958622687,0.0024671766493055557,True,True,False,False,True,True
+paint,paint-standard-20261229-05,39,success,controlled_ui_state,click_palette_color,为下一笔选择橙色前景色,0.08073187934027778,0.0011793348524305556,True,True,False,False,True,True
+paint,paint-standard-20261229-05,40,success,controlled_pixel_oracle,brush_drag,用橙色画笔在空白画布第6行右区画一条线,0.21007713035300926,0.0028883192274305556,True,True,False,False,True,True
+paint,paint-standard-20261229-05,41,success,controlled_ui_state,click_palette_color,为下一笔选择绿色前景色,0.10522370515046296,0.0011698404947916667,True,True,False,False,True,True
+paint,paint-standard-20261229-05,42,success,controlled_pixel_oracle,brush_drag,用绿色画笔在空白画布第7行左区画一条线,0.19036955656828702,0.0024861653645833334,True,True,False,False,True,True
+paint,paint-standard-20261229-05,43,success,controlled_ui_state,click_palette_color,为下一笔选择青绿前景色,0.10118724681712964,0.0011969672309027778,True,True,False,False,True,True
+paint,paint-standard-20261229-05,44,success,controlled_pixel_oracle,brush_drag,用青绿画笔在空白画布第7行右区画一条线,0.22092850296585648,0.002905951605902778,True,True,False,False,True,True
+paint,paint-standard-20261229-05,45,success,controlled_ui_state,click_palette_color,为下一笔选择靛蓝色前景色,0.11092212818287037,0.0012824164496527779,True,True,False,False,True,True
+paint,paint-standard-20261229-05,46,success,controlled_pixel_oracle,brush_drag,用靛蓝色画笔在空白画布第8行左区画一条线,0.1999407732928241,0.0028761121961805554,True,True,False,False,True,True
+paint,paint-standard-20261229-05,47,success,controlled_ui_state,click_palette_color,为下一笔选择紫色前景色,0.09547186957465278,0.001187472873263889,True,True,False,False,True,True
+paint,paint-standard-20261229-05,48,success,controlled_pixel_oracle,brush_drag,用紫色画笔在空白画布第8行右区画一条线,0.21786973741319443,0.002902560763888889,True,True,False,False,True,True
+paint,paint-standard-20261229-05,49,success,controlled_ui_state,click_palette_color,为下一笔选择深红色前景色,0.11741423430266204,0.0012532552083333334,True,True,False,False,True,True
+paint,paint-standard-20261229-05,50,success,controlled_pixel_oracle,brush_drag,用深红色画笔在空白画布第9行左区画一条线,0.2283363624855324,0.002886962890625,True,True,False,False,True,True
+paint,paint-standard-20261229-05,51,success,controlled_ui_state,click_palette_color,为下一笔选择褐色前景色,0.11335268373842593,0.0014750162760416667,True,True,False,False,True,True
+paint,paint-standard-20261229-05,52,success,controlled_pixel_oracle,brush_drag,用褐色画笔在空白画布第9行右区画一条线,0.226806640625,0.0024339463975694446,True,True,False,False,True,True
+paint,paint-standard-20261229-05,53,success,controlled_ui_state,click_palette_color,为下一笔选择玫瑰红前景色,0.11542064525462963,0.0016743977864583333,True,True,False,False,True,True
+paint,paint-standard-20261229-05,54,success,controlled_pixel_oracle,brush_drag,用玫瑰红画笔在空白画布第10行左区画一条线,0.15947129991319445,0.0023647732204861113,True,True,False,False,True,True
+paint,paint-standard-20261229-05,55,success,controlled_ui_state,click_palette_color,为下一笔选择金色前景色,0.10575403284143518,0.0014573838975694444,True,True,False,False,True,True
+paint,paint-standard-20261229-05,56,success,controlled_pixel_oracle,brush_drag,用金色画笔在空白画布第10行右区画一条线,0.2093609845196759,0.0024461534288194443,True,True,False,False,True,True
+paint,paint-standard-20261229-05,57,success,controlled_ui_state,click_palette_color,为下一笔选择红色前景色,0.10321858723958334,0.0011861165364583333,True,True,False,False,True,True
+paint,paint-standard-20261229-05,58,success,controlled_pixel_oracle,brush_drag,用红色画笔在空白画布第11行左区画一条线,0.18226883499710647,0.002484130859375,True,True,False,False,True,True
+paint,paint-standard-20261229-05,59,success,controlled_ui_state,click_palette_color,为下一笔选择橙色前景色,0.09201931423611111,0.0011962890625,True,True,False,False,True,True
+paint,paint-standard-20261229-05,60,success,controlled_pixel_oracle,brush_drag,用橙色画笔在空白画布第11行右区画一条线,0.21097344292534723,0.0029005262586805558,True,True,False,False,True,True
+paint,paint-standard-20261229-05,61,success,controlled_ui_state,click_palette_color,为下一笔选择绿色前景色,0.11956380208333334,0.0012030707465277778,True,True,False,False,True,True
+paint,paint-standard-20261229-05,62,success,controlled_pixel_oracle,brush_drag,用绿色画笔在空白画布第12行左区画一条线,0.18820687753182871,0.002480740017361111,True,True,False,False,True,True
+paint,paint-standard-20261229-05,63,success,controlled_ui_state,click_palette_color,为下一笔选择青绿前景色,0.09902501989293981,0.0011915418836805556,True,True,False,False,True,True
+paint,paint-standard-20261229-05,64,success,controlled_pixel_oracle,brush_drag,用青绿画笔在空白画布第12行右区画一条线,0.22021687825520833,0.0029039171006944443,True,True,False,False,True,True
+paint,paint-standard-20261229-05,65,success,controlled_ui_state,click_palette_color,为下一笔选择靛蓝色前景色,0.11020937319155093,0.0012803819444444444,True,True,False,False,True,True
+paint,paint-standard-20261229-05,66,success,controlled_pixel_oracle,brush_drag,用靛蓝色画笔在空白画布第13行左区画一条线,0.1982765480324074,0.002867974175347222,True,True,False,False,True,True
+paint,paint-standard-20261229-05,67,success,controlled_ui_state,click_palette_color,为下一笔选择紫色前景色,0.08023026077835649,0.0011589898003472221,True,True,False,False,True,True
+paint,paint-standard-20261229-05,68,success,controlled_pixel_oracle,brush_drag,用紫色画笔在空白画布第13行右区画一条线,0.21882685908564814,0.0029106987847222223,True,True,False,False,True,True
+paint,paint-standard-20261229-05,69,success,controlled_ui_state,click_palette_color,为下一笔选择深红色前景色,0.11837226019965277,0.0012613932291666667,True,True,False,False,True,True
+paint,paint-standard-20261229-05,70,success,controlled_pixel_oracle,brush_drag,用深红色画笔在空白画布第14行左区画一条线,0.22630570023148147,0.002874755859375,True,True,False,False,True,True
+paint,paint-standard-20261229-05,71,success,controlled_ui_state,click_palette_color,为下一笔选择褐色前景色,0.1063026710792824,0.0014404296875,True,True,False,False,True,True
+paint,paint-standard-20261229-05,72,success,controlled_pixel_oracle,brush_drag,用褐色画笔在空白画布第14行右区画一条线,0.22742467809606481,0.002438015407986111,True,True,False,False,True,True
+paint,paint-standard-20261229-05,73,unexpected,controlled_expected_color,click_palette_color,本想选紫色，实际点到青绿（选错色）,0.1304050021701389,0.0012044270833333334,True,True,False,False,True,True
+paint,paint-standard-20261229-05,74,unexpected,controlled_pixel_oracle,brush_drag,打算用紫色画线，但当前画笔仍是青绿，结果画出了错误颜色,0.17417150426793981,0.0024868435329861113,True,True,False,False,True,True
+paint,paint-standard-20261229-05,75,unexpected,controlled_expected_color,click_palette_color,本想选红色，实际点到紫色（选错色）,0.11615939670138889,0.0011895073784722221,True,True,False,False,True,True
+paint,paint-standard-20261229-05,76,unexpected,controlled_pixel_oracle,brush_drag,打算用红色画线，但当前画笔仍是紫色，结果画出了错误颜色,0.22306202076099538,0.0029493543836805556,True,True,False,False,True,True
+paint,paint-standard-20261229-05,77,unexpected,controlled_expected_color,click_palette_color,本想选靛蓝色，实际点到橙色（选错色）,0.11210553204571759,0.0012105305989583333,True,True,False,False,True,True
+paint,paint-standard-20261229-05,78,unexpected,controlled_pixel_oracle,brush_drag,打算用靛蓝色画线，但当前画笔仍是橙色，结果画出了错误颜色,0.16765588831018519,0.0024915907118055556,True,True,False,False,True,True
+paint,paint-standard-20261229-05,79,unexpected,controlled_expected_color,click_palette_color,本想选橙色，实际点到绿色（选错色）,0.10066799587673611,0.0010491265190972223,True,True,False,False,True,True
+paint,paint-standard-20261229-05,80,unexpected,controlled_pixel_oracle,brush_drag,打算用橙色画线，但当前画笔仍是绿色，结果画出了错误颜色,0.2592701099537037,0.002920193142361111,True,True,False,False,True,True
+paint,paint-standard-20261229-05,81,unexpected,controlled_expected_color,click_palette_color,本想选绿色，实际点到红色（选错色）,0.12315764250578703,0.0011827256944444444,True,True,False,False,True,True
+paint,paint-standard-20261229-05,82,unexpected,controlled_pixel_oracle,brush_drag,打算用绿色画线，但当前画笔仍是红色，结果画出了错误颜色,0.18511171694155093,0.0025004069010416668,True,True,False,False,True,True
+paint,paint-standard-20261229-05,83,unexpected,controlled_expected_color,click_palette_color,本想选青绿，实际点到靛蓝色（选错色）,0.13172743055555555,0.0012803819444444444,True,True,False,False,True,True
+paint,paint-standard-20261229-05,84,unexpected,controlled_pixel_oracle,brush_drag,打算用青绿画线，但当前画笔仍是靛蓝色，结果画出了错误颜色,0.2623706958912037,0.0033413357204861113,True,True,False,False,True,True
+paint,paint-standard-20261229-05,85,success,controlled_ui_state,click_palette_color,选择白色画笔，准备做无可见变化对照,0.13266443323206017,0.001358371310763889,True,True,False,False,True,True
+paint,paint-standard-20261229-05,86,no_effect,controlled_pixel_oracle,brush_drag,用白色画笔在同样是白色的空白区域左侧画线（预期无可见变化对照）,0.09954427083333334,0.0012959798177083334,True,True,False,False,True,True
+paint,paint-standard-20261229-05,87,no_effect,controlled_pixel_oracle,brush_drag,用白色画笔在同样是白色的空白区域右侧画线（预期无可见变化对照）,0.008943684895833333,6.985134548611111e-05,True,True,False,False,True,True
+paint,paint-standard-20261229-05,88,no_effect,controlled_pixel_oracle,brush_drag,用白色画笔在同样是白色的空白区域左侧画线（预期无可见变化对照）,0.018374972873263888,0.0001369900173611111,True,True,False,False,True,True
+paint,paint-standard-20261229-05,89,no_effect,controlled_pixel_oracle,brush_drag,用白色画笔在同样是白色的空白区域右侧画线（预期无可见变化对照）,0.008943684895833333,6.985134548611111e-05,True,True,False,False,True,True
+paint,paint-standard-20261229-05,90,no_effect,controlled_pixel_oracle,brush_drag,用白色画笔在同样是白色的空白区域左侧画线（预期无可见变化对照）,0.018721516927083334,0.00014105902777777776,True,True,False,False,True,True
+paint,paint-standard-20261229-05,91,no_effect,controlled_pixel_oracle,brush_drag,用白色画笔在同样是白色的空白区域右侧画线（预期无可见变化对照）,0.008943684895833333,6.985134548611111e-05,True,True,False,False,True,True
+charmap,charmap-standard-20261229-01,1,no_effect,controlled_uia_oracle,click_button,字符为空且复制按钮禁用时点击复制（预期无可见变化对照）,0.0008572687304701693,3.065729234793983e-05,False,True,False,False,False,False
+charmap,charmap-standard-20261229-01,2,unexpected,controlled_uia_oracle,click_button,尚未点选任何字符时直接点选择（预期不追加字符）,4.272720459995639,0.03077992151733159,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,3,success,controlled_uia_text_oracle,select_and_append_char,选中字符 '0' 并点选择，期望在复制字符框末尾追加 '0',1.0535412579027688,0.010348539350337912,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,4,success,controlled_uia_text_oracle,select_and_append_char,选中字符 '1' 并点选择，期望在复制字符框末尾追加 '1',1.136431763679965,0.008733921953346414,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,5,success,controlled_uia_text_oracle,select_and_append_char,选中字符 '2' 并点选择，期望在复制字符框末尾追加 '2',1.1532206053339147,0.00878501744059298,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,6,success,controlled_uia_text_oracle,select_and_append_char,选中字符 '3' 并点选择，期望在复制字符框末尾追加 '3',1.281741652132839,0.009585513407455854,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,7,success,controlled_uia_text_oracle,select_and_append_char,选中字符 '4' 并点选择，期望在复制字符框末尾追加 '4',1.2482661597994331,0.0120074395029431,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,8,success,controlled_uia_text_oracle,select_and_append_char,选中字符 '5' 并点选择，期望在复制字符框末尾追加 '5',1.8380908909236247,0.023326793110965773,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,9,success,controlled_uia_text_oracle,select_and_append_char,选中字符 '6' 并点选择，期望在复制字符框末尾追加 '6',1.3155827610638762,0.010862900588620014,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,10,success,controlled_uia_text_oracle,select_and_append_char,选中字符 '7' 并点选择，期望在复制字符框末尾追加 '7',1.2637162996875226,0.008318345323741008,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,11,success,controlled_uia_text_oracle,select_and_append_char,选中字符 '8' 并点选择，期望在复制字符框末尾追加 '8',1.3005493332606641,0.007395220187486375,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,12,success,controlled_uia_text_oracle,select_and_append_char,选中字符 '9' 并点选择，期望在复制字符框末尾追加 '9',1.438200575902914,0.007977708742097231,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,13,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'A' 并点选择，期望在复制字符框末尾追加 'A',2.029995321924279,0.012518394375408763,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,14,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'B' 并点选择，期望在复制字符框末尾追加 'B',1.4464621484630478,0.008151433398735556,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,15,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'C' 并点选择，期望在复制字符框末尾追加 'C',1.366526097303975,0.00784486047525616,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,16,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'D' 并点选择，期望在复制字符框末尾追加 'D',2.320414123246857,0.013945661652496185,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,17,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'E' 并点选择，期望在复制字符框末尾追加 'E',2.3587346032265097,0.014351019184652277,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,18,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'F' 并点选择，期望在复制字符框末尾追加 'F',2.372470205653659,0.01407510355352082,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,19,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'G' 并点选择，期望在复制字符框末尾追加 'G',2.4215695625317926,0.014640560279049487,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,20,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'H' 并点选择，期望在复制字符框末尾追加 'H',2.267731269529831,0.017610911270983215,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,21,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'I' 并点选择，期望在复制字符框末尾追加 'I',2.7960540658382387,0.027397400261608893,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,22,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'J' 并点选择，期望在复制字符框末尾追加 'J',1.9189727763243951,0.015890696533682146,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,23,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'K' 并点选择，期望在复制字符框末尾追加 'K',2.196315674732941,0.014735938521909745,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,24,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'L' 并点选择，期望在复制字符框末尾追加 'L',2.240171499164305,0.01399675713974275,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,25,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'M' 并点选择，期望在复制字符框末尾追加 'M',2.5242555955235813,0.015250299760191847,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,26,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'N' 并点选择，期望在复制字符框末尾追加 'N',2.296611574376862,0.014739344887726182,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,27,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'O' 并点选择，期望在复制字符框末尾追加 'O',2.3090879569072014,0.014528150207107042,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,28,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'P' 并点选择，期望在复制字符框末尾追加 'P',2.1668426622338495,0.013727654240244169,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,29,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'Q' 并点选择，期望在复制字符框末尾追加 'Q',2.3595975492333405,0.0144702419882276,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,30,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'R' 并点选择，期望在复制字符框末尾追加 'R',2.292300250708524,0.014412333769348157,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,31,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'S' 并点选择，期望在复制字符框末尾追加 'S',2.403414768185452,0.014664404839764552,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,32,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'T' 并点选择，期望在复制字符框末尾追加 'T',2.4461726073686507,0.01490966317854807,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,33,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'U' 并点选择，期望在复制字符框末尾追加 'U',2.1833022218588765,0.01386050250708524,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,34,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'V' 并点选择，期望在复制字符框末尾追加 'V',2.2368457506721895,0.014221577283627643,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,35,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'W' 并点选择，期望在复制字符框末尾追加 'W',2.4916703001235376,0.015607968170917811,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,36,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'X' 并点选择，期望在复制字符框末尾追加 'X',2.376238781701911,0.015008447787224766,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,37,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'Y' 并点选择，期望在复制字符框末尾追加 'Y',2.219877507085241,0.013972912579027687,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,38,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'Z' 并点选择，期望在复制字符框末尾追加 'Z',2.2568842653150205,0.013806000654022236,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,39,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'a' 并点选择，期望在复制字符框末尾追加 'a',3.0145429111256448,0.01866688467407892,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,40,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'b' 并点选择，期望在复制字符框末尾追加 'b',2.3338068181818183,0.014037633529540005,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,41,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'c' 并点选择，期望在复制字符框末尾追加 'c',2.1978337784318,0.013625463265751035,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,42,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'd' 并点选择，期望在复制字符框末尾追加 'd',2.157657964537461,0.013475583169827774,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,43,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'e' 并点选择，期望在复制字符框末尾追加 'e',2.1996334750381514,0.01355733594942228,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,44,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'f' 并点选择，期望在复制字符框末尾追加 'f',2.247891459559625,0.01378556245912361,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,45,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'g' 并点选择，期望在复制字符框末尾追加 'g',2.1313063185814984,0.013380204926967516,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,46,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'h' 并点选择，期望在复制字符框末尾追加 'h',2.2563914777269094,0.014027414432090692,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,47,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'i' 并点选择，期望在复制字符框末尾追加 'i',2.1138543710486157,0.013523272291257903,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,48,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'j' 并点选择，期望在复制字符框末尾追加 'j',2.060250663105879,0.013366579463701766,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,49,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'k' 并点选择，期望在复制字符框末尾追加 'k',2.1305205835331735,0.01363227599738391,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,50,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'l' 并点选择，期望在复制字符框末尾追加 'l',2.179319044764189,0.014010382603008503,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,51,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'm' 并点选择，期望在复制字符框末尾追加 'm',2.1735815892740353,0.014081916285153696,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,52,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'n' 并点选择，期望在复制字符框末尾追加 'n',1.990514406656493,0.013182635709614128,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,53,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'o' 并点选择，期望在复制字符框末尾追加 'o',2.0859233068090983,0.013707216045345541,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,54,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'p' 并点选择，期望在复制字符框末尾追加 'p',2.082593016495894,0.01764497492914759,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,55,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'q' 并点选择，期望在复制字符框末尾追加 'q',2.6458810224547635,0.02743827665140615,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,56,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'r' 并点选择，期望在复制字符框末尾追加 'r',2.1038555519220985,0.016953482668410725,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,57,success,controlled_uia_text_oracle,select_and_append_char,选中字符 's' 并点选择，期望在复制字符框末尾追加 's',1.8869552085604244,0.013829845214737301,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,58,success,controlled_uia_text_oracle,select_and_append_char,选中字符 't' 并点选择，期望在复制字符框末尾追加 't',2.092948368577865,0.01357096141268803,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,59,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'u' 并点选择，期望在复制字符框末尾追加 'u',1.8639077374464066,0.012545645301940266,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,60,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'v' 并点选择，期望在复制字符框末尾追加 'v',1.9183221604534555,0.012893094615216918,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,61,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'w' 并点选择，期望在复制字符框末尾追加 'w',2.305714519293656,0.014555401133638544,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,62,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'x' 并点选择，期望在复制字符框末尾追加 'x',2.1786173334060024,0.014201139088729017,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,63,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'y' 并点选择，期望在复制字符框末尾追加 'y',1.9596584096359275,0.013083851100937433,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,64,success,controlled_uia_text_oracle,select_and_append_char,选中字符 'z' 并点选择，期望在复制字符框末尾追加 'z',1.9909208996439212,0.01310088293001962,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,65,unexpected,controlled_uia_text_oracle,select_and_append_char,本想追加 '!'，但点到了相邻格子（实际为 '?'）,2.6014892631349467,0.017334995639851754,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,66,unexpected,controlled_uia_text_oracle,select_and_append_char,本想追加 'A'，但点到了相邻格子（实际为 '4'）,2.5691106205944334,0.024597367560497057,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,67,unexpected,controlled_uia_text_oracle,select_and_append_char,本想追加 'z'，但点到了相邻格子（实际为 'x'）,2.729191646682654,0.02509129060388053,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,68,unexpected,controlled_uia_text_oracle,select_and_append_char,本想追加 '7'，但点到了相邻格子（实际为 'T'）,2.79315524852845,0.018002643339873555,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,69,unexpected,controlled_uia_text_oracle,select_and_append_char,本想追加 'm'，但点到了相邻格子（实际为 'r'）,2.631325621321125,0.018537442773054285,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,70,unexpected,controlled_uia_text_oracle,select_and_append_char,本想追加 'Q'，但点到了相邻格子（实际为 '1'）,2.381240462175714,0.021293192718552432,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,71,unexpected,controlled_uia_text_oracle,select_and_append_char,本想追加 'b'，但点到了相邻格子（实际为 'c'）,2.5207561223748276,0.02095936886854153,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,72,unexpected,controlled_uia_text_oracle,select_and_append_char,本想追加 '&'，但点到了相邻格子（实际为 '%'）,2.8120821524598503,0.022212911488990624,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,73,unexpected,controlled_uia_text_oracle,select_and_append_char,本想追加 'Z'，但点到了相邻格子（实际为 '3'）,2.8544448532083426,0.026351645955962504,True,True,True,True,True,True
+charmap,charmap-standard-20261229-01,74,unexpected,controlled_uia_text_oracle,select_and_append_char,本想追加 '$'，但点到了相邻格子（实际为 '#'）,2.876774716590364,0.02626308044473512,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,1,success,controlled_uia_winrar_status_oracle,click_item,单击 file1.txt，选中 10 字节的它,2.8372402116402116,0.020296825396825396,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,2,success,controlled_uia_winrar_status_oracle,click_item,单击 file2.txt，改为只选中它,2.7364174603174605,0.01953015873015873,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,3,success,controlled_uia_winrar_status_oracle,click_item,单击 file3.txt，改为只选中它,2.734661375661376,0.019525396825396824,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,4,success,controlled_uia_winrar_status_oracle,click_item,单击 file4.txt，改为只选中它,2.7361222222222223,0.019533333333333333,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,5,no_effect,controlled_uia_winrar_status_oracle,click_item,再次单击已选中的 file4.txt，预期保持选中不变,0.17561322751322753,0.0013984126984126985,True,True,False,False,True,True
+winrar,winrar-selection-20261229-01,6,success,controlled_uia_winrar_status_oracle,click_item,单击 file1.txt，改为只选中 10 字节的它,2.6650597883597884,0.018943650793650794,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,7,no_effect,controlled_uia_winrar_status_oracle,click_item,再次单击已选中的 file1.txt，预期保持不变,0.1747973544973545,0.0013817460317460317,True,True,False,False,True,True
+winrar,winrar-selection-20261229-01,8,success,controlled_uia_winrar_status_oracle,click_item,单击 file3.txt，改为只选中它,2.663637566137566,0.018936507936507935,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,9,no_effect,controlled_uia_winrar_status_oracle,click_item,再次单击已选中的 file3.txt，预期保持不变,0.17506031746031747,0.0013912698412698412,True,True,False,False,True,True
+winrar,winrar-selection-20261229-01,10,success,controlled_uia_winrar_status_oracle,click_blank,单击列表空白处取消选择,1.3981441798941798,0.009994444444444445,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,11,no_effect,controlled_uia_winrar_status_oracle,click_blank,再次单击空白处，预期仍无选择,0.0,0.0,False,False,False,False,False,False
+winrar,winrar-selection-20261229-01,12,success,controlled_uia_winrar_status_oracle,click_item,单击 file2.txt,1.589518253968254,0.011002380952380953,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,13,success,controlled_uia_winrar_status_oracle,click_item,单击 file4.txt,2.7386031746031745,0.019542063492063493,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,14,success,controlled_uia_winrar_status_oracle,click_item,单击 file2.txt,2.7386031746031745,0.019542063492063493,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,15,no_effect,controlled_uia_winrar_status_oracle,click_item,再次单击已选中的 file2.txt，预期保持不变,0.17493915343915345,0.001392063492063492,True,True,False,False,True,True
+winrar,winrar-selection-20261229-01,16,success,controlled_uia_winrar_status_oracle,click_blank,单击空白处取消选择,1.4003124338624338,0.009998412698412699,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,17,success,controlled_uia_winrar_status_oracle,click_item,单击 file1.txt 作为多选起点,1.5857843915343914,0.010986507936507937,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,18,success,controlled_uia_winrar_status_oracle,ctrl_click_item,按住 Ctrl 单击 file2.txt，追加到选择,1.4399791005291005,0.01024920634920635,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,19,success,controlled_uia_winrar_status_oracle,ctrl_click_item,按住 Ctrl 单击 file3.txt，追加到选择,1.4370679894179894,0.010256349206349206,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,20,success,controlled_uia_winrar_status_oracle,ctrl_click_item,按住 Ctrl 单击 file4.txt，追加到选择,1.5258648148148148,0.010915079365079365,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,21,success,controlled_uia_winrar_status_oracle,ctrl_click_item,按住 Ctrl 单击已选的 file2.txt，把它取消选择,1.52700873015873,0.010920634920634921,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,22,success,controlled_uia_winrar_status_oracle,ctrl_click_item,按住 Ctrl 单击已选的 file4.txt，把它取消选择,1.4814484126984127,0.010264285714285714,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,23,success,controlled_uia_winrar_status_oracle,ctrl_click_item,按住 Ctrl 单击已选的 file1.txt，把它取消选择,1.4811145502645502,0.010257142857142857,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,24,success,controlled_uia_winrar_status_oracle,ctrl_click_item,按住 Ctrl 单击最后一个已选的 file3.txt，取消全部选择,1.5878224867724868,0.010999206349206349,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,25,no_effect,controlled_uia_winrar_status_oracle,click_blank,已无选择时再单击空白处，预期保持不变,0.0,0.0,False,False,False,False,False,False
+winrar,winrar-selection-20261229-01,26,success,controlled_uia_winrar_status_oracle,click_item,单击 file2.txt 选中它,1.589518253968254,0.011002380952380953,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,27,unexpected,controlled_uia_winrar_status_oracle,ctrl_click_item,本想只选 file3.txt，但误按着 Ctrl 点了它（预期只胜 30 字节）,1.4389637566137565,0.010255555555555556,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,28,success,controlled_uia_winrar_status_oracle,click_item,恢复普通单击 file1.txt，清除多选并只选它,4.119551058201059,0.029316666666666668,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,29,unexpected,controlled_uia_winrar_status_oracle,ctrl_click_item,本想只选 file3.txt，却忘了松开 Ctrl 直接点它,1.439618253968254,0.010256349206349206,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,30,success,controlled_uia_winrar_status_oracle,click_item,普通单击 file3.txt，清除多选并只选它,1.3895732804232803,0.009842063492063492,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,31,success,controlled_uia_winrar_status_oracle,click_item,普通单击 file4.txt，改为只选它,2.7361222222222223,0.019533333333333333,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,32,unexpected,controlled_uia_winrar_status_oracle,ctrl_click_item,本想只选 file2.txt，但 Ctrl 没松开导致多选,1.4411119047619048,0.010265873015873016,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,33,success,controlled_uia_winrar_status_oracle,click_item,普通单击 file2.txt 清除多选,1.3924277777777778,0.009851587301587302,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,34,unexpected,controlled_uia_winrar_status_oracle,ctrl_click_item,本想只选 file4.txt，但误按着 Ctrl,1.441433597883598,0.010266666666666667,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,35,success,controlled_uia_winrar_status_oracle,click_item,普通单击 file1.txt 清除多选,4.121578042328042,0.02932698412698413,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,36,unexpected,controlled_uia_winrar_status_oracle,ctrl_click_item,只选 file1.txt 时再次 Ctrl 单击它，本想保持选中（实际将取消）,1.4942431216931218,0.010571428571428572,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,37,success,controlled_uia_winrar_status_oracle,click_item,普通单击 file2.txt,1.589518253968254,0.011002380952380953,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,38,unexpected,controlled_uia_winrar_status_oracle,ctrl_click_item,只选 file2.txt 时再次 Ctrl 单击它，本想保持选中（实际将取消）,1.497976984126984,0.010587301587301588,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,39,success,controlled_uia_winrar_status_oracle,click_item,普通单击 file3.txt,1.5878224867724868,0.010999206349206349,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,40,success,controlled_uia_winrar_status_oracle,ctrl_click_item,Ctrl 单击 file4.txt，追加选择,1.4388462962962962,0.010247619047619047,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,41,success,controlled_uia_winrar_status_oracle,ctrl_click_item,再次 Ctrl 单击已选的 file4.txt，取消它,1.3898404761904761,0.009832539682539682,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,42,success,controlled_uia_winrar_status_oracle,ctrl_click_item,Ctrl 单击 file1.txt，追加选择,1.4811145502645502,0.010257142857142857,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,43,success,controlled_uia_winrar_status_oracle,ctrl_click_item,Ctrl 单击 file2.txt，追加选择,1.4389092592592592,0.010261111111111111,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,44,success,controlled_uia_winrar_status_oracle,click_blank,单击列表空白处取消全部选择,4.254005555555556,0.03008968253968254,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,45,success,controlled_uia_winrar_status_oracle,click_item,单击 file4.txt,1.589965873015873,0.01100952380952381,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,46,no_effect,controlled_uia_winrar_status_oracle,click_item,再次单击已选中的 file4.txt，预期保持不变,0.17561322751322753,0.0013984126984126985,True,True,False,False,True,True
+winrar,winrar-selection-20261229-01,47,success,controlled_uia_winrar_status_oracle,click_item,单击 file2.txt,2.6669492063492064,0.018953174603174604,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,48,success,controlled_uia_winrar_status_oracle,ctrl_click_item,Ctrl 单击 file1.txt，追加选择,1.4369928571428572,0.01024920634920635,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,49,success,controlled_uia_winrar_status_oracle,click_blank,单击列表空白处取消全部选择,2.876198412698413,0.02034047619047619,True,True,True,True,True,True
+winrar,winrar-selection-20261229-01,50,no_effect,controlled_uia_winrar_status_oracle,click_blank,已无选择时再单击空白处，预期保持不变,0.0,0.0,False,False,False,False,False,False

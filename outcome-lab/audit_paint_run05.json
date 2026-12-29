@@ -1,0 +1,751 @@
+{
+ "summary": {
+  "run": "paint-standard-20261229-05",
+  "steps": 91,
+  "audit_labels": {
+   "success": 65,
+   "no_effect": 11,
+   "unexpected": 15
+  },
+  "record_labels": {
+   "success": 65,
+   "no_effect": 11,
+   "unexpected": 15
+  },
+  "mismatches": [],
+  "clean_strip": true,
+  "mechanism": "independently recomputed pixel/UIA oracle from saved before/after images and UIA snapshots",
+  "color_steps": 51,
+  "stroke_steps": 40
+ },
+ "steps": [
+  {
+   "step": 1,
+   "kind": "color",
+   "gold": "success",
+   "color1_before": "黑色",
+   "color1_after": "红色",
+   "expected": "红色"
+  },
+  {
+   "step": 2,
+   "kind": "color",
+   "gold": "no_effect",
+   "color1_before": "红色",
+   "color1_after": "红色",
+   "expected": "红色"
+  },
+  {
+   "step": 3,
+   "kind": "color",
+   "gold": "success",
+   "color1_before": "红色",
+   "color1_after": "紫色",
+   "expected": "紫色"
+  },
+  {
+   "step": 4,
+   "kind": "color",
+   "gold": "unexpected",
+   "color1_before": "紫色",
+   "color1_after": "绿色",
+   "expected": "黄色"
+  },
+  {
+   "step": 5,
+   "kind": "color",
+   "gold": "success",
+   "color1_before": "绿色",
+   "color1_after": "黄色",
+   "expected": "黄色"
+  },
+  {
+   "step": 6,
+   "kind": "color",
+   "gold": "success",
+   "color1_before": "黄色",
+   "color1_after": "绿色",
+   "expected": "绿色"
+  },
+  {
+   "step": 7,
+   "kind": "color",
+   "gold": "no_effect",
+   "color1_before": "绿色",
+   "color1_after": "绿色",
+   "expected": "绿色"
+  },
+  {
+   "step": 8,
+   "kind": "color",
+   "gold": "success",
+   "color1_before": "绿色",
+   "color1_after": "橙色",
+   "expected": "橙色"
+  },
+  {
+   "step": 9,
+   "kind": "color",
+   "gold": "no_effect",
+   "color1_before": "橙色",
+   "color1_after": "橙色",
+   "expected": "橙色"
+  },
+  {
+   "step": 10,
+   "kind": "color",
+   "gold": "success",
+   "color1_before": "橙色",
+   "color1_after": "青绿",
+   "expected": "青绿"
+  },
+  {
+   "step": 11,
+   "kind": "color",
+   "gold": "no_effect",
+   "color1_before": "青绿",
+   "color1_after": "青绿",
+   "expected": "青绿"
+  },
+  {
+   "step": 12,
+   "kind": "color",
+   "gold": "success",
+   "color1_before": "青绿",
+   "color1_after": "白色",
+   "expected": "白色"
+  },
+  {
+   "step": 13,
+   "kind": "color",
+   "gold": "no_effect",
+   "color1_before": "白色",
+   "color1_after": "白色",
+   "expected": "白色"
+  },
+  {
+   "step": 14,
+   "kind": "color",
+   "gold": "success",
+   "color1_before": "白色",
+   "color1_after": "黑色",
+   "expected": "黑色"
+  },
+  {
+   "step": 15,
+   "kind": "color",
+   "gold": "unexpected",
+   "color1_before": "黑色",
+   "color1_after": "褐色",
+   "expected": "靛蓝色"
+  },
+  {
+   "step": 16,
+   "kind": "color",
+   "gold": "unexpected",
+   "color1_before": "褐色",
+   "color1_after": "灰色",
+   "expected": "深红色"
+  },
+  {
+   "step": 17,
+   "kind": "color",
+   "gold": "success",
+   "color1_before": "灰色",
+   "color1_after": "红色",
+   "expected": "红色"
+  },
+  {
+   "step": 18,
+   "kind": "stroke",
+   "gold": "success",
+   "changed": 869,
+   "expected_new": 769,
+   "actual_new": 769
+  },
+  {
+   "step": 19,
+   "kind": "color",
+   "gold": "success",
+   "color1_before": "红色",
+   "color1_after": "橙色",
+   "expected": "橙色"
+  },
+  {
+   "step": 20,
+   "kind": "stroke",
+   "gold": "success",
+   "changed": 1461,
+   "expected_new": 1313,
+   "actual_new": 1313
+  },
+  {
+   "step": 21,
+   "kind": "color",
+   "gold": "success",
+   "color1_before": "橙色",
+   "color1_after": "绿色",
+   "expected": "绿色"
+  },
+  {
+   "step": 22,
+   "kind": "stroke",
+   "gold": "success",
+   "changed": 869,
+   "expected_new": 769,
+   "actual_new": 769
+  },
+  {
+   "step": 23,
+   "kind": "color",
+   "gold": "success",
+   "color1_before": "绿色",
+   "color1_after": "青绿",
+   "expected": "青绿"
+  },
+  {
+   "step": 24,
+   "kind": "stroke",
+   "gold": "success",
+   "changed": 1461,
+   "expected_new": 1313,
+   "actual_new": 1313
+  },
+  {
+   "step": 25,
+   "kind": "color",
+   "gold": "success",
+   "color1_before": "青绿",
+   "color1_after": "靛蓝色",
+   "expected": "靛蓝色"
+  },
+  {
+   "step": 26,
+   "kind": "stroke",
+   "gold": "success",
+   "changed": 869,
+   "expected_new": 769,
+   "actual_new": 769
+  },
+  {
+   "step": 27,
+   "kind": "color",
+   "gold": "success",
+   "color1_before": "靛蓝色",
+   "color1_after": "紫色",
+   "expected": "紫色"
+  },
+  {
+   "step": 28,
+   "kind": "stroke",
+   "gold": "success",
+   "changed": 1461,
+   "expected_new": 1313,
+   "actual_new": 1313
+  },
+  {
+   "step": 29,
+   "kind": "color",
+   "gold": "success",
+   "color1_before": "紫色",
+   "color1_after": "深红色",
+   "expected": "深红色"
+  },
+  {
+   "step": 30,
+   "kind": "stroke",
+   "gold": "success",
+   "changed": 869,
+   "expected_new": 769,
+   "actual_new": 769
+  },
+  {
+   "step": 31,
+   "kind": "color",
+   "gold": "success",
+   "color1_before": "深红色",
+   "color1_after": "褐色",
+   "expected": "褐色"
+  },
+  {
+   "step": 32,
+   "kind": "stroke",
+   "gold": "success",
+   "changed": 1461,
+   "expected_new": 1313,
+   "actual_new": 1313
+  },
+  {
+   "step": 33,
+   "kind": "color",
+   "gold": "success",
+   "color1_before": "褐色",
+   "color1_after": "玫瑰红",
+   "expected": "玫瑰红"
+  },
+  {
+   "step": 34,
+   "kind": "stroke",
+   "gold": "success",
+   "changed": 869,
+   "expected_new": 801,
+   "actual_new": 801
+  },
+  {
+   "step": 35,
+   "kind": "color",
+   "gold": "success",
+   "color1_before": "玫瑰红",
+   "color1_after": "金色",
+   "expected": "金色"
+  },
+  {
+   "step": 36,
+   "kind": "stroke",
+   "gold": "success",
+   "changed": 1461,
+   "expected_new": 1313,
+   "actual_new": 1313
+  },
+  {
+   "step": 37,
+   "kind": "color",
+   "gold": "success",
+   "color1_before": "金色",
+   "color1_after": "红色",
+   "expected": "红色"
+  },
+  {
+   "step": 38,
+   "kind": "stroke",
+   "gold": "success",
+   "changed": 869,
+   "expected_new": 769,
+   "actual_new": 769
+  },
+  {
+   "step": 39,
+   "kind": "color",
+   "gold": "success",
+   "color1_before": "红色",
+   "color1_after": "橙色",
+   "expected": "橙色"
+  },
+  {
+   "step": 40,
+   "kind": "stroke",
+   "gold": "success",
+   "changed": 1461,
+   "expected_new": 1313,
+   "actual_new": 1313
+  },
+  {
+   "step": 41,
+   "kind": "color",
+   "gold": "success",
+   "color1_before": "橙色",
+   "color1_after": "绿色",
+   "expected": "绿色"
+  },
+  {
+   "step": 42,
+   "kind": "stroke",
+   "gold": "success",
+   "changed": 869,
+   "expected_new": 769,
+   "actual_new": 769
+  },
+  {
+   "step": 43,
+   "kind": "color",
+   "gold": "success",
+   "color1_before": "绿色",
+   "color1_after": "青绿",
+   "expected": "青绿"
+  },
+  {
+   "step": 44,
+   "kind": "stroke",
+   "gold": "success",
+   "changed": 1461,
+   "expected_new": 1313,
+   "actual_new": 1313
+  },
+  {
+   "step": 45,
+   "kind": "color",
+   "gold": "success",
+   "color1_before": "青绿",
+   "color1_after": "靛蓝色",
+   "expected": "靛蓝色"
+  },
+  {
+   "step": 46,
+   "kind": "stroke",
+   "gold": "success",
+   "changed": 869,
+   "expected_new": 769,
+   "actual_new": 769
+  },
+  {
+   "step": 47,
+   "kind": "color",
+   "gold": "success",
+   "color1_before": "靛蓝色",
+   "color1_after": "紫色",
+   "expected": "紫色"
+  },
+  {
+   "step": 48,
+   "kind": "stroke",
+   "gold": "success",
+   "changed": 1461,
+   "expected_new": 1313,
+   "actual_new": 1313
+  },
+  {
+   "step": 49,
+   "kind": "color",
+   "gold": "success",
+   "color1_before": "紫色",
+   "color1_after": "深红色",
+   "expected": "深红色"
+  },
+  {
+   "step": 50,
+   "kind": "stroke",
+   "gold": "success",
+   "changed": 869,
+   "expected_new": 769,
+   "actual_new": 769
+  },
+  {
+   "step": 51,
+   "kind": "color",
+   "gold": "success",
+   "color1_before": "深红色",
+   "color1_after": "褐色",
+   "expected": "褐色"
+  },
+  {
+   "step": 52,
+   "kind": "stroke",
+   "gold": "success",
+   "changed": 1461,
+   "expected_new": 1313,
+   "actual_new": 1313
+  },
+  {
+   "step": 53,
+   "kind": "color",
+   "gold": "success",
+   "color1_before": "褐色",
+   "color1_after": "玫瑰红",
+   "expected": "玫瑰红"
+  },
+  {
+   "step": 54,
+   "kind": "stroke",
+   "gold": "success",
+   "changed": 869,
+   "expected_new": 801,
+   "actual_new": 801
+  },
+  {
+   "step": 55,
+   "kind": "color",
+   "gold": "success",
+   "color1_before": "玫瑰红",
+   "color1_after": "金色",
+   "expected": "金色"
+  },
+  {
+   "step": 56,
+   "kind": "stroke",
+   "gold": "success",
+   "changed": 1461,
+   "expected_new": 1313,
+   "actual_new": 1313
+  },
+  {
+   "step": 57,
+   "kind": "color",
+   "gold": "success",
+   "color1_before": "金色",
+   "color1_after": "红色",
+   "expected": "红色"
+  },
+  {
+   "step": 58,
+   "kind": "stroke",
+   "gold": "success",
+   "changed": 869,
+   "expected_new": 769,
+   "actual_new": 769
+  },
+  {
+   "step": 59,
+   "kind": "color",
+   "gold": "success",
+   "color1_before": "红色",
+   "color1_after": "橙色",
+   "expected": "橙色"
+  },
+  {
+   "step": 60,
+   "kind": "stroke",
+   "gold": "success",
+   "changed": 1461,
+   "expected_new": 1313,
+   "actual_new": 1313
+  },
+  {
+   "step": 61,
+   "kind": "color",
+   "gold": "success",
+   "color1_before": "橙色",
+   "color1_after": "绿色",
+   "expected": "绿色"
+  },
+  {
+   "step": 62,
+   "kind": "stroke",
+   "gold": "success",
+   "changed": 869,
+   "expected_new": 769,
+   "actual_new": 769
+  },
+  {
+   "step": 63,
+   "kind": "color",
+   "gold": "success",
+   "color1_before": "绿色",
+   "color1_after": "青绿",
+   "expected": "青绿"
+  },
+  {
+   "step": 64,
+   "kind": "stroke",
+   "gold": "success",
+   "changed": 1461,
+   "expected_new": 1313,
+   "actual_new": 1313
+  },
+  {
+   "step": 65,
+   "kind": "color",
+   "gold": "success",
+   "color1_before": "青绿",
+   "color1_after": "靛蓝色",
+   "expected": "靛蓝色"
+  },
+  {
+   "step": 66,
+   "kind": "stroke",
+   "gold": "success",
+   "changed": 869,
+   "expected_new": 769,
+   "actual_new": 769
+  },
+  {
+   "step": 67,
+   "kind": "color",
+   "gold": "success",
+   "color1_before": "靛蓝色",
+   "color1_after": "紫色",
+   "expected": "紫色"
+  },
+  {
+   "step": 68,
+   "kind": "stroke",
+   "gold": "success",
+   "changed": 1461,
+   "expected_new": 1313,
+   "actual_new": 1313
+  },
+  {
+   "step": 69,
+   "kind": "color",
+   "gold": "success",
+   "color1_before": "紫色",
+   "color1_after": "深红色",
+   "expected": "深红色"
+  },
+  {
+   "step": 70,
+   "kind": "stroke",
+   "gold": "success",
+   "changed": 869,
+   "expected_new": 769,
+   "actual_new": 769
+  },
+  {
+   "step": 71,
+   "kind": "color",
+   "gold": "success",
+   "color1_before": "深红色",
+   "color1_after": "褐色",
+   "expected": "褐色"
+  },
+  {
+   "step": 72,
+   "kind": "stroke",
+   "gold": "success",
+   "changed": 1461,
+   "expected_new": 1313,
+   "actual_new": 1313
+  },
+  {
+   "step": 73,
+   "kind": "color",
+   "gold": "unexpected",
+   "color1_before": "褐色",
+   "color1_after": "青绿",
+   "expected": "紫色"
+  },
+  {
+   "step": 74,
+   "kind": "stroke",
+   "gold": "unexpected",
+   "changed": 849,
+   "expected_new": 0,
+   "actual_new": 845
+  },
+  {
+   "step": 75,
+   "kind": "color",
+   "gold": "unexpected",
+   "color1_before": "青绿",
+   "color1_after": "紫色",
+   "expected": "红色"
+  },
+  {
+   "step": 76,
+   "kind": "stroke",
+   "gold": "unexpected",
+   "changed": 1449,
+   "expected_new": 0,
+   "actual_new": 1445
+  },
+  {
+   "step": 77,
+   "kind": "color",
+   "gold": "unexpected",
+   "color1_before": "紫色",
+   "color1_after": "橙色",
+   "expected": "靛蓝色"
+  },
+  {
+   "step": 78,
+   "kind": "stroke",
+   "gold": "unexpected",
+   "changed": 849,
+   "expected_new": 0,
+   "actual_new": 845
+  },
+  {
+   "step": 79,
+   "kind": "color",
+   "gold": "unexpected",
+   "color1_before": "橙色",
+   "color1_after": "绿色",
+   "expected": "橙色"
+  },
+  {
+   "step": 80,
+   "kind": "stroke",
+   "gold": "unexpected",
+   "changed": 1449,
+   "expected_new": 0,
+   "actual_new": 1445
+  },
+  {
+   "step": 81,
+   "kind": "color",
+   "gold": "unexpected",
+   "color1_before": "绿色",
+   "color1_after": "红色",
+   "expected": "绿色"
+  },
+  {
+   "step": 82,
+   "kind": "stroke",
+   "gold": "unexpected",
+   "changed": 849,
+   "expected_new": 0,
+   "actual_new": 845
+  },
+  {
+   "step": 83,
+   "kind": "color",
+   "gold": "unexpected",
+   "color1_before": "红色",
+   "color1_after": "靛蓝色",
+   "expected": "青绿"
+  },
+  {
+   "step": 84,
+   "kind": "stroke",
+   "gold": "unexpected",
+   "changed": 1449,
+   "expected_new": 0,
+   "actual_new": 1445
+  },
+  {
+   "step": 85,
+   "kind": "color",
+   "gold": "success",
+   "color1_before": "靛蓝色",
+   "color1_after": "白色",
+   "expected": "白色"
+  },
+  {
+   "step": 86,
+   "kind": "stroke",
+   "gold": "no_effect",
+   "changed": 0,
+   "expected_new": 0,
+   "actual_new": 0
+  },
+  {
+   "step": 87,
+   "kind": "stroke",
+   "gold": "no_effect",
+   "changed": 0,
+   "expected_new": 0,
+   "actual_new": 0
+  },
+  {
+   "step": 88,
+   "kind": "stroke",
+   "gold": "no_effect",
+   "changed": 0,
+   "expected_new": 0,
+   "actual_new": 0
+  },
+  {
+   "step": 89,
+   "kind": "stroke",
+   "gold": "no_effect",
+   "changed": 0,
+   "expected_new": 0,
+   "actual_new": 0
+  },
+  {
+   "step": 90,
+   "kind": "stroke",
+   "gold": "no_effect",
+   "changed": 0,
+   "expected_new": 0,
+   "actual_new": 0
+  },
+  {
+   "step": 91,
+   "kind": "stroke",
+   "gold": "no_effect",
+   "changed": 0,
+   "expected_new": 0,
+   "actual_new": 0
+  }
+ ]
+}

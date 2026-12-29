@@ -1,0 +1,45 @@
+run calc-pilot-20261229-01 begins 2026-12-29 18:02:22; 41 planned steps
+preflight cleared: {'display': '0', 'expression': ''}
+01 七           '0',''         -> '7',''         label=success    pix_mean=0.8657 pix_frac10=0.00273 uia=True
+02 八           '7',''         -> '78',''         label=success    pix_mean=1.0971 pix_frac10=0.00406 uia=True
+03 Backspace  '78',''         -> '7',''         label=success    pix_mean=1.1153 pix_frac10=0.00406 uia=True
+04 清除          '7',''         -> '0',''         label=success    pix_mean=0.8839 pix_frac10=0.00273 uia=True
+05 清除          '0',''         -> '0',''         label=no_effect  pix_mean=0.0000 pix_frac10=0.00000 uia=False
+06 Backspace   '0',''         -> '0',''         label=no_effect  pix_mean=0.3605 pix_frac10=0.00000 uia=False
+07 正负          '0',''         -> '0',''         label=no_effect  pix_mean=0.3508 pix_frac10=0.00000 uia=False
+08 清除条目        '0',''         -> '0',''         label=no_effect  pix_mean=0.3553 pix_frac10=0.00000 uia=False
+09 记忆调用        '0',''         -> '0',''         label=no_effect  pix_mean=0.1837 pix_frac10=0.00000 uia=False
+10 标题栏空白处      '0',''         -> '0',''         label=no_effect  pix_mean=0.0000 pix_frac10=0.00000 uia=False
+11 七           '0',''         -> '7',''         label=success    pix_mean=0.6844 pix_frac10=0.00273 uia=True
+12 加           '7',''         -> '7','7 +'      label=success    pix_mean=0.3655 pix_frac10=0.00022 uia=True
+13 三           '7','7 +'      -> '3','7 +'      label=success    pix_mean=0.6760 pix_frac10=0.00184 uia=True
+14 等于          '3','7 +'      -> '10','7 + 3='   label=success    pix_mean=1.1188 pix_frac10=0.02555 uia=True
+15 清除         '10','7 + 3='   -> '0',''         label=success    pix_mean=0.8604 pix_frac10=0.02431 uia=True
+16 一           '0',''         -> '1',''         label=success    pix_mean=0.8540 pix_frac10=0.00273 uia=True
+17 零           '1',''         -> '10',''         label=success    pix_mean=1.0945 pix_frac10=0.00402 uia=True
+18 乘以         '10',''         -> '10','10 ×'     label=success    pix_mean=0.3997 pix_frac10=0.00046 uia=True
+19 四          '10','10 ×'     -> '4','10 ×'     label=success    pix_mean=1.1402 pix_frac10=0.00427 uia=True
+20 等于          '4','10 ×'     -> '40','10 × 4='  label=success    pix_mean=1.4866 pix_frac10=0.02764 uia=True
+21 清除         '40','10 × 4='  -> '0',''         label=success    pix_mean=1.0473 pix_frac10=0.02539 uia=True
+22 四           '0',''         -> '4',''         label=success    pix_mean=0.8889 pix_frac10=0.00293 uia=True
+23 零           '4',''         -> '40',''         label=success    pix_mean=1.2894 pix_frac10=0.00506 uia=True
+24 除以         '40',''         -> '40','40 ÷'     label=success    pix_mean=0.4033 pix_frac10=0.00046 uia=True
+25 五          '40','40 ÷'     -> '5','40 ÷'     label=success    pix_mean=1.1167 pix_frac10=0.00421 uia=True
+26 等于          '5','40 ÷'     -> '8','40 ÷ 5='  label=success    pix_mean=0.7913 pix_frac10=0.02422 uia=True
+27 清除          '8','40 ÷ 5='  -> '0',''         label=success    pix_mean=0.7389 pix_frac10=0.02370 uia=True
+28 九           '0',''         -> '9',''         label=success    pix_mean=0.7140 pix_frac10=0.00222 uia=True
+29 平方根         '9',''         -> '3','√(9)'     label=success    pix_mean=0.6602 pix_frac10=0.00233 uia=True
+30 清除          '3','√(9)'     -> '0',''         label=success    pix_mean=0.8099 pix_frac10=0.00285 uia=True
+31 一           '0',''         -> '1',''         label=success    pix_mean=0.8540 pix_frac10=0.00273 uia=True
+32 正负          '1',''         -> '-1',''         label=success    pix_mean=0.4711 pix_frac10=0.00095 uia=True
+33 平方根        '-1',''         -> '无效输入','√(-1)'    label=unexpected pix_mean=6.2915 pix_frac10=0.22196 uia=True
+34 清除         '无效输入','√(-1)'    -> '0',''         label=success    pix_mean=6.7860 pix_frac10=0.22270 uia=True
+35 八           '0',''         -> '8',''         label=success    pix_mean=0.5521 pix_frac10=0.00145 uia=True
+36 除以          '8',''         -> '8','8 ÷'      label=success    pix_mean=0.3710 pix_frac10=0.00028 uia=True
+37 零           '8','8 ÷'      -> '0','8 ÷'      label=success    pix_mean=0.5655 pix_frac10=0.00145 uia=True
+38 等于          '0','8 ÷'      -> '除数不能为零','8 ÷'      label=unexpected pix_mean=9.0195 pix_frac10=0.25426 uia=True
+39 清除         '除数不能为零','8 ÷'      -> '0',''         label=success    pix_mean=9.0578 pix_frac10=0.25454 uia=True
+40 九           '0',''         -> '9',''         label=unexpected pix_mean=0.7140 pix_frac10=0.00222 uia=True
+41 清除          '9',''         -> '0',''         label=success    pix_mean=0.7140 pix_frac10=0.00222 uia=True
+SUMMARY {"run_id": "calc-pilot-20261229-01", "total_steps": 41, "labels": {"success": 32, "no_effect": 6, "unexpected": 3}, "started": 1798538556.7857952, "ended": 1798538662.5258873, "app": "Windows Calculator (standard mode)", "plan_steps": 41}
+run ends 2026-12-29 18:04:22

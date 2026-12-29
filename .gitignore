@@ -16,6 +16,11 @@ app/build/
 
 # Runtime logs, recordings & session history
 runs/
+# Outcome Lab intentionally versions its audited benchmark runs and pilot material.
+!outcome-lab/data/runs/
+!outcome-lab/data/runs/**
+!outcome-lab/pilot/runs/
+!outcome-lab/pilot/runs/**
 *.log
 .env
 .env.local

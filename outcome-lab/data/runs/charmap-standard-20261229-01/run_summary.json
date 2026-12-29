@@ -1,0 +1,24 @@
+{
+  "schema_version": "outcome-run-v1",
+  "run_id": "charmap-standard-20261229-01",
+  "app": "Windows Character Map (charmap.exe, Arial, default single-char mode)",
+  "total_steps": 74,
+  "labels": {
+    "no_effect": 1,
+    "unexpected": 11,
+    "success": 62
+  },
+  "started": 1798542651.8557987,
+  "finished": 1798542888.4167714,
+  "duration_s": 236.56,
+  "split": "dev_controlled",
+  "group": "charmap",
+  "date": "2026-12-29",
+  "plan": "disabled-copy/no-selection controls, all 62 alphanumeric single-character appends, 10 deliberate wrong-cell appends",
+  "labels_expected": {
+    "no_effect": 1,
+    "unexpected": 11,
+    "success": 62
+  },
+  "notes": "Fresh Character Map, Arial, single-char selection. Screenshot is window crop with 8px DWM shadow padding removed on left/right and 8px bottom. Gold uses edit-control text after real clicks."
+}

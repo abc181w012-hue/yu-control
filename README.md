@@ -224,6 +224,14 @@ python scripts/export_dinov2_onnx.py
 python scripts/train_jepa_world_model.py
 ```
 
+## Experimental Research: Outcome Lab (Action-Outcome Verification)
+
+[`outcome-lab/`](outcome-lab/README.md) is a standalone, reproducible study of whether a desktop action actually achieved its intent (`success` / `no_effect` / `unexpected`), instead of treating any visual change as success.
+
+- It includes 256 controlled Windows action steps across four applications (Calculator, Paint, Character Map and WinRAR file selection), independent label/pixel/UIA audits, training-free baselines and a stratified human-review pack.
+- A leave-one-application-out MLP trained only on generic change signals failed the unseen-application test. A per-application action-conditioned postcondition verifier scores 1.000 on seen schemas, but it is an oracle upper-bound diagnostic using hand-written rules, not a generalisable model.
+- The lab is **not wired into retries, reflection gating or default decision logic** and leaves the existing latent models untouched. Any integration requires passing unseen-application tests first.
+
 ---
 
 ## License & Acknowledgments

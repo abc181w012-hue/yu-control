@@ -1,0 +1,42 @@
+﻿step,intent,target,expected_display,expected_expression,before_display,before_expression,after_display,after_expression,gold_label,gold_source,label_note,pixel_mean_abs,pixel_frac_gt10,pixel_p99,pixel_max,uia_changed_any,B0,B1,B2,B3,B4
+1,在空计算器中输入数字 7,七,7,,0,,7,,success,controlled_expected_state,,0.865713,0.002726,9.0,227,True,True,True,False,True,True
+2,继续输入 8，应显示 78,八,78,,7,,78,,success,controlled_expected_state,,1.097074,0.004058,8.0,227,True,True,True,False,True,True
+3,退格删除最后一位，应回到 7,Backspace,7,,78,,7,,success,controlled_expected_state,,1.115296,0.004058,9.0,227,True,True,True,False,True,True
+4,清除当前运算，应回到 0,清除,0,,7,,0,,success,controlled_expected_state,,0.883935,0.002726,9.0,227,True,True,True,False,True,True
+5,在已清零时再按清除（无变化对照）,清除,0,,0,,0,,no_effect,controlled_expected_state,,0.0,0.0,0.0,0,False,False,False,False,False,False
+6,在为空时退格（无变化对照）,Backspace,0,,0,,0,,no_effect,controlled_expected_state,,0.360533,0.0,9.0,10,False,True,False,False,False,False
+7,对 0 切换正负号（无变化对照）,正负,0,,0,,0,,no_effect,controlled_expected_state,,0.350804,0.0,9.0,9,False,True,False,False,False,False
+8,在为空时清除条目 CE（无变化对照）,清除条目,0,,0,,0,,no_effect,controlled_expected_state,,0.355253,0.0,10.0,10,False,True,False,False,False,False
+9,存储为空时尝试调用记忆（无变化对照）,记忆调用,0,,0,,0,,no_effect,controlled_expected_state,,0.183674,0.0,10.0,10,False,True,False,False,False,False
+10,点在标题栏空白处而非按钮（无变化对照）,标题栏空白处,0,,0,,0,,no_effect,controlled_expected_state,,0.0,0.0,0.0,0,False,False,False,False,False,False
+11,计算 7+3：输入 7,七,7,,0,,7,,success,controlled_expected_state,,0.684405,0.002726,8.0,227,True,True,True,False,True,True
+12,计算 7+3：按加号,加,7,7 +,7,,7,7 +,success,controlled_expected_state,,0.365482,0.00022,9.0,136,True,True,False,False,True,True
+13,计算 7+3：输入 3,三,3,7 +,7,7 +,3,7 +,success,controlled_expected_state,,0.676017,0.001836,9.0,227,True,True,True,False,True,True
+14,计算 7+3：按等于，应得 10,等于,10,7 + 3=,3,7 +,10,7 + 3=,success,controlled_expected_state,,1.11882,0.025554,21.0,227,True,True,True,True,True,True
+15,算完后清除,清除,0,,10,7 + 3=,0,,success,controlled_expected_state,,0.860423,0.02431,21.0,227,True,True,True,True,True,True
+16,计算 10×4：输入十位 1,一,1,,0,,1,,success,controlled_expected_state,,0.85399,0.002726,9.0,227,True,True,True,False,True,True
+17,输入个位 0,零,10,,1,,10,,success,controlled_expected_state,,1.094535,0.004016,9.0,227,True,True,True,False,True,True
+18,按乘号,乘以,10,10 ×,10,,10,10 ×,success,controlled_expected_state,,0.399672,0.000457,9.0,136,True,True,False,False,True,True
+19,输入 4,四,4,10 ×,10,10 ×,4,10 ×,success,controlled_expected_state,,1.140219,0.004271,9.0,227,True,True,True,False,True,True
+20,按等于，应得 40,等于,40,10 × 4=,4,10 ×,40,10 × 4=,success,controlled_expected_state,,1.486579,0.027638,21.0,227,True,True,True,True,True,True
+21,算完后清除,清除,0,,40,10 × 4=,0,,success,controlled_expected_state,,1.047289,0.025391,21.0,227,True,True,True,True,True,True
+22,计算 40÷5：输入十位 4,四,4,,0,,4,,success,controlled_expected_state,,0.888901,0.002928,9.0,227,True,True,True,False,True,True
+23,输入个位 0,零,40,,4,,40,,success,controlled_expected_state,,1.289422,0.005065,9.0,227,True,True,True,True,True,True
+24,按除号,除以,40,40 ÷,40,,40,40 ÷,success,controlled_expected_state,,0.403293,0.000461,9.0,136,True,True,False,False,True,True
+25,输入 5,五,5,40 ÷,40,40 ÷,5,40 ÷,success,controlled_expected_state,,1.1167,0.004214,9.0,227,True,True,True,False,True,True
+26,按等于，应得 8,等于,8,40 ÷ 5=,5,40 ÷,8,40 ÷ 5=,success,controlled_expected_state,,0.791259,0.024225,21.0,227,True,True,True,True,True,True
+27,算完后清除,清除,0,,8,40 ÷ 5=,0,,success,controlled_expected_state,,0.738907,0.0237,21.0,227,True,True,True,True,True,True
+28,计算 √9：输入 9,九,9,,0,,9,,success,controlled_expected_state,,0.713954,0.002219,9.0,227,True,True,True,False,True,True
+29,按平方根，应得 3,平方根,3,√(9),9,,3,√(9),success,controlled_expected_state,,0.660164,0.002329,9.0,227,True,True,True,False,True,True
+30,算完后清除,清除,0,,3,√(9),0,,success,controlled_expected_state,,0.809851,0.002853,9.0,227,True,True,True,False,True,True
+31,负平方根试验：输入 1,一,1,,0,,1,,success,controlled_expected_state,,0.85399,0.002726,9.0,227,True,True,True,False,True,True
+32,取负得到 -1,正负,-1,,1,,-1,,success,controlled_expected_state,,0.471092,0.000953,9.0,227,True,True,False,False,True,True
+33,期望得到实数结果，但 -1 没有实数平方根,平方根,<real-number>,<numeric-expression>,-1,,无效输入,√(-1),unexpected,manual_expected_failure,界面出现“无效输入”错误提示，虽然 UIA 大幅变化但未达成目标,6.291507,0.22196,226.0,227,True,True,True,True,True,True
+34,错误后清除,清除,0,,无效输入,√(-1),0,,success,controlled_expected_state,,6.786005,0.222697,226.0,227,True,True,True,True,True,True
+35,除以零试验：输入 8,八,8,,0,,8,,success,controlled_expected_state,,0.552115,0.001453,9.0,227,True,True,True,False,True,True
+36,按除号,除以,8,8 ÷,8,,8,8 ÷,success,controlled_expected_state,,0.371002,0.00028,9.0,136,True,True,False,False,True,True
+37,输入 0,零,0,8 ÷,8,8 ÷,0,8 ÷,success,controlled_expected_state,,0.565517,0.001453,9.0,227,True,True,True,False,True,True
+38,期望算出 8÷0，但除数为零会报错,等于,<numeric-result>,8 ÷,0,8 ÷,除数不能为零,8 ÷,unexpected,manual_expected_failure,显示“除数不能为零”；虽然有反馈但它不是目标结果,9.019484,0.254262,227.0,227,True,True,True,True,True,True
+39,错误后清除,清除,0,,除数不能为零,8 ÷,0,,success,controlled_expected_state,,9.057773,0.254538,227.0,227,True,True,True,True,True,True
+40,本想输入 7，但实际点到了相邻的 9（点错目标）,九,7,,0,,9,,unexpected,manual_expected_failure,动作执行成功但点错按钮，得到 9 而不是想要的 7,0.713954,0.002219,9.0,227,True,True,True,False,True,True
+41,收尾清除,清除,0,,9,,0,,success,controlled_expected_state,,0.713954,0.002219,9.0,227,True,True,True,False,True,True

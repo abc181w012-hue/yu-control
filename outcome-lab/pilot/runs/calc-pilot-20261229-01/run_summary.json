@@ -1,0 +1,13 @@
+{
+  "run_id": "calc-pilot-20261229-01",
+  "total_steps": 41,
+  "labels": {
+    "success": 32,
+    "no_effect": 6,
+    "unexpected": 3
+  },
+  "started": 1798538556.7857952,
+  "ended": 1798538662.5258873,
+  "app": "Windows Calculator (standard mode)",
+  "plan_steps": 41
+}
