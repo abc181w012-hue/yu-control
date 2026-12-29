@@ -12,11 +12,11 @@ use windows::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
-    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL,
-    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
-    MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK,
-    MOUSEEVENTF_WHEEL, MOUSEINPUT, VIRTUAL_KEY,
+    MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC,
+    MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+    MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
+    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, VIRTUAL_KEY,
 };
 use windows::Win32::UI::Shell::IsUserAnAdmin;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -248,12 +248,13 @@ fn make_vk_input(vk: u16, key_up: bool) -> INPUT {
     if is_extended_vk(vk) {
         flags |= KEYEVENTF_EXTENDEDKEY;
     }
+    let scan = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC) as u16 };
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: VIRTUAL_KEY(vk),
-                wScan: 0,
+                wScan: scan,
                 dwFlags: flags,
                 time: 0,
                 dwExtraInfo: SYNTHETIC_TAG,
@@ -449,6 +450,9 @@ pub fn execute_wire_command(line: &str, mapping: Option<FrameMapping>, dry_run: 
                 thread::sleep(Duration::from_millis(8));
             }
         }
+        if !events.is_empty() {
+            thread::sleep(Duration::from_millis(15));
+        }
         return Ok(());
     }
     if verb_raw == "press" || verb_raw == "hotkey" {
@@ -463,11 +467,30 @@ pub fn execute_wire_command(line: &str, mapping: Option<FrameMapping>, dry_run: 
         if vks.is_empty() && keys.len() == 1 {
             return send_inputs(&make_unicode_inputs(keys[0]));
         }
+        let (mods, non_mods) = split_combo_vks(&vks);
+        if in_combo && !mods.is_empty() && !non_mods.is_empty() {
+            let down_mods: Vec<INPUT> = mods.iter().map(|&vk| make_vk_input(vk, false)).collect();
+            send_inputs(&down_mods)?;
+            thread::sleep(Duration::from_millis(25));
+            let mut key_res = Ok(());
+            for &vk in &non_mods {
+                if let Err(err) = send_inputs(&[make_vk_input(vk, false)]) {
+                    key_res = Err(err);
+                    break;
+                }
+                thread::sleep(Duration::from_millis(30));
+                let _ = send_inputs(&[make_vk_input(vk, true)]);
+                thread::sleep(Duration::from_millis(15));
+            }
+            let up_mods: Vec<INPUT> = mods.iter().rev().map(|&vk| make_vk_input(vk, true)).collect();
+            let _ = send_inputs(&up_mods);
+            return key_res;
+        }
         let mut pressed = Vec::with_capacity(vks.len());
         for &vk in &vks {
             send_inputs(&[make_vk_input(vk, false)])?;
             pressed.push(vk);
-            thread::sleep(Duration::from_millis(6));
+            thread::sleep(Duration::from_millis(if in_combo { 15 } else { 6 }));
         }
         for &vk in pressed.iter().rev() {
             let _ = send_inputs(&[make_vk_input(vk, true)]);
@@ -597,9 +620,25 @@ pub fn execute_wire_command(line: &str, mapping: Option<FrameMapping>, dry_run: 
     }
 }
 
+fn is_modifier_vk(vk: u16) -> bool {
+    matches!(
+        vk,
+        0x10 | 0x11 | 0x12 | 0x5B | 0x5C | 0xA0 | 0xA1 | 0xA2 | 0xA3 | 0xA4 | 0xA5
+    )
+}
+
+fn split_combo_vks(vks: &[u16]) -> (Vec<u16>, Vec<u16>) {
+    let mods = vks.iter().copied().filter(|&vk| is_modifier_vk(vk)).collect();
+    let non_mods = vks.iter().copied().filter(|&vk| !is_modifier_vk(vk)).collect();
+    (mods, non_mods)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{is_ai_injecting, note_user_pointer_motion, user_pointer_recently_moved, InjectGuard};
+    use super::{
+        is_ai_injecting, note_user_pointer_motion, split_combo_vks, user_pointer_recently_moved,
+        InjectGuard,
+    };
 
     #[test]
     fn inject_guard_toggles_atomic_flag_cleanly() {
@@ -611,5 +650,12 @@ mod tests {
         assert!(!is_ai_injecting());
         note_user_pointer_motion();
         assert!(user_pointer_recently_moved(500));
+    }
+
+    #[test]
+    fn split_combo_vks_separates_modifiers_for_atomic_hotkeys() {
+        let (mods, keys) = split_combo_vks(&[0x11, 0x10, 0x53]); // Ctrl+Shift+S
+        assert_eq!(mods, vec![0x11, 0x10]);
+        assert_eq!(keys, vec![0x53]);
     }
 }
