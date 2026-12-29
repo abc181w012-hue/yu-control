@@ -1025,3 +1025,90 @@ button {
 button:active:not(:disabled) {
   transform: scale(0.95);
 }
+
+/* =========================================================================
+ * Stage 1A: Siri Fluid Orb, 12-Bar Liquid Spectrum, Quick Chips & JEPA Pill
+ * ========================================================================= */
+@keyframes yu-orb-flow {
+  0% { transform: rotate(0deg) scale(1); filter: hue-rotate(0deg); }
+  50% { transform: rotate(180deg) scale(1.12); filter: hue-rotate(28deg); }
+  100% { transform: rotate(360deg) scale(1); filter: hue-rotate(0deg); }
+}
+
+.status-orb {
+  width: 11px !important;
+  height: 11px !important;
+  border-radius: 999px;
+  background: radial-gradient(circle at 30% 30%, #ffffff 0%, #64d2ff 36%, #5e5ce6 74%, #bf5af2 100%) !important;
+  box-shadow:
+    0 0 10px rgba(100, 210, 255, 0.72),
+    inset 0 0 3px rgba(255, 255, 255, 0.85) !important;
+  animation: yu-orb-flow 5.5s linear infinite;
+}
+
+.island-capsule.phase-hearing .status-orb {
+  background: radial-gradient(circle at 30% 30%, #ffffff 0%, #64d2ff 30%, #30d158 75%, #0a84ff 100%) !important;
+  box-shadow: 0 0 14px rgba(48, 209, 88, 0.85), 0 0 24px rgba(100, 210, 255, 0.45) !important;
+  animation-duration: 2.1s;
+}
+
+.island-capsule.phase-working .status-orb,
+.island-capsule.phase-thinking .status-orb {
+  background: radial-gradient(circle at 30% 30%, #ffffff 0%, #bf5af2 35%, #5e5ce6 72%, #32ade6 100%) !important;
+  box-shadow: 0 0 14px rgba(191, 90, 242, 0.9), 0 0 26px rgba(94, 92, 230, 0.5) !important;
+  animation-duration: 1.5s;
+}
+
+.waveform {
+  gap: 2px !important;
+  height: 18px;
+  align-items: center;
+}
+
+.waveform span {
+  width: 2px !important;
+  border-radius: 99px;
+  background: linear-gradient(180deg, #64d2ff 0%, #bf5af2 100%);
+  box-shadow: 0 0 6px rgba(100, 210, 255, 0.45);
+  transition: height 75ms cubic-bezier(0.22, 1, 0.36, 1), opacity 120ms ease;
+}
+
+.quick-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.quick-chips::-webkit-scrollbar {
+  display: none;
+}
+
+.quick-chip {
+  flex: 1;
+  white-space: nowrap;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.085) 0%, rgba(255, 255, 255, 0.035) 100%);
+  color: rgba(244, 245, 247, 0.88);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+.quick-chip:hover {
+  border-color: rgba(100, 210, 255, 0.48);
+  background: linear-gradient(180deg, rgba(100, 210, 255, 0.18) 0%, rgba(94, 92, 230, 0.12) 100%);
+  color: #ffffff;
+}
+
+.hud-jepa {
+  color: #c4b5fd;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}

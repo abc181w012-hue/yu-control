@@ -60,6 +60,8 @@
   const hudUia = document.getElementById("hudUia");
   const hudOcr = document.getElementById("hudOcr");
   const hudPerc = document.getElementById("hudPerc");
+  const hudJepa = document.getElementById("hudJepa");
+  const quickChipButtons = Array.from(document.querySelectorAll(".quick-chip"));
   const elevateBtn = document.getElementById("elevateBtn");
   const saveCfgBtn = document.getElementById("saveCfgBtn");
   const cfgSaveHint = document.getElementById("cfgSaveHint");
@@ -157,13 +159,14 @@
 
     if (isExpanded()) {
       const hudExtra = uiState.showHud ? 26 : 0;
+      const chipExtra = 32;
       if (uiState.drawer === "settings") {
-        return { w: 540, h: Math.min(530, 444 + hudExtra + bubbleExtra + confirmExtra), r: 26 };
+        return { w: 540, h: Math.min(560, 444 + chipExtra + hudExtra + bubbleExtra + confirmExtra), r: 26 };
       }
       if (uiState.drawer === "history") {
-        return { w: 528, h: Math.min(530, 332 + hudExtra + bubbleExtra + confirmExtra), r: 26 };
+        return { w: 528, h: Math.min(560, 332 + chipExtra + hudExtra + bubbleExtra + confirmExtra), r: 26 };
       }
-      return { w: 520, h: Math.min(460, 146 + hudExtra + bubbleExtra + confirmExtra), r: 24 };
+      return { w: 520, h: Math.min(490, 146 + chipExtra + hudExtra + bubbleExtra + confirmExtra), r: 24 };
     }
     if (hasConfirm) {
       return { w: 452, h: Math.min(340, 56 + confirmExtra + bubbleExtra), r: 22 };
@@ -286,6 +289,9 @@
     hudUia.textContent = `UIA ${uiState.hudUiaCount}`;
     hudOcr.textContent = `OCR ${uiState.hudOcrCount}`;
     hudPerc.textContent = uiState.hudPercMs > 0 ? `PERC ${uiState.hudPercMs}ms` : "PERC --";
+    if (hudJepa && typeof snap.hud_jepa_label === "string" && snap.hud_jepa_label) {
+      hudJepa.textContent = snap.hud_jepa_label;
+    }
     if (typeof snap.bubble_text === "string") {
       const incoming = snap.bubble_text.trim();
       if (incoming && incoming !== uiState.bubble) {
@@ -423,6 +429,20 @@
     } catch (err) {
       showBubble(String(err), "error");
     }
+  });
+
+  quickChipButtons.forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const prompt = (btn.dataset.prompt || "").trim();
+      if (!prompt) return;
+      try {
+        await invoke("send_user_text", { text: prompt });
+        uiState.hotkeyPinned = false;
+        syncVisualClasses();
+      } catch (err) {
+        showBubble(String(err), "error");
+      }
+    });
   });
 
   quickActionBtn.addEventListener("click", async (e) => {

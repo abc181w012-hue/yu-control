@@ -102,6 +102,7 @@
 
       const items = [];
       const ripples = [];
+      const reticles = [];
       const cursor = { x: vw / 2, y: vh / 2, tx: vw / 2, ty: vh / 2, visibleUntil: 0 };
       let captionTimer = null;
 
@@ -164,6 +165,7 @@
           cursor.tx = d.nx * vw;
           cursor.ty = d.ny * vh;
           cursor.visibleUntil = performance.now() + 4500;
+          reticles.push({ x: cursor.tx, y: cursor.ty, born: performance.now(), verb: String(d.verb || "focus") });
           if (String(d.verb || "").includes("click")) {
             ripples.push({ x: cursor.tx, y: cursor.ty, born: performance.now() });
           }
@@ -220,19 +222,63 @@
           ctx.restore();
         }
 
+        // VisionOS-style 4-corner spatial focus reticle around AI target
+        for (let i = reticles.length - 1; i >= 0; i--) {
+          const rt = reticles[i];
+          const age = (now - rt.born) / 1450;
+          if (age >= 1) {
+            reticles.splice(i, 1);
+            continue;
+          }
+          const easeIn = Math.min(1, age * 5.0);
+          const fadeOut = age > 0.65 ? (1 - age) / 0.35 : 1;
+          const half = 34 - easeIn * 10 + Math.sin(age * Math.PI * 3) * 1.6;
+          const arm = 10;
+          ctx.save();
+          ctx.globalAlpha = easeIn * fadeOut * 0.92;
+          ctx.strokeStyle = "#64d2ff";
+          ctx.shadowColor = "rgba(100, 210, 255, 0.85)";
+          ctx.shadowBlur = 10;
+          ctx.lineWidth = 1.8;
+          ctx.lineCap = "round";
+          const corners = [
+            [-1, -1],
+            [1, -1],
+            [1, 1],
+            [-1, 1],
+          ];
+          for (const [sx, sy] of corners) {
+            const cx = rt.x + sx * half;
+            const cy = rt.y + sy * half;
+            ctx.beginPath();
+            ctx.moveTo(cx - sx * arm, cy);
+            ctx.lineTo(cx, cy);
+            ctx.lineTo(cx, cy - sy * arm);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+
         for (let i = ripples.length - 1; i >= 0; i--) {
           const rp = ripples[i];
-          const age = (now - rp.born) / 520;
+          const age = (now - rp.born) / 560;
           if (age >= 1) {
             ripples.splice(i, 1);
             continue;
           }
           ctx.save();
           ctx.globalAlpha = (1 - age) * 0.9;
-          ctx.strokeStyle = "#38bdf8";
-          ctx.lineWidth = 2.6;
+          ctx.strokeStyle = "#64d2ff";
+          ctx.lineWidth = 2.4;
           ctx.beginPath();
-          ctx.arc(rp.x, rp.y, 8 + age * 40, 0, Math.PI * 2);
+          ctx.arc(rp.x, rp.y, 8 + age * 46, 0, Math.PI * 2);
+          ctx.stroke();
+          // Secondary outer glass ring
+          ctx.globalAlpha = (1 - age) * 0.42;
+          ctx.strokeStyle = "#bf5af2";
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.arc(rp.x, rp.y, 16 + age * 64, 0, Math.PI * 2);
           ctx.stroke();
           ctx.restore();
         }

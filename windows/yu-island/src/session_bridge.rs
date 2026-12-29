@@ -105,6 +105,7 @@ pub struct IslandSnapshot {
     pub hud_uia_count: usize,
     pub hud_ocr_count: usize,
     pub hud_perc_ms: f32,
+    pub hud_jepa_label: String,
     pub screen_w: i32,
     pub screen_h: i32,
 }
@@ -187,6 +188,9 @@ impl SessionBridge {
             .and_then(Value::as_bool)
             .unwrap_or(true);
 
+        let jepa_probe = crate::ort_engine::RustLatentPredictor::new(None, 0.03);
+        let jepa_label_init = jepa_probe.active_backend_label().to_string();
+
         let snap = IslandSnapshot {
             connected: false,
             session_id: String::new(),
@@ -208,6 +212,7 @@ impl SessionBridge {
             hud_uia_count: 0,
             hud_ocr_count: 0,
             hud_perc_ms: 0.0,
+            hud_jepa_label: jepa_label_init,
             screen_w,
             screen_h,
         };
@@ -834,6 +839,73 @@ pub fn spawn_session_worker(app: AppHandle, bridge: Arc<SessionBridge>, dry_run:
     let (fresh_tx, fresh_rx) = std::sync::mpsc::channel::<String>();
     *bridge.fresh_req_tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(fresh_tx);
     spawn_dxgi_stream_thread(app.clone(), bridge.clone(), fresh_rx);
+
+    // 2b. Idle Pure-Rust JEPA Auto-Evolve Daemon (trains SafeTensors v3 on every +100 new real trajectories)
+    {
+        let app_ev = app.clone();
+        let br_ev = bridge.clone();
+        thread::Builder::new()
+            .name("yu-jepa-evolve".into())
+            .spawn(move || {
+                let traj_dir = yu_jepa_train::npz::default_trajectories_dir();
+                let events_path = traj_dir.join("events.jsonl");
+                let count_lines = || -> usize {
+                    std::fs::read_to_string(&events_path)
+                        .map(|s| s.lines().filter(|l| !l.trim().is_empty()).count())
+                        .unwrap_or(0)
+                };
+                let mut last_trained_count = count_lines();
+                let home = std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into());
+                let out_path = std::path::PathBuf::from(home)
+                    .join(".yu-control")
+                    .join("models")
+                    .join("latent_predictor_v3.safetensors");
+
+                while !br_ev.stop_workers.load(Ordering::Relaxed) {
+                    for _ in 0..900 {
+                        if br_ev.stop_workers.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        thread::sleep(Duration::from_secs(1));
+                    }
+                    if br_ev.task_busy_atomic.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                    let cur_count = count_lines();
+                    if cur_count >= last_trained_count + 100 {
+                        let (real, _) = yu_jepa_train::npz::load_real_trajectories(
+                            &traj_dir, 384, 1920.0, 1080.0, true,
+                        );
+                        if real.len() >= 64 {
+                            let tcfg = yu_jepa_train::trainer::TrainConfig {
+                                epochs: 35,
+                                batch_size: 32,
+                                lr: 2.0e-3,
+                                lambda_sigreg: 0.05,
+                                seed: 20261229,
+                                ..Default::default()
+                            };
+                            if yu_jepa_train::trainer::train_and_export(
+                                &real, &out_path, &tcfg, false,
+                            )
+                            .is_ok()
+                            {
+                                last_trained_count = cur_count;
+                                {
+                                    let mut snap = br_ev
+                                        .snapshot
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner());
+                                    snap.hud_jepa_label = "JEPA v3 · LIVE".into();
+                                }
+                                emit_snapshot(&app_ev, &br_ev);
+                            }
+                        }
+                    }
+                }
+            })
+            .ok();
+    }
 
     // 3. Main Brain supervisor & /v1/session WebSocket loop
     tauri::async_runtime::spawn(async move {

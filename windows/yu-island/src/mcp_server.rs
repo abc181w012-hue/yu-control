@@ -606,6 +606,15 @@ fn handle_tool_call(name: &str, args: &Value, state: &mut McpState) -> Value {
                 }
             };
 
+            let pre_emb = if state.predictor.is_model_present() {
+                state.verifier.encode_jpeg(&pre_jpg).ok()
+            } else {
+                None
+            };
+            let imagination = pre_emb
+                .as_ref()
+                .and_then(|e| state.predictor.imagine_next(&e.cls, &resolved).ok());
+
             if let Err(e) = execute_wire_command(&resolved, state.last_mapping, false) {
                 return json!({
                     "isError": true,
@@ -671,6 +680,11 @@ fn handle_tool_call(name: &str, args: &Value, state: &mut McpState) -> Value {
                 "input": raw_cmd,
                 "resolved": resolved,
                 "foreground_window": foreground_window_title(),
+                "jepa_backend": state.predictor.active_backend_label(),
+                "pre_action_backend": imagination.as_ref().map(|i| i.backend),
+                "pre_action_imagine_ms": imagination.as_ref().map(|i| i.elapsed_ms),
+                "pre_action_expected_delta": imagination.as_ref().map(|i| i.expected_delta),
+                "pre_action_likely_noop": imagination.as_ref().map(|i| i.likely_noop),
                 "global_distance": global_d,
                 "local_distance": local_d,
                 "effective_distance": eff_d,

@@ -710,9 +710,18 @@ pub struct RustLatentSurprise {
     pub elapsed_ms: f32,
 }
 
+#[derive(Debug, Clone)]
+pub struct RustLatentImagination {
+    pub expected_delta: f32,
+    pub likely_noop: bool,
+    pub backend: &'static str,
+    pub elapsed_ms: f32,
+}
+
 pub struct RustLatentPredictor {
     model_path: PathBuf,
     safetensors_path: PathBuf,
+    safetensors_mtime: Option<std::time::SystemTime>,
     session: Option<Session>,
     native_runtime: Option<yu_jepa_train::weights::JepaRuntime>,
     surprise_threshold: f32,
@@ -743,6 +752,7 @@ impl RustLatentPredictor {
         Self {
             model_path: onnx_path,
             safetensors_path: st_path,
+            safetensors_mtime: None,
             session: None,
             native_runtime: None,
             surprise_threshold: threshold,
@@ -753,9 +763,90 @@ impl RustLatentPredictor {
         self.safetensors_path.is_file() || self.model_path.is_file()
     }
 
+    pub fn active_backend_label(&self) -> &'static str {
+        if self.safetensors_path.is_file() {
+            "JEPA v3"
+        } else if self.model_path.is_file() {
+            "JEPA R10"
+        } else {
+            "JEPA OFF"
+        }
+    }
+
+    /// Hot-reload SafeTensors weights if the background auto-evolve daemon updated them on disk.
+    pub fn reload_if_updated(&mut self) {
+        if let Ok(meta) = std::fs::metadata(&self.safetensors_path) {
+            if let Ok(mtime) = meta.modified() {
+                if self.safetensors_mtime != Some(mtime) {
+                    self.native_runtime = None;
+                    self.safetensors_mtime = Some(mtime);
+                }
+            }
+        }
+    }
+
     pub fn unload(&mut self) {
         self.session = None;
         self.native_runtime = None;
+    }
+
+    /// Pre-action 1-step MPC imagination: predict expected latent shift before injecting input.
+    pub fn imagine_next(
+        &mut self,
+        z_pre: &[f32],
+        action: &str,
+    ) -> Result<RustLatentImagination, String> {
+        let t0 = Instant::now();
+        if z_pre.len() != 384 {
+            return Err(format!("expected 384-dim z_pre, got {}", z_pre.len()));
+        }
+        self.reload_if_updated();
+        let mut z_norm = z_pre.to_vec();
+        l2_normalize(&mut z_norm);
+
+        if self.safetensors_path.is_file() {
+            if self.native_runtime.is_none() {
+                let rt = yu_jepa_train::weights::JepaRuntime::load(
+                    &self.safetensors_path,
+                    self.surprise_threshold,
+                )?;
+                self.native_runtime = Some(rt);
+            }
+            if let Some(rt) = self.native_runtime.as_ref() {
+                let z_pred = rt.predict_next(&z_norm, action, 1920.0, 1080.0);
+                let expected_delta = cosine_distance(&z_norm, &z_pred);
+                return Ok(RustLatentImagination {
+                    expected_delta,
+                    likely_noop: expected_delta < 0.004,
+                    backend: "jepa_v3_safetensors",
+                    elapsed_ms: t0.elapsed().as_secs_f32() * 1000.0,
+                });
+            }
+        }
+
+        let z_tensor = Tensor::from_array(([1usize, 384], z_norm.clone()))
+            .map_err(|e| format!("imagine z_pre tensor failed: {e}"))?;
+        let act_tensor = Tensor::from_array((
+            [1usize, ACTION_VEC_DIM],
+            encode_action_vec_16(action).to_vec(),
+        ))
+        .map_err(|e| format!("imagine action tensor failed: {e}"))?;
+        let sess = self.ensure_session()?;
+        let outputs = sess
+            .run(ort::inputs![z_tensor, act_tensor])
+            .map_err(|e| format!("imagine run failed: {e}"))?;
+        let (_, pred_data) = outputs[0]
+            .try_extract_tensor::<f32>()
+            .map_err(|e| format!("imagine extract failed: {e}"))?;
+        let mut z_pred = pred_data.to_vec();
+        l2_normalize(&mut z_pred);
+        let expected_delta = cosine_distance(&z_norm, &z_pred);
+        Ok(RustLatentImagination {
+            expected_delta,
+            likely_noop: expected_delta < 0.004,
+            backend: "jepa_r10_onnx",
+            elapsed_ms: t0.elapsed().as_secs_f32() * 1000.0,
+        })
     }
 
     fn ensure_session(&mut self) -> Result<&mut Session, String> {
@@ -796,6 +887,7 @@ impl RustLatentPredictor {
             ));
         }
         let threshold = self.surprise_threshold;
+        self.reload_if_updated();
 
         // Dual-engine routing: prefer pure-Rust SafeTensors (AdaLN-Zero + SIGReg, zero ONNX overhead)
         // when present, falling back transparently to ONNX Runtime (`latent_predictor.onnx`).
@@ -956,6 +1048,12 @@ mod tests {
             .expect("native safetensors surprise");
         assert!(out.surprise.is_finite());
         assert!(out.elapsed_ms < 50.0);
+
+        let img = pred
+            .imagine_next(&z0, "click 640 360")
+            .expect("native safetensors mpc imagination");
+        assert_eq!(img.backend, "jepa_v3_safetensors");
+        assert!(img.expected_delta.is_finite());
         let _ = std::fs::remove_file(&tmp_path);
     }
 }

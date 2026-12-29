@@ -23,7 +23,7 @@
 
         <div class="right-cluster">
           <div id="waveform" class="waveform" aria-hidden="true">
-            <span></span><span></span><span></span><span></span><span></span>
+            <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
           </div>
 
           <button id="quickActionBtn" class="mini-action-btn" title="切换语音监听 / 停止任务" aria-label="一键启停">
@@ -107,6 +107,13 @@
             </svg>
           </button>
         </form>
+
+        <div id="quickChips" class="quick-chips" aria-label="快捷意图">
+          <button type="button" class="quick-chip" data-prompt="帮我总结当前屏幕上的重点内容">总结屏幕</button>
+          <button type="button" class="quick-chip" data-prompt="帮我画一张 120x80mm 四角 M6 螺丝孔带圆角和标注的工业安装板 CAD DXF 图纸">CAD 制图</button>
+          <button type="button" class="quick-chip" data-prompt="根据当前屏幕内容帮我生成一份 6 页商业级 16:9 汇报 PPT">生成 PPT</button>
+          <button type="button" class="quick-chip" data-prompt="帮我盯住当前窗口，有新消息或报错立刻提醒我">盯屏守卫</button>
+        </div>
 
         <div id="confirmCard" class="confirm-card hidden" role="alertdialog" aria-label="高危动作确认">
           <div class="confirm-head">
@@ -239,6 +246,8 @@
           <span id="hudOcr">OCR 0</span>
           <span class="hud-sep">·</span>
           <span id="hudPerc">PERC --</span>
+          <span class="hud-sep">·</span>
+          <span id="hudJepa" class="hud-jepa">JEPA v3</span>
           <span class="hud-sep">·</span>
           <span class="hud-vram">VRAM 0MB</span>
         </div>
