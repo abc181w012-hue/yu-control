@@ -48,6 +48,7 @@ impl Default for TaskBudget {
     }
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopReason {
     Done,
@@ -75,6 +76,7 @@ pub struct TaskRevisionController {
     paused: AtomicBool,
 }
 
+#[allow(dead_code)]
 impl TaskRevisionController {
     pub const fn new() -> Self {
         Self {
