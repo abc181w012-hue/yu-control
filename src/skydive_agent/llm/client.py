@@ -192,8 +192,8 @@ class UnifiedDualModeLLM:
         u = (self.cfg.base_url or "").strip().lower()
         if "deepseek" in u:
             alias = model.strip().lower().replace("_", "-").replace(" ", "-")
-            if alias in {"deepseek-v4.1-flash", "deepseek-4.1-flash", "deepseek-v4-1-flash", "deepseek-flash"}:
-                return "deepseek-chat"
+            if alias in {"deepseek-v4.1-flash", "deepseek-4.1-flash", "deepseek-v4-1-flash", "deepseekv4flash", "deepseek-v4flash"}:
+                return "deepseek-v4-flash"
         return model
 
     def _anthropic_deepseek(self) -> bool:

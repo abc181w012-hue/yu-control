@@ -14,7 +14,7 @@ allowed_hosts = []
 [llm]
 dialect = "deepseek"
 base_url = "https://api.deepseek.com/v1"
-model = "deepseek-chat"
+model = "deepseek-v4-flash"
 api_key_env = "SKYDIVE_API_TOKEN"
 timeout_s = 60.0
 action_max_tokens = 768
