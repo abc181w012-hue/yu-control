@@ -2,6 +2,21 @@
 
 All notable changes to **yu-control** are documented in this file.
 
+## [0.8.0] - 2026-12-29
+
+### Added
+- **Standalone Pure-Rust Mini-JEPA Trainer (`windows/yu-jepa-train`)**: New independent Rust crate implementing AdaLN-Zero + SIGReg + AdamW + SafeTensors + NPZ loading, integrated into Windows CI (`clippy`, unit tests, and Release build).
+- **Round 10 Calibrated World Model & `SupervisedResidualMLP` Recipe (`scripts/train_jepa_world_model.py`, `scripts/mine_desktop_trajectories.py`)**:
+  - Trained on 2,965 real 384-dim DINOv2 desktop trajectories (15% shuffled held-out `1−cos = 0.01679` vs `0.03094` identity baseline, P95 `0.06533`, anomaly separation margin `+0.3305`, `0.111 ms` CPU inference, `0 MB VRAM`).
+  - Calibrated JEPA anomaly surprise threshold from hardcoded `0.45` to configurable `0.03` across Python (`config.py`, `config.toml`, `runtime.py`) and Rust (`ort_engine.rs`, `mcp_server.rs`, `rust_brain.rs`), and raised `TrajectoryStore.max_samples` to `20000`.
+- **Dual-Pipeline Stable-Prefix Pseudo-Streaming Voice Overlap (`audio_pipeline.py`, `skydive_session.py`, `session_bridge.rs`, `rust_brain.rs`)**: Decoupled Rust `yu-rust-voice` + `yu-rust-asr` threads (300ms start, 250ms cadence, <=8s sliding window), longest-common-prefix stability gating, reversible-only partial whitelist, spoken revoke cancellation, prior-action deduplication, and `[SPEECH-OVERLAP]` lead-time telemetry.
+- **Phase 1 & Phase 2 Native Perception / Audio / Execution Upgrades**:
+  - **WASAPI Loopback Reference Stream (`kind=3`) + FFT Echo Cancellation** (`audio_io.rs`, `echo_filter.py`).
+  - **Resident SAPI TTS (`#6`), BGRA Zero-Copy WinRT OCR with Engine Reuse (`#7`), and Win32 Native Clipboard Paste (`#8`)** (`audio_io.rs`, `winrt_ocr.rs`, `win_input.rs`, `windows_executor.py`).
+  - **Precision Click Guard & Human Takeover**: Stale-frame rejection, ±60×±40 local-region pre-click guard, 2x pre-click verification, OCR text direct-click/snap, pointer lease return, and immediate human-click takeover (`session_bridge.rs`, `dxgi_capture.rs`, `win_input.rs`).
+  - **Zero-VLM Local Fast-Lane & In-Flight Command Queue (`#5`)**, Tree-only on-demand screenshots, `MapVirtualKeyW` scan-code modifier hold for WinUI3 `Ctrl+S`, and glowing YuYu virtual cursor overlay (`overlay.html`).
+- **Objective Benchmark & Expanded Regression Suite**: Added 8-task end-state verification suite (`tests/bench_v2_suite.py`) and Phase 1/2/UIA/Trajectory tests (**41 Rust + 227 Python tests passing**).
+
 ## [0.7.0] - 2026-12-27
 
 ### Added

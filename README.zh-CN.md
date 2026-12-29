@@ -13,8 +13,8 @@
 [![Tauri 2](https://img.shields.io/badge/Tauri-2.x%20%2B%20Win32%2FDWM-24C8D8?style=flat-square&logo=tauri)](windows/yu-island/Cargo.toml)
 [![MCP](https://img.shields.io/badge/MCP%20Server-12%20Native%20Rust%20Tools%20(--mcp)-EA580C?style=flat-square)](windows/yu-island/src/mcp_server.rs)
 [![ONNX Runtime](https://img.shields.io/badge/ONNX%20Runtime-ort%20v2%20%7C%200%20VRAM%20Default-005CED?style=flat-square&logo=onnx)](windows/yu-island/src/ort_engine.rs)
-[![JEPA](https://img.shields.io/badge/World%20Model-DINOv2--small%20%2B%20Gated%20JEPA%20v2-7C3AED?style=flat-square)](scripts/train_jepa_world_model.py)
-[![Tests](https://img.shields.io/badge/Tests-27%20Rust%20%2B%20198%20Python%20Passing-16A34A?style=flat-square)](tests)
+[![JEPA](https://img.shields.io/badge/World%20Model-Pure--Rust%20yu--jepa--train%20%2B%20Round%2010%20(0.11ms)-7C3AED?style=flat-square)](windows/yu-jepa-train)
+[![Tests](https://img.shields.io/badge/Tests-41%20Rust%20%2B%20227%20Python%20Passing-16A34A?style=flat-square)](tests)
 [![License](https://img.shields.io/badge/License-Apache%202.0-475569?style=flat-square)](LICENSE)
 
 <p>
@@ -34,11 +34,11 @@
 3. **验证昂贵且显存冲突**：动作后靠纯像素 diff 会被光标闪烁、聊天滚动、视频动效误导；每步调用慢速 Reflector LLM 又慢又烧钱；常驻视觉/语音大模型直接挤爆中端显卡（如 RTX 3060 12GB）留给专业软件的显存。
 4. **缺少不可绕过的安全边界**：AI 一旦误判，在微信里直接回车发错消息、在资源管理器误删文件、或在未保存文档上触发 `Alt+F4`，后果不可逆。
 
-**鱼control (`v0.7.0`)** 从 Windows 操作系统底层、纯 Rust DSP/ONNX 推理、**门控 JEPA v2 世界模型**（异常惊奇度分离 `+0.5812`、CPU `1.59 ms`）、**工业级 CAD + 图像骨架矢量化**、**本地长程视觉/文本记忆**与**商业级写作/Office/PPT 工坊**（16:9 `.pptx` + 交互式 `.html` 演示稿、结构化 `.docx` + `.md` 报告、带原生公式与柱状图的 `.xlsx` 报表）六个维度构建原生桌面智能体，并通过 **`yu-island.exe --mcp`** 将 **12 个原生 Rust 工具**开放给 Claude Code、Cursor 与 Windsurf。
+**鱼control (`v0.8.0`)** 从 Windows 操作系统底层、纯 Rust DSP/ONNX 推理、**独立纯 Rust Mini-JEPA 训练器（`yu-jepa-train`：AdaLN-Zero + SIGReg + AdamW + SafeTensors）与 2,965 条真实轨迹合训的 Round 10 世界模型**（留出 `1−cos = 0.01679` 远低于 `0.03094` Identity 基线、`+0.3305` 异常分离度、CPU 推理 `0.111 ms`、标定 `0.03` 异常门控）、**双链路稳定前缀伪流式语音抢跑（话未说完提前执行 + 口头撤回即时打断）**、**WASAPI Loopback 混音参考流 FFT 回声抵消**、**BGRA 直通 WinRT OCR 与常驻 SAPI TTS**、**零模型本地快车道 + ±60×±40 局部防误点 + 指针租借与人工点击即接管**、**工业级 CAD + 图像骨架矢量化**与**商业级写作/Office/PPT 工坊**全面升级，配套 **8 项客观终态验真基准（`tests/bench_v2_suite.py`）**，并通过 **`yu-island.exe --mcp`** 将 **12 个原生 Rust 工具**开放给 Claude Code、Cursor 与 Windsurf。
 
 ### 架构代差量化对比
 
-| 评估维度 | 常见 Electron + Python GUI Agent | **鱼control (`v0.3.0` 纯 Rust 原生)** |
+| 评估维度 | 常见 Electron + Python GUI Agent | **鱼control (`v0.8.0` 纯 Rust 原生)** |
 | :--- | :--- | :--- |
 | **分发体积与运行时** | `180 MB+`（Electron + 强制 Python 环境） | **`5.35 MB` 单二进制**（`7.96 MB` 全量 Release 包，零 Python 依赖） |
 | **常驻内存占用** | `600 MB – 1.2 GB` | **`~96 MB`**（含 WebView2 + 60Hz 穿透 + 音频/抓屏守护线程） |
