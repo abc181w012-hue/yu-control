@@ -40,3 +40,4 @@ android/keystore/
 # Rust Dynamic Island build artifacts
 windows/yu-island/target/
 windows/yu-island/gen/
+windows/yu-jepa-train/target/
