@@ -52,6 +52,9 @@ from .reflector import PostActionReflector
 
 EventCallback = Callable[[EngineEvent], Awaitable[None] | None]
 _OVERLAY_VERBS = frozenset({"pen", "marker", "label", "caption", "clear"})
+_NON_GUI_TRAJECTORY_VERBS = _OVERLAY_VERBS | frozenset({
+    "done", "noop", "say", "look", "wait", "escalate", "clear",
+})
 _EARLY_PARTIAL_SAFE_VERBS = _OVERLAY_VERBS | frozenset({
     "say", "open_app", "open_url", "wait", "noop",
 })
@@ -883,6 +886,59 @@ class SkyDiveRuntime:
         # 语义变化清晰时返回 False 允许跳过慢速 Reflector；变化微弱时返回 True 触发反思纠偏
         return not delta.meaningful_change
 
+    @staticmethod
+    def _last_real_gui_result(results: list[ActionResult]) -> ActionResult | None:
+        """Return the last executed real GUI action (filtering done/noop/say/look/wait/escalate/overlay)."""
+        for r in reversed(results):
+            verb = (r.command.verb or "").strip().lower()
+            if verb and verb not in _NON_GUI_TRAJECTORY_VERBS:
+                return r
+        return None
+
+    async def _record_step_trajectory(
+        self,
+        *,
+        goal: str,
+        step: int,
+        pre_frame: ScreenFrame | None,
+        post_frame: ScreenFrame | None,
+        step_results: list[ActionResult],
+    ) -> bool:
+        if (
+            not self.cfg.agent.trajectory_collect_enabled
+            or not self.cfg.agent.latent_verify_enabled
+            or pre_frame is None
+            or post_frame is None
+        ):
+            return False
+        gui_act = self._last_real_gui_result(step_results)
+        if gui_act is None:
+            return False
+        focus_xy = self._extract_last_focus_norm([gui_act], post_frame)
+        try:
+            latent_delta, z_pre, z_post = await asyncio.to_thread(
+                self.latent_verifier.compare_frames_with_embeddings,
+                pre_frame.jpeg_bytes,
+                post_frame.jpeg_bytes,
+                focus_norm_xy=focus_xy,
+            )
+            if z_pre is None or z_post is None:
+                return False
+            sid = await asyncio.to_thread(
+                self.trajectory_store.record_transition,
+                goal=goal,
+                step=step,
+                action_raw=gui_act.command.raw,
+                ok=gui_act.ok,
+                pre_vec=z_pre,
+                post_vec=z_post,
+                effective_distance=latent_delta.effective_distance,
+                backend=latent_delta.backend,
+            )
+            return sid is not None
+        except Exception:
+            return False
+
     def _extract_last_focus_norm(
         self,
         action_results: list[ActionResult],
@@ -1042,6 +1098,8 @@ class SkyDiveRuntime:
         final_status = "max_steps"
         acted_any = (not proactive_watch) and (not early_partial)
         all_executed_results: list[ActionResult] = []
+        pending_traj_tasks: list[asyncio.Task[Any]] = []
+        last_clean_frame: ScreenFrame | None = initial_frame
 
         def _detect_cycle(sigs: list[str]) -> int:
             return self.pipeline.planner.detect_cycle(sigs)
@@ -1087,6 +1145,7 @@ class SkyDiveRuntime:
                 self._last_step_telemetry = StepTelemetry(step=step)
                 step_context_note = ""
                 tree_only_step = False
+                step_pre_frame: ScreenFrame | None = last_clean_frame or initial_frame
 
                 if step == 1 and instant_clear:
                     fast_user_text = f"[MODE: FAST_ACTION]\nUser request ({source}): {goal}"
@@ -1201,6 +1260,8 @@ class SkyDiveRuntime:
                     self._live_speech_event.clear()
                     plan_line = f"Active plan from planner: {active_plan}\n" if active_plan else ""
                     res_frame = attach_frame if (not had_live_motion and attach_frame is not None) else (attach_extra_frames[-1] if attach_extra_frames else attach_frame)
+                    if res_frame is not None and last_clean_frame is None:
+                        step_pre_frame = res_frame
                     res_note_txt = _res_note(res_frame)
                     tier_cfg = str(getattr(self.cfg.agent, "perception_tier", "always_vision") or "always_vision").strip().lower()
                     tree_banner = ""
@@ -1568,6 +1629,31 @@ class SkyDiveRuntime:
                         "(screen stream lagged behind your last action). Do NOT blindly repeat a toggle action "
                         "such as pressing space or clicking play/pause; emit `wait 600` and re-check first.\n"
                     )
+                raw_post_frame = post_frame
+                step_traj_recorded = False
+                if (
+                    raw_post_frame is not None
+                    and self.cfg.agent.trajectory_collect_enabled
+                    and self.cfg.agent.latent_verify_enabled
+                    and self._last_real_gui_result(step_results) is not None
+                ):
+                    pre_clean = step_pre_frame or attach_frame or initial_frame
+                    if pre_clean is not None:
+                        pending_traj_tasks.append(
+                            asyncio.create_task(
+                                self._record_step_trajectory(
+                                    goal=goal,
+                                    step=step,
+                                    pre_frame=pre_clean,
+                                    post_frame=raw_post_frame,
+                                    step_results=list(step_results),
+                                )
+                            )
+                        )
+                        step_traj_recorded = True
+                if raw_post_frame is not None:
+                    last_clean_frame = raw_post_frame
+
                 marker_pt: tuple[int, int] | None = None
                 if post_frame is not None and had_gui_action and not is_pure_wait:
                     post_frame, marker_pt = self._annotate_pointer_marker(
@@ -1759,23 +1845,25 @@ class SkyDiveRuntime:
                         focus_norm_xy=focus_xy,
                     )
                     if (
-                        self.cfg.agent.trajectory_collect_enabled
+                        not step_traj_recorded
+                        and self.cfg.agent.trajectory_collect_enabled
                         and z_pre is not None
                         and z_post is not None
                         and burst_action_results
                     ):
-                        last_act = burst_action_results[-1]
-                        await asyncio.to_thread(
-                            self.trajectory_store.record_transition,
-                            goal=goal,
-                            step=step,
-                            action_raw=last_act.command.raw,
-                            ok=last_act.ok,
-                            pre_vec=z_pre,
-                            post_vec=z_post,
-                            effective_distance=latent_delta.effective_distance,
-                            backend=latent_delta.backend,
-                        )
+                        gui_act = self._last_real_gui_result(burst_action_results)
+                        if gui_act is not None:
+                            await asyncio.to_thread(
+                                self.trajectory_store.record_transition,
+                                goal=goal,
+                                step=step,
+                                action_raw=gui_act.command.raw,
+                                ok=gui_act.ok,
+                                pre_vec=z_pre,
+                                post_vec=z_post,
+                                effective_distance=latent_delta.effective_distance,
+                                backend=latent_delta.backend,
+                            )
                     if (
                         self.cfg.agent.latent_verify_skip_reflector
                         and not self.pipeline.verification.should_invoke_reflector(
@@ -2102,6 +2190,8 @@ class SkyDiveRuntime:
                 "context": self.memory.stats(),
             }
         finally:
+            if pending_traj_tasks:
+                await asyncio.gather(*pending_traj_tasks, return_exceptions=True)
             if acted_any:
                 self.last_action_finished_at = time.monotonic()
             self._state = "idle"

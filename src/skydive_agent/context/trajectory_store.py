@@ -23,6 +23,26 @@ class TrajectoryStore:
         self.vectors_dir = self.base_dir / "vectors"
         self.events_path = self.base_dir / "events.jsonl"
         self.max_samples = max(20, int(max_samples))
+        self._seq_counter = 0
+
+    def existing_source_keys(self) -> set[str]:
+        if not self.events_path.is_file():
+            return set()
+        keys: set[str] = set()
+        try:
+            for line in self.events_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    meta = json.loads(line)
+                except Exception:
+                    continue
+                sk = meta.get("source_key")
+                if isinstance(sk, str) and sk:
+                    keys.add(sk)
+        except Exception:
+            pass
+        return keys
 
     def record_transition(
         self,
@@ -35,18 +55,24 @@ class TrajectoryStore:
         post_vec: np.ndarray,
         effective_distance: float,
         backend: str,
+        source_key: str | None = None,
     ) -> str | None:
         try:
             self.vectors_dir.mkdir(parents=True, exist_ok=True)
             ts_ms = int(time.time() * 1000)
-            sample_id = f"tr_{ts_ms}_{step}"
+            self._seq_counter += 1
+            sample_id = f"tr_{ts_ms}_{step}_{self._seq_counter}"
             vec_path = self.vectors_dir / f"{sample_id}.npz"
+            while vec_path.exists():
+                self._seq_counter += 1
+                sample_id = f"tr_{ts_ms}_{step}_{self._seq_counter}"
+                vec_path = self.vectors_dir / f"{sample_id}.npz"
             np.savez_compressed(
                 vec_path,
                 z_pre=np.asarray(pre_vec, dtype=np.float16),
                 z_post=np.asarray(post_vec, dtype=np.float16),
             )
-            record = {
+            record: dict[str, Any] = {
                 "id": sample_id,
                 "ts": round(time.time(), 3),
                 "goal": goal[:160],
@@ -57,6 +83,8 @@ class TrajectoryStore:
                 "backend": backend,
                 "vec_file": vec_path.name,
             }
+            if source_key:
+                record["source_key"] = source_key
             with self.events_path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(record, ensure_ascii=False) + "\n")
             self._prune_old_vectors()
