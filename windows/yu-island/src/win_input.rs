@@ -641,6 +641,30 @@ fn is_modifier_vk(vk: u16) -> bool {
     )
 }
 
+/// Reliably release all stuck modifier keys (Ctrl/Shift/Alt/Win) on task cancel, pause, or abort.
+pub fn release_all_modifiers() {
+    let vks: [u16; 5] = [0x11, 0x10, 0x12, 0x5B, 0x5C];
+    let inputs: Vec<INPUT> = vks
+        .iter()
+        .map(|&vk| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(vk),
+                    wScan: 0,
+                    dwFlags: KEYEVENTF_KEYUP,
+                    time: 0,
+                    dwExtraInfo: SYNTHETIC_TAG,
+                },
+            },
+        })
+        .collect();
+    unsafe {
+        let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+    }
+    AI_INJECTING.store(false, Ordering::Release);
+}
+
 fn split_combo_vks(vks: &[u16]) -> (Vec<u16>, Vec<u16>) {
     let mods = vks.iter().copied().filter(|&vk| is_modifier_vk(vk)).collect();
     let non_mods = vks.iter().copied().filter(|&vk| !is_modifier_vk(vk)).collect();

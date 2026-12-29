@@ -1,10 +1,11 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 use tauri::{AppHandle, Emitter};
+use tokio::sync::mpsc;
 
 use crate::action_parser::{parse_action_line, resolve_anchor_command, AnchorRegistry, ParsedAction};
 use crate::cad_draw_engine::{
@@ -23,9 +24,137 @@ use crate::office_engine::generate_office_artifact;
 use crate::ort_engine::{RustDinov2Verifier, RustLatentPredictor};
 use crate::session_bridge::{assess_command_risk, SessionBridge};
 use crate::win32_island::foreground_window_title;
-use crate::win_input::execute_wire_command;
+use crate::win_input::{execute_wire_command, release_all_modifiers};
 use crate::win_uia::{capture_foreground_uia_anchors, format_uia_context};
 use crate::winrt_ocr::{extract_som_markers_from_jpeg, format_som_context};
+
+/// Configurable execution budget replacing the legacy hardcoded 6-step cap (LL-0.9 Phase 2 P0).
+#[derive(Debug, Clone, Copy)]
+pub struct TaskBudget {
+    pub max_steps: usize,
+    pub max_actions: usize,
+    pub max_wall_ms: u64,
+    pub max_no_progress_steps: usize,
+}
+
+impl Default for TaskBudget {
+    fn default() -> Self {
+        Self {
+            max_steps: 50,
+            max_actions: 80,
+            max_wall_ms: 120_000,
+            max_no_progress_steps: 4,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopReason {
+    Done,
+    BlockedBySafety,
+    RevisionSuperseded,
+    Cancelled,
+    BudgetExhausted,
+    NoProgress,
+}
+
+/// Complete, validated action object tagged with task_id and monotonic revision.
+#[derive(Debug, Clone)]
+pub struct ActionEnvelope {
+    pub action_id: u64,
+    pub task_id: u64,
+    pub revision: u64,
+    pub action: ParsedAction,
+}
+
+/// Single authoritative revision/cancel/pause coordinator for Rust-side continuous execution.
+pub struct TaskRevisionController {
+    revision: AtomicU64,
+    task_seq: AtomicU64,
+    cancelled: AtomicBool,
+    paused: AtomicBool,
+}
+
+impl TaskRevisionController {
+    pub const fn new() -> Self {
+        Self {
+            revision: AtomicU64::new(0),
+            task_seq: AtomicU64::new(0),
+            cancelled: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+        }
+    }
+
+    pub fn begin_new_task(&self) -> (u64, u64) {
+        let rev = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        let tid = self.task_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        self.cancelled.store(false, Ordering::Release);
+        self.paused.store(false, Ordering::Release);
+        (tid, rev)
+    }
+
+    pub fn cancel_active_task(&self) -> u64 {
+        self.cancelled.store(true, Ordering::Release);
+        self.paused.store(false, Ordering::Release);
+        let rev = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        release_all_modifiers();
+        rev
+    }
+
+    pub fn pause(&self) {
+        self.paused.store(true, Ordering::Release);
+        release_all_modifiers();
+    }
+
+    pub fn resume(&self) {
+        self.paused.store(false, Ordering::Release);
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::Acquire)
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
+    pub fn current_revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
+    }
+
+    pub fn is_revision_current(&self, rev: u64) -> bool {
+        !self.is_cancelled() && self.current_revision() == rev
+    }
+}
+
+static GLOBAL_REVISION_CTRL: OnceLock<TaskRevisionController> = OnceLock::new();
+
+pub fn global_revision_controller() -> &'static TaskRevisionController {
+    GLOBAL_REVISION_CTRL.get_or_init(TaskRevisionController::new)
+}
+
+/// Evaluate whether an action envelope is permitted to execute under revision + safety rules.
+pub fn authorize_action_envelope(
+    ctrl: &TaskRevisionController,
+    env: &ActionEnvelope,
+    confirm_high_risk: bool,
+    fg_title: &str,
+) -> Result<(), StopReason> {
+    if ctrl.is_cancelled() {
+        return Err(StopReason::Cancelled);
+    }
+    if !ctrl.is_revision_current(env.revision) {
+        return Err(StopReason::RevisionSuperseded);
+    }
+    if confirm_high_risk {
+        if let ParsedAction::Wire(ref cmd) = env.action {
+            if assess_command_risk(cmd, fg_title).is_some() {
+                return Err(StopReason::BlockedBySafety);
+            }
+        }
+    }
+    Ok(())
+}
 
 const STANDALONE_SYSTEM_PROMPT: &str = "\
 你的名字叫「鱼鱼」（yu-control），是驻留在用户 Windows 桌面顶部灵动岛中的纯 Rust 原生桌面智能体。与用户对话或被问到身份/名字时，自然地以「鱼鱼」自称。
@@ -644,7 +773,13 @@ pub async fn run_standalone_rust_goal_with_prior(
         .iter()
         .map(|cmd| format!("语音抢跑阶段已执行 `{cmd}`（请勿重复执行）"))
         .collect();
-    let max_steps: usize = 6;
+    let budget = TaskBudget::default();
+    let ctrl = global_revision_controller();
+    let (task_id, task_rev) = ctrl.begin_new_task();
+    let task_started_at = Instant::now();
+    let mut total_actions_executed: usize = 0;
+    let mut no_progress_streak: usize = 0;
+    let mut action_seq: u64 = 0;
 
     {
         let mut snap = bridge.snapshot.lock().unwrap_or_else(|e| e.into_inner());
@@ -654,7 +789,20 @@ pub async fn run_standalone_rust_goal_with_prior(
     }
     let _ = app.emit_to("island", "island://state", bridge.current_snapshot());
 
-    for step in 1..=max_steps {
+    for step in 1..=budget.max_steps {
+        if !ctrl.is_revision_current(task_rev) {
+            break;
+        }
+        while ctrl.is_paused() && !ctrl.is_cancelled() {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+        }
+        if !ctrl.is_revision_current(task_rev)
+            || total_actions_executed >= budget.max_actions
+            || task_started_at.elapsed().as_millis() as u64 >= budget.max_wall_ms
+        {
+            break;
+        }
+
         let (cap_mode, cap_disp, cap_edge, cap_qual) = {
             let c = bridge.capture_cfg.lock().unwrap_or_else(|e| e.into_inner());
             (c.mode.clone(), c.display, c.max_edge, c.jpeg_quality)
@@ -696,8 +844,8 @@ pub async fn run_standalone_rust_goal_with_prior(
         };
 
         let mut user_prompt = format!(
-            "任务目标：{goal}\n步骤：{step}/{max_steps}\n{mode_hint}\n截图分辨率：{}x{}\n",
-            mapping.frame_w, mapping.frame_h
+            "任务目标：{goal}\n步骤：{step}/{} (task={} rev={})\n{mode_hint}\n截图分辨率：{}x{}\n",
+            budget.max_steps, task_id, task_rev, mapping.frame_w, mapping.frame_h
         );
         if !uia_text.is_empty() {
             user_prompt.push_str(&uia_text);
@@ -719,8 +867,118 @@ pub async fn run_standalone_rust_goal_with_prior(
             }
         }
 
-        let mut parsed_actions: Vec<ParsedAction> = Vec::new();
-        let mut emitted_say = false;
+        // Streaming action queue: producer enqueues complete validated ActionEnvelopes as lines arrive;
+        // consumer verifies revision + safety gate and executes immediately without waiting for stream EOF.
+        let (tx, mut rx) = mpsc::unbounded_channel::<ActionEnvelope>();
+        let app_c = app.clone();
+        let bridge_c = bridge.clone();
+        let anchors_c = anchors;
+        let max_actions_rem = budget.max_actions.saturating_sub(total_actions_executed);
+
+        let consumer = tokio::spawn(async move {
+            let mut finished = false;
+            let mut ran_wire_in_step = false;
+            let mut last_wire_cmd = String::new();
+            let mut step_wires: Vec<String> = Vec::new();
+            let mut local_notes: Vec<String> = Vec::new();
+            let mut actions_run: usize = 0;
+
+            while let Some(env) = rx.recv().await {
+                let ctrl_inner = global_revision_controller();
+                while ctrl_inner.is_paused() && !ctrl_inner.is_cancelled() {
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                }
+                if !ctrl_inner.is_revision_current(env.revision) {
+                    finished = true;
+                    break;
+                }
+                if actions_run >= max_actions_rem {
+                    finished = true;
+                    break;
+                }
+                match env.action {
+                    ParsedAction::Say(text) => {
+                        bridge_c.tts.speak(&text);
+                        let _ = app_c.emit_to(
+                            "island",
+                            "island://bubble",
+                            json!({ "text": text, "kind": "reply" }),
+                        );
+                    }
+                    ParsedAction::Done(msg) => {
+                        if !msg.is_empty() {
+                            let _ = app_c.emit_to(
+                                "island",
+                                "island://bubble",
+                                json!({ "text": msg, "kind": "reply" }),
+                            );
+                        }
+                        finished = true;
+                        break;
+                    }
+                    ParsedAction::Noop => {
+                        finished = true;
+                        break;
+                    }
+                    ParsedAction::Wait(ms) => {
+                        tokio::time::sleep(Duration::from_millis(ms)).await;
+                    }
+                    ParsedAction::Wire(raw_line) => {
+                        let line = resolve_anchor_command(&raw_line, &anchors_c);
+                        let cur_snap = bridge_c.current_snapshot();
+                        let is_dry = cur_snap.interaction_mode != "drive";
+                        let fg = foreground_window_title();
+                        let resolved_env = ActionEnvelope {
+                            action_id: env.action_id,
+                            task_id: env.task_id,
+                            revision: env.revision,
+                            action: ParsedAction::Wire(line.clone()),
+                        };
+                        if let Err(reason) = authorize_action_envelope(
+                            ctrl_inner,
+                            &resolved_env,
+                            !is_dry && cur_snap.confirm_high_risk,
+                            &fg,
+                        ) {
+                            if reason == StopReason::BlockedBySafety {
+                                let warn = format!("纯 Rust 安全闸门拦截高危操作：{line}");
+                                let _ = app_c.emit_to(
+                                    "island",
+                                    "island://bubble",
+                                    json!({ "text": warn, "kind": "error" }),
+                                );
+                            }
+                            finished = true;
+                            break;
+                        }
+                        let line_exec = line.clone();
+                        let res = tokio::task::spawn_blocking(move || {
+                            execute_wire_command(&line_exec, Some(mapping), is_dry)
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("exec join error: {e}")));
+
+                        actions_run += 1;
+                        match res {
+                            Ok(()) => {
+                                if !is_dry {
+                                    step_wires.push(line.clone());
+                                }
+                                last_wire_cmd = line.clone();
+                                ran_wire_in_step = true;
+                                local_notes.push(format!("已执行 `{line}`"));
+                            }
+                            Err(err) => {
+                                local_notes.push(format!("执行 `{line}` 失败：{err}"));
+                            }
+                        }
+                    }
+                }
+            }
+            (finished, ran_wire_in_step, last_wire_cmd, step_wires, local_notes, actions_run)
+        });
+
+        let mut enqueued_any = false;
         let raw_reply = stream_vision_actions(
             &http,
             &cfg,
@@ -728,23 +986,33 @@ pub async fn run_standalone_rust_goal_with_prior(
             &user_prompt,
             &frame.jpeg_bytes,
             |line| {
+                if !ctrl.is_revision_current(task_rev) {
+                    return;
+                }
                 if let Some(act) = parse_action_line(&line) {
-                    if let ParsedAction::Say(ref text) = act {
-                        bridge.tts.speak(text);
-                        let _ = app.emit_to(
-                            "island",
-                            "island://bubble",
-                            json!({ "text": text, "kind": "reply" }),
-                        );
-                        emitted_say = true;
-                    }
-                    parsed_actions.push(act);
+                    action_seq += 1;
+                    enqueued_any = true;
+                    let _ = tx.send(ActionEnvelope {
+                        action_id: action_seq,
+                        task_id,
+                        revision: task_rev,
+                        action: act,
+                    });
                 }
             },
         )
         .await?;
+        drop(tx);
 
-        if parsed_actions.is_empty() {
+        let (finished, ran_wire_in_step, last_wire_cmd, step_wires, local_notes, actions_run) =
+            consumer
+                .await
+                .map_err(|e| format!("Action consumer join error: {e}"))?;
+        total_actions_executed += actions_run;
+        executed_wires.extend(step_wires);
+        step_notes.extend(local_notes);
+
+        if !enqueued_any {
             let clean = raw_reply.trim();
             if !clean.is_empty() {
                 let _ = app.emit_to(
@@ -756,80 +1024,8 @@ pub async fn run_standalone_rust_goal_with_prior(
             break;
         }
 
-        let mut finished = false;
-        let mut ran_wire_in_step = false;
-        let mut last_wire_cmd = String::new();
-        for act in parsed_actions {
-            match act {
-                ParsedAction::Say(text) => {
-                    if !emitted_say {
-                        bridge.tts.speak(&text);
-                        let _ = app.emit_to(
-                            "island",
-                            "island://bubble",
-                            json!({ "text": text, "kind": "reply" }),
-                        );
-                    }
-                }
-                ParsedAction::Done(msg) => {
-                    if !msg.is_empty() {
-                        let _ = app.emit_to(
-                            "island",
-                            "island://bubble",
-                            json!({ "text": msg, "kind": "reply" }),
-                        );
-                    }
-                    finished = true;
-                }
-                ParsedAction::Noop => {
-                    finished = true;
-                }
-                ParsedAction::Wait(ms) => {
-                    tokio::time::sleep(Duration::from_millis(ms)).await;
-                }
-                ParsedAction::Wire(raw_line) => {
-                    let line = resolve_anchor_command(&raw_line, &anchors);
-                    let cur_snap = bridge.current_snapshot();
-                    let is_dry = cur_snap.interaction_mode != "drive";
-                    if !is_dry && cur_snap.confirm_high_risk {
-                        let fg = foreground_window_title();
-                        if let Some((title, _)) = assess_command_risk(&line, &fg) {
-                            let warn = format!("纯 Rust 安全闸门拦截高危操作（{title}）：{line}");
-                            let _ = app.emit_to(
-                                "island",
-                                "island://bubble",
-                                json!({ "text": warn, "kind": "error" }),
-                            );
-                            finished = true;
-                            break;
-                        }
-                    }
-                    let line_exec = line.clone();
-                    let res = tokio::task::spawn_blocking(move || {
-                        execute_wire_command(&line_exec, Some(mapping), is_dry)
-                    })
-                    .await
-                    .unwrap_or_else(|e| Err(format!("exec join error: {e}")));
-
-                    match res {
-                        Ok(()) => {
-                            if !is_dry {
-                                executed_wires.push(line.clone());
-                            }
-                            last_wire_cmd = line.clone();
-                            ran_wire_in_step = true;
-                            step_notes.push(format!("已执行 `{line}`"));
-                        }
-                        Err(err) => {
-                            step_notes.push(format!("执行 `{line}` 失败：{err}"));
-                        }
-                    }
-                }
-            }
-        }
-
-        if finished {
-            if !executed_wires.is_empty() {
+        if finished || !ctrl.is_revision_current(task_rev) {
+            if !executed_wires.is_empty() && ctrl.is_revision_current(task_rev) {
                 record_macro_success(&default_macros_path(), &goal, &executed_wires);
             }
             break;
@@ -855,6 +1051,11 @@ pub async fn run_standalone_rust_goal_with_prior(
                     let dot: f32 = e_pre.cls.iter().zip(e_post.cls.iter()).map(|(a, b)| a * b).sum();
                     let effective_distance = (1.0 - dot).clamp(0.0, 2.0);
                     let meaningful_change = effective_distance >= 0.045;
+                    if meaningful_change {
+                        no_progress_streak = 0;
+                    } else {
+                        no_progress_streak += 1;
+                    }
                     let mut note = format!(
                         "DINOv2 语义变化={:.3} ({})",
                         effective_distance,
@@ -870,11 +1071,15 @@ pub async fn run_standalone_rust_goal_with_prior(
                         }
                     }
                     step_notes.push(note);
+                    if no_progress_streak >= budget.max_no_progress_steps {
+                        break;
+                    }
                 }
             }
         }
     }
 
+    release_all_modifiers();
     verifier.unload();
     predictor.unload();
     {
@@ -1008,5 +1213,87 @@ mod tests {
         assert!(!is_safe_partial_wire_cmd("click 500 300"));
         assert!(!is_safe_partial_wire_cmd("hotkey alt+f4"));
         assert!(!is_safe_partial_wire_cmd("press enter"));
+    }
+
+    #[test]
+    fn budget_supports_20_and_50_step_continuous_tasks() {
+        let b = TaskBudget::default();
+        assert!(b.max_steps >= 50, "must replace legacy 6-step cap with >=50 steps");
+        assert!(b.max_actions >= 50);
+        assert!(b.max_wall_ms >= 60_000);
+        let mut executed = 0usize;
+        for step in 1..=50 {
+            if step <= b.max_steps && executed < b.max_actions {
+                executed += 1;
+            }
+        }
+        assert_eq!(executed, 50);
+    }
+
+    #[test]
+    fn revision_controller_drops_stale_revision_and_blocks_high_risk() {
+        let ctrl = TaskRevisionController::new();
+        let (tid1, rev1) = ctrl.begin_new_task();
+        let ok_env = ActionEnvelope {
+            action_id: 1,
+            task_id: tid1,
+            revision: rev1,
+            action: ParsedAction::Wire("click 500 300".into()),
+        };
+        assert!(authorize_action_envelope(&ctrl, &ok_env, true, "Notepad").is_ok());
+
+        // High-risk command must be blocked by Rust safety gate
+        let risk_env = ActionEnvelope {
+            action_id: 2,
+            task_id: tid1,
+            revision: rev1,
+            action: ParsedAction::Wire("hotkey alt+f4".into()),
+        };
+        assert_eq!(
+            authorize_action_envelope(&ctrl, &risk_env, true, "Notepad"),
+            Err(StopReason::BlockedBySafety)
+        );
+
+        // New user task supersedes old revision -> old envelope must NEVER execute
+        let (_tid2, rev2) = ctrl.begin_new_task();
+        assert!(rev2 > rev1);
+        assert_eq!(
+            authorize_action_envelope(&ctrl, &ok_env, true, "Notepad"),
+            Err(StopReason::RevisionSuperseded)
+        );
+
+        // Pause / resume & cancel semantics
+        ctrl.pause();
+        assert!(ctrl.is_paused());
+        ctrl.resume();
+        assert!(!ctrl.is_paused());
+        let rev3 = ctrl.cancel_active_task();
+        assert!(rev3 > rev2);
+        assert!(ctrl.is_cancelled());
+        assert_eq!(
+            authorize_action_envelope(
+                &ctrl,
+                &ActionEnvelope {
+                    action_id: 3,
+                    task_id: tid1,
+                    revision: rev2,
+                    action: ParsedAction::Wire("scroll 0 -200".into()),
+                },
+                true,
+                "Notepad"
+            ),
+            Err(StopReason::Cancelled)
+        );
+    }
+
+    #[test]
+    fn streaming_parser_ignores_truncated_json_and_invalid_lines() {
+        assert!(parse_action_line("{\"action\": \"click\"").is_none());
+        assert!(parse_action_line("   ").is_none());
+        assert!(parse_action_line("thinking... let me check").is_none());
+        assert!(matches!(
+            parse_action_line("click 320 240"),
+            Some(ParsedAction::Wire(_))
+        ));
     }
 }
