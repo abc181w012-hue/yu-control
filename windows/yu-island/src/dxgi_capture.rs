@@ -356,7 +356,20 @@ pub fn capture_screen_with_fallback(
     }
     if let Some(cap) = dxgi_slot.as_mut() {
         match cap.grab_frame(max_edge, jpeg_quality) {
-            Ok(frame) => return Ok(frame),
+            Ok(frame) => {
+                // Guard against DXGI Desktop Duplication returning an all-black frame right after cold init
+                let is_black = frame.gray_grid.iter().all(|&v| v <= 2);
+                if !is_black {
+                    return Ok(frame);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(35));
+                if let Ok(frame2) = cap.grab_frame(max_edge, jpeg_quality) {
+                    if !frame2.gray_grid.iter().all(|&v| v <= 2) {
+                        return Ok(frame2);
+                    }
+                }
+                // Still black after retry -> fall back to GDI for a guaranteed real desktop frame
+            }
             Err(_) => {
                 *dxgi_slot = None;
             }

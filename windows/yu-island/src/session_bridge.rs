@@ -1181,8 +1181,9 @@ fn spawn_async_perception_refresh(
     let frame_map = cap_meta.mapping;
     let ocr_seq = cap_meta.seq;
     let ocr_hwnd = cap_meta.fg_hwnd;
-    // Dispatch on Tokio's reusable blocking thread pool so thread-local WinRT OcrEngine stays warm across frames!
-    tokio::task::spawn_blocking(move || {
+    // Dispatch on Tauri's global Tokio blocking pool (safe from plain OS threads like yu-dxgi-stream)
+    // so thread-local WinRT OcrEngine stays warm across frames without panicking!
+    tauri::async_runtime::spawn_blocking(move || {
         let t_p = Instant::now();
         let uia_anchors = capture_foreground_uia_anchors(frame_map, 28, 120);
         let uia_len = uia_anchors.len();

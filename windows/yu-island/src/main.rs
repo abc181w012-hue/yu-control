@@ -376,7 +376,35 @@ async fn quit_island(app: AppHandle, state: tauri::State<'_, AppContext>) -> Res
     Ok(())
 }
 
+fn install_panic_logger() {
+    std::panic::set_hook(Box::new(|info| {
+        let base = env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into());
+        let dir = std::path::PathBuf::from(base).join("MiniSkydive");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("yu-island-crash.log");
+        let thread_name = std::thread::current()
+            .name()
+            .unwrap_or("unnamed")
+            .to_string();
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let msg = format!("[{ts}] PANIC in thread '{thread_name}': {info}\n");
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            use std::io::Write as _;
+            let _ = f.write_all(msg.as_bytes());
+        }
+        eprintln!("{msg}");
+    }));
+}
+
 fn main() {
+    install_panic_logger();
     let args: Vec<String> = env::args().collect();
     if args.iter().any(|a| a == "--mcp") {
         mcp_server::run_mcp_stdio_server();
