@@ -1310,45 +1310,103 @@ class SkyDiveRuntime:
                 except Exception as exc_chat:
                     print(f"[FAST CHAT FALLBACK] {exc_chat}", flush=True)
 
-            # Phase 3: zero-VLM replay when a recurring deterministic macro matches
+            # LL-0.9 Phase 4 P1: verified Skill Engine replay with preconditions, postconditions & safe fallback
             if (
                 self.cfg.agent.macro_replay_enabled
                 and not proactive_watch
                 and not early_partial
                 and not instant_clear
             ):
-                matched_macro = self.macro_store.match(goal)
-                if matched_macro is not None:
-                    replay_cmds = self.macro_store.parse_commands(matched_macro)
-                    if replay_cmds:
-                        replay_results: list[ActionResult] = []
-                        replay_ok = True
-                        for cmd in replay_cmds:
-                            if self._cancel_event.is_set():
-                                replay_ok = False
-                                break
-                            await self._emit("action.emit", step=1, raw=cmd.raw, verb=cmd.verb, args=cmd.args)
-                            res = await self.pipeline.execution.execute_command(self.executor, cmd, self._latest_frame)
-                            replay_results.append(res)
-                            await self._emit("action.result", step=1, **res.to_dict())
-                            if not res.ok:
-                                replay_ok = False
-                                break
-                        if replay_ok:
-                            final_status = "completed"
-                            self.macro_store.record_success(goal, replay_results)
-                            await self._emit("task.completed", status="completed", goal=goal, total_steps=1)
-                            return {
-                                "status": "completed",
-                                "goal": goal,
-                                "total_steps": 1,
-                                "replayed_macro": True,
-                                "history_file": str(self.history.history_path),
-                                "steps": [{"step": 1, "actions": [r.to_dict() for r in replay_results]}],
-                                "last_reflection": None,
-                                "context": self.memory.stats(),
-                            }
-                        self.macro_store.record_failure(matched_macro.goal_key)
+                cur_fg = None
+                if hasattr(self.executor, "foreground_window_title"):
+                    try:
+                        cur_fg = self.executor.foreground_window_title()  # type: ignore[attr-defined]
+                    except Exception:
+                        cur_fg = None
+                cur_size = (
+                    (int(self._latest_frame.width), int(self._latest_frame.height))
+                    if self._latest_frame is not None
+                    else None
+                )
+                candidate_skill = self.macro_store.match(goal)
+                if candidate_skill is not None:
+                    pre_ok, pre_reason = self.macro_store.check_preconditions(
+                        candidate_skill,
+                        foreground_title=cur_fg,
+                        frame_size=cur_size,
+                    )
+                    if not pre_ok:
+                        await self._emit(
+                            "skill.rejected",
+                            goal=goal,
+                            skill_version=candidate_skill.skill_version,
+                            reason=pre_reason,
+                        )
+                    else:
+                        replay_cmds = self.macro_store.parse_commands(candidate_skill)
+                        if replay_cmds:
+                            from ..actions.local_fast_ops import verify_app_opened as _verify_app_opened
+
+                            replay_results: list[ActionResult] = []
+                            replay_ok = True
+                            fail_reason = ""
+                            for cmd in replay_cmds:
+                                if self._cancel_event.is_set():
+                                    replay_ok = False
+                                    fail_reason = "cancelled"
+                                    break
+                                await self._emit("action.emit", step=1, raw=cmd.raw, verb=cmd.verb, args=cmd.args)
+                                res = await self.pipeline.execution.execute_command(self.executor, cmd, self._latest_frame)
+                                replay_results.append(res)
+                                await self._emit("action.result", step=1, **res.to_dict())
+                                if not res.ok:
+                                    replay_ok = False
+                                    fail_reason = str(res.error or "action_failed")
+                                    break
+                            ver_dict = {"status": "Verified", "detail": "ok", "elapsed_ms": 0.0}
+                            exp_app = str(candidate_skill.postconditions.get("expected_app") or "").strip()
+                            if replay_ok and exp_app and not any(r.simulated for r in replay_results):
+                                ver = await asyncio.to_thread(
+                                    _verify_app_opened,
+                                    exp_app,
+                                    timeout_ms=1200,
+                                    dry_run=bool(self.cfg.agent.dry_run),
+                                )
+                                ver_dict = ver.to_dict()
+                                if ver.status == "Failed":
+                                    replay_ok = False
+                                    fail_reason = ver.detail
+                            if replay_ok:
+                                final_status = "completed"
+                                self.macro_store.record_success(
+                                    goal,
+                                    replay_results,
+                                    verified=True,
+                                    app_identity=cur_fg or candidate_skill.app_identity,
+                                    frame_size=cur_size,
+                                )
+                                await self._emit(
+                                    "task.completed",
+                                    status="completed",
+                                    goal=goal,
+                                    total_steps=1,
+                                    replayed_macro=True,
+                                    skill_version=candidate_skill.skill_version,
+                                    verification=ver_dict,
+                                )
+                                return {
+                                    "status": "completed",
+                                    "goal": goal,
+                                    "total_steps": 1,
+                                    "replayed_macro": True,
+                                    "skill_version": candidate_skill.skill_version,
+                                    "verification": ver_dict,
+                                    "history_file": str(self.history.history_path),
+                                    "steps": [{"step": 1, "actions": [r.to_dict() for r in replay_results]}],
+                                    "last_reflection": None,
+                                    "context": self.memory.stats(),
+                                }
+                            self.macro_store.record_failure(candidate_skill.goal_key, reason=fail_reason)
 
             # Capture/prepare initial screenshot for this turn
             if instant_clear:
@@ -2474,7 +2532,24 @@ class SkyDiveRuntime:
                 and not early_partial
                 and all_executed_results
             ):
-                self.macro_store.record_success(goal, all_executed_results)
+                rec_size = (
+                    (int(self._latest_frame.width), int(self._latest_frame.height))
+                    if self._latest_frame is not None
+                    else None
+                )
+                rec_fg = ""
+                if hasattr(self.executor, "foreground_window_title"):
+                    try:
+                        rec_fg = str(self.executor.foreground_window_title() or "")  # type: ignore[attr-defined]
+                    except Exception:
+                        rec_fg = ""
+                self.macro_store.record_success(
+                    goal,
+                    all_executed_results,
+                    verified=True,
+                    app_identity=rec_fg,
+                    frame_size=rec_size,
+                )
 
             result = {
                 "status": final_status,
