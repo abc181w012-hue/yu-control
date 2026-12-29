@@ -26,7 +26,7 @@ def test_anthropic_detection_wire_format_and_model_alias():
     llm = UnifiedDualModeLLM(_cfg())
     assert llm._is_anthropic_endpoint()
     assert llm._endpoint() == "https://api.deepseek.com/anthropic/v1/messages"
-    assert llm._effective_model() == "deepseek-flash"
+    assert llm._effective_model() == "deepseek-v4-flash"
     headers = llm._headers()
     assert headers["x-api-key"] == "test-key" and headers["anthropic-version"] == "2023-06-01"
     assert "Authorization" not in headers
@@ -47,7 +47,7 @@ def test_anthropic_detection_wire_format_and_model_alias():
         },
     ]
     payload = llm.build_fast_action_payload(messages)
-    assert payload["model"] == "deepseek-flash"
+    assert payload["model"] == "deepseek-v4-flash"
     assert payload["stream"] is True and payload["thinking"] == {"type": "disabled"}
     assert payload["system"] == "You are terse."
     assert [m["role"] for m in payload["messages"]] == ["user", "assistant", "user"]
@@ -56,7 +56,7 @@ def test_anthropic_detection_wire_format_and_model_alias():
     assert "chat_template_kwargs" not in payload and "response_format" not in payload
 
     reflect = llm.build_low_reflect_payload([{"role": "user", "content": "verify"}])
-    assert reflect["stream"] is False and reflect["model"] == "deepseek-flash"
+    assert reflect["stream"] is False and reflect["model"] == "deepseek-v4-flash"
     assert reflect["thinking"]["type"] == "enabled"
     assert reflect["thinking"]["budget_tokens"] < reflect["max_tokens"]
     assert "response_format" not in reflect
@@ -103,7 +103,7 @@ def test_anthropic_fast_stream_parses_text_usage_and_ignores_thinking():
     assert usage["prompt_tokens_details"]["cached_tokens"] == 60
     assert seen[0]["url"] == "https://api.deepseek.com/anthropic/v1/messages"
     assert seen[0]["headers"]["x-api-key"] == "test-key"
-    assert seen[0]["json"]["model"] == "deepseek-flash"
+    assert seen[0]["json"]["model"] == "deepseek-v4-flash"
 
 
 def test_anthropic_fast_stream_error_event_raises_after_partial():
@@ -224,4 +224,4 @@ def test_env_local_and_config_model_alias_load(tmp_path, monkeypatch):
     assert cfg.llm.base_url == "https://api.deepseek.com/anthropic"
     assert cfg.llm.model == "DeepSeek-V4.1-Flash"
     assert llm._endpoint().endswith("/anthropic/v1/messages")
-    assert llm._effective_model() == "deepseek-flash"
+    assert llm._effective_model() == "deepseek-v4-flash"

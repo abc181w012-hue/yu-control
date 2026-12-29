@@ -1101,30 +1101,108 @@ class SkyDiveRuntime:
                 self._user_request_count += 1
                 await self._emit("task.started", goal=goal, source=source)
 
-            # Phase 2 (#5): zero-LLM deterministic local fast-lane for standalone unambiguous commands
+            # Phase 2 (#5) + LL-0.9 Phase 1 P0: zero-LLM deterministic local fast-lane with verification & trace
             if (
                 self.cfg.agent.local_fast_lane_enabled
                 and not proactive_watch
                 and not early_partial
                 and not instant_clear
             ):
+                t_intent0 = time.perf_counter()
                 fast_cmds = match_local_fast_lane(goal, target=self._resolved_target())
+                intent_ready_ms = (time.perf_counter() - t_intent0) * 1000.0
                 if fast_cmds:
+                    from ..actions.local_fast_ops import (
+                        VerificationResult,
+                        open_recent_project as _open_recent_project,
+                        switch_to_window as _switch_to_window,
+                        verify_app_opened as _verify_app_opened,
+                    )
+
                     fast_results: list[ActionResult] = []
                     fast_ok = True
+                    verification: VerificationResult | None = None
+                    t_disp0 = time.perf_counter()
                     for cmd in fast_cmds:
                         if self._cancel_event.is_set():
                             fast_ok = False
                             break
                         await self._emit("action.emit", step=1, raw=cmd.raw, verb=cmd.verb, args=cmd.args)
+                        if cmd.verb == "switch_window":
+                            win_q = str(cmd.args.get("target", "__prev__"))
+                            t_op0 = time.perf_counter()
+                            win_hit, ver = await asyncio.to_thread(
+                                _switch_to_window,
+                                win_q,
+                                dry_run=bool(self.cfg.agent.dry_run),
+                            )
+                            verification = ver
+                            ok_flag = ver.status in ("Verified", "SentNotVerified")
+                            res = ActionResult(
+                                command=cmd,
+                                ok=ok_flag,
+                                error=None if ok_flag else ver.detail,
+                                simulated=bool(self.cfg.agent.dry_run),
+                                elapsed_ms=(time.perf_counter() - t_op0) * 1000.0,
+                            )
+                            fast_results.append(res)
+                            await self._emit("action.result", step=1, **res.to_dict())
+                            reply_msg = ver.detail if win_hit is not None or ver.status != "Verified" else f"已切换到窗口。"
+                            await self._emit("assistant.reply", step=1, source="fast_lane", text=reply_msg)
+                            if not ok_flag:
+                                fast_ok = False
+                                break
+                            continue
+                        if cmd.verb == "open_recent_project":
+                            proj_q = str(cmd.args.get("query", "__latest__"))
+                            t_op0 = time.perf_counter()
+                            proj_res, ver = await asyncio.to_thread(
+                                _open_recent_project,
+                                proj_q,
+                                dry_run=bool(self.cfg.agent.dry_run),
+                            )
+                            verification = ver
+                            ok_flag = ver.status in ("Verified", "SentNotVerified")
+                            res = ActionResult(
+                                command=cmd,
+                                ok=ok_flag,
+                                error=None if ok_flag else ver.detail,
+                                simulated=bool(self.cfg.agent.dry_run),
+                                elapsed_ms=(time.perf_counter() - t_op0) * 1000.0,
+                            )
+                            fast_results.append(res)
+                            await self._emit("action.result", step=1, **res.to_dict())
+                            if proj_res.action == "open" and proj_res.chosen is not None:
+                                reply_msg = (
+                                    f"已打开《{proj_res.chosen.name}》，现在可以继续。"
+                                    if ver.status == "Verified"
+                                    else f"已尝试打开《{proj_res.chosen.name}》，尚未确认窗口完全就绪。"
+                                )
+                            else:
+                                reply_msg = proj_res.message or ver.detail
+                            await self._emit("assistant.reply", step=1, source="fast_lane", text=reply_msg)
+                            if not ok_flag:
+                                fast_ok = False
+                                break
+                            continue
+
                         res = await self.pipeline.execution.execute_command(self.executor, cmd, self._latest_frame)
                         fast_results.append(res)
                         await self._emit("action.result", step=1, **res.to_dict())
                         if cmd.verb == "say" and str(cmd.args.get("text", "")).strip():
                             await self._emit("assistant.reply", step=1, source="fast_lane", text=str(cmd.args["text"]).strip())
+                            verification = VerificationResult(status="Verified", detail="已播报回复")
+                        elif cmd.verb == "open_app" and res.ok and not res.simulated:
+                            verification = await asyncio.to_thread(
+                                _verify_app_opened,
+                                str(cmd.args.get("text", "")),
+                                timeout_ms=1200,
+                                dry_run=bool(self.cfg.agent.dry_run),
+                            )
                         if not res.ok:
                             fast_ok = False
                             break
+                    action_dispatched_ms = (time.perf_counter() - t_disp0) * 1000.0
                     if fast_ok:
                         raw_summary = "\n".join(c.raw for c in fast_cmds)
                         self.history.log_actions(1, raw_summary, fast_results)
@@ -1138,13 +1216,33 @@ class SkyDiveRuntime:
                             self.history.log_eviction(st["evicted_turns"], st["kept_turns"], st["estimated_tokens"])
                         self.memory.append_assistant(raw_summary, tag="local_fast_lane_reply")
                         final_status = "completed"
-                        print(f"[FAST LANE] 0-LLM executed {raw_summary!r} for {goal!r}", flush=True)
-                        await self._emit("task.completed", status="completed", goal=goal, total_steps=1, fast_lane=True)
+                        ver_dict = verification.to_dict() if verification is not None else {"status": "Verified", "detail": "ok", "elapsed_ms": 0.0}
+                        await self._emit(
+                            "trace.fast_lane",
+                            goal=goal,
+                            intent_ready_ms=round(intent_ready_ms, 2),
+                            action_dispatched_ms=round(action_dispatched_ms, 2),
+                            verification=ver_dict,
+                        )
+                        print(
+                            f"[FAST LANE] 0-LLM executed {raw_summary!r} for {goal!r} "
+                            f"(verify={ver_dict['status']}, {action_dispatched_ms:.1f}ms)",
+                            flush=True,
+                        )
+                        await self._emit(
+                            "task.completed",
+                            status="completed",
+                            goal=goal,
+                            total_steps=1,
+                            fast_lane=True,
+                            verification=ver_dict,
+                        )
                         return {
                             "status": "completed",
                             "goal": goal,
                             "total_steps": 1,
                             "fast_lane": True,
+                            "verification": ver_dict,
                             "history_file": str(self.history.history_path),
                             "steps": [{"step": 1, "actions": [r.to_dict() for r in fast_results]}],
                             "last_reflection": None,

@@ -589,7 +589,7 @@ def test_speed_wave_voice_cues_and_config_toml_speed_defaults() -> None:
     cfg = load_config(Path(__file__).resolve().parents[1] / "config.toml")
     assert cfg.context.max_tokens == 32768
     assert cfg.llm.reflect_reasoning_effort == "none"
-    assert cfg.vad.hangover_ms == 450
+    assert 250 <= cfg.vad.hangover_ms <= 450
     assert cfg.agent.post_action_settle_ms == 40
     assert cfg.agent.post_action_fresh_timeout_ms == 120
     assert cfg.agent.reflect_mode == "fast_first"

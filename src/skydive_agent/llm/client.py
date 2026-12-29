@@ -133,6 +133,9 @@ class UnifiedDualModeLLM:
         return httpx.AsyncClient(**client_kwargs)
 
     async def _reset_http_client(self) -> None:
+        transport = getattr(self._client, "_transport", None)
+        if transport is not None and not isinstance(transport, httpx.AsyncHTTPTransport):
+            return
         old = self._client
         was_owner = self._owns_client
         self._client = self._build_http_client()

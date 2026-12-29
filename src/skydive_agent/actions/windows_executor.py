@@ -208,6 +208,13 @@ WINDOWS_APP_ALIASES: dict[str, str] = {
     "netease music": "cloudmusic",
     "wps": "WPS Office",
     "wps office": "WPS Office",
+    "word": "winword.exe",
+    "excel": "excel.exe",
+    "powerpoint": "powerpnt.exe",
+    "ppt": "powerpnt.exe",
+    "剪映专业版": "JianyingPro",
+    "剪映": "JianyingPro",
+    "capcut": "JianyingPro",
 }
 
 # Candidate executable names, common relative Program Files paths, and shortcut stems for popular Windows apps

@@ -663,6 +663,20 @@ _FAST_LANE_WHO_RE = re.compile(
 )
 
 
+_FAST_LANE_SWITCH_PREV_RE = re.compile(
+    r"^(?:切到|切换到|切回|回到|返回)(?:刚才那个|刚才的|上一个|刚刚那个|之前的)(?:窗口|界面|页面|应用)?$",
+    re.IGNORECASE,
+)
+_FAST_LANE_SWITCH_TO_RE = re.compile(
+    r"^(?:切到|切换到|切回|转到|跳到|switch\s+to)\s*(.+)$",
+    re.IGNORECASE,
+)
+_FAST_LANE_RECENT_PROJECT_RE = re.compile(
+    r"^(?:打开|继续|接着做|回到)(?:我)?(?:刚才做的那个|最近编辑的|最近打开的|最近的|刚才那个|刚才的)(?:项目|工程|工作区|文档)$",
+    re.IGNORECASE,
+)
+
+
 def match_local_fast_lane(text: str, *, target: str | None = None) -> list[ActionCommand] | None:
     """Zero-LLM deterministic fast-lane for unambiguous standalone desktop commands.
 
@@ -699,6 +713,18 @@ def match_local_fast_lane(text: str, *, target: str | None = None) -> list[Actio
             if target_norm == "macos" and key_spec == "f5":
                 return [_make_fast_key_cmd("cmd+r", target_norm=target_norm)]
             return [_make_fast_key_cmd(key_spec, target_norm=target_norm)]
+
+    # Deterministic local window switch (0-LLM, Win32 Z-order + foreground verification)
+    if target_norm == "windows":
+        if _FAST_LANE_SWITCH_PREV_RE.fullmatch(core):
+            return [ActionCommand(verb="switch_window", args={"target": "__prev__"}, raw='switch_window "__prev__"')]
+        if _FAST_LANE_RECENT_PROJECT_RE.fullmatch(core):
+            return [ActionCommand(verb="open_recent_project", args={"query": "__latest__"}, raw='open_recent_project "__latest__"')]
+        m_sw = _FAST_LANE_SWITCH_TO_RE.fullmatch(core)
+        if m_sw:
+            win_target = _FAST_LANE_SUFFIX_RE.sub("", m_sw.group(1).strip()).strip()
+            if win_target and len(win_target) <= 24:
+                return [ActionCommand(verb="switch_window", args={"target": win_target}, raw=f'switch_window "{win_target}"')]
 
     # Standalone open app / open site (must leave zero residual text after verb + target)
     if not _DESTRUCTIVE_PARTIAL_RE.search(core):
