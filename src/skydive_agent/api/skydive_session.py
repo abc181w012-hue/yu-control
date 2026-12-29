@@ -702,9 +702,9 @@ class SkydiveAppSession:
                         or (
                             dispatch_text != self._last_dispatched_stable_prefix
                             and not _is_incomplete_partial_prefix(dispatch_text)
-                            and cleaned_len >= max(cfg_a.early_action_min_chars, 5 if self._early_attempt_count == 0 else cfg_a.early_action_min_chars)
+                            and cleaned_len >= max(2, cfg_a.early_action_min_chars)
                             and self._early_acted_count < cfg_a.early_action_max_per_utterance
-                            and (self._early_attempt_count == 0 or (cleaned_len - self._last_early_partial_len) >= 3)
+                            and (self._early_attempt_count == 0 or (cleaned_len - self._last_early_partial_len) >= 2)
                         )
                     )
                 ):
@@ -806,13 +806,15 @@ class SkydiveAppSession:
         if not low:
             return False
         direct_cues = (
-            "鱼鱼", "小鱼", "助手", "你好", "在吗",
+            "鱼鱼", "小鱼", "助手", "你好", "在吗", "siri", "hey",
             "停", "停止", "别动", "别点", "不要动", "取消", "算了", "确认", "继续", "重试",
             "帮我", "帮看", "帮查", "请问", "打开", "关闭", "关掉", "点一下", "点击",
             "右键", "双击", "撤回", "发送", "删除", "删掉", "清空", "搜索", "搜一下", "查一下",
+            "创建", "新建", "生成", "做个", "做一个", "总结", "翻译", "解释", "介绍", "告诉我",
             "看一下", "切换", "最小化", "最大化", "截图", "画", "圈出",
             "写", "输入", "复制", "粘贴", "保存", "滚动", "往上", "往下", "上滑", "下滑",
-            "第一个", "第二个", "第三个", "哪个", "怎么", "为什么", "有哪些", "记事本", "浏览器",
+            "第一个", "第二个", "第三个", "哪个", "怎么", "为什么", "有哪些", "是什么", "是谁", "知道",
+            "记事本", "浏览器", "wps", "word", "excel", "ppt", "cad", "微信",
             "skydive", "stop", "cancel", "open ", "click ", "close ", "search ",
         )
         return any(cue in low for cue in direct_cues)
@@ -858,7 +860,7 @@ class SkydiveAppSession:
         )
         user_prompt = f"当前执行任务: {goal or '(无)'}\n新听到: {transcript[:200]}"
         t0 = time.perf_counter()
-        verdict = await gate_fn(system_prompt, user_prompt, max_tokens=4, timeout_s=1.8)
+        verdict = await gate_fn(system_prompt, user_prompt, max_tokens=4, timeout_s=0.8)
         gate_ms = round((time.perf_counter() - t0) * 1000.0, 1)
         v = (verdict or "").strip().lower()
         accepted = v.startswith("是") or v.startswith("yes") or v == "y"
@@ -896,7 +898,7 @@ class SkydiveAppSession:
             "只输出一个字：是 或 否。"
         )
         t0 = time.perf_counter()
-        verdict = await gate_fn(system_prompt, "\n".join(recent), max_tokens=4, timeout_s=2.2)
+        verdict = await gate_fn(system_prompt, "\n".join(recent), max_tokens=4, timeout_s=0.9)
         gate_ms = round((time.perf_counter() - t0) * 1000.0, 1)
         if isinstance(verdict, str):
             v = verdict.strip().lower()
