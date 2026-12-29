@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::mpsc;
@@ -1183,6 +1184,141 @@ pub async fn run_watch_sentinel(
     let _ = app.emit_to("island", "island://state", bridge.current_snapshot());
 }
 
+/// Unified Rust/Python execution contract (LL-0.9 Phase 5 P1), JSON-isomorphic with `skydive_agent.contract`.
+#[allow(dead_code)]
+pub mod contract {
+    use super::{assess_command_risk, Deserialize, Serialize, TaskRevisionController};
+
+    pub const CONTRACT_VERSION: &str = "ll-0.9-v1";
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum ContractTaskState {
+        Idle,
+        Listening,
+        Interpreting,
+        Executing,
+        Verifying,
+        Responding,
+        Paused,
+        NeedsApproval,
+        Recovering,
+        Cancelled,
+        Failed,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum ContractVerificationStatus {
+        Verified,
+        SentNotVerified,
+        Failed,
+        Unknown,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum ContractErrorCode {
+        NetworkTransient,
+        ModelTimeout,
+        SafetyBlocked,
+        RevisionStale,
+        PreconditionFailed,
+        VerificationFailed,
+        ExecutionFailed,
+        UnknownInputState,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct ContractActionEnvelope {
+        pub action_id: String,
+        pub task_id: String,
+        pub revision: u64,
+        pub kind: String,
+        #[serde(default)]
+        pub target: String,
+        #[serde(default)]
+        pub risk: String,
+        #[serde(default = "default_timeout_ms")]
+        pub timeout_ms: u64,
+        #[serde(default)]
+        pub idempotency_key: String,
+        #[serde(default)]
+        pub depends_on: Vec<String>,
+        #[serde(default)]
+        pub source: String,
+        #[serde(default)]
+        pub approval_token: Option<String>,
+        #[serde(default = "default_contract_version")]
+        pub contract_version: String,
+    }
+
+    fn default_timeout_ms() -> u64 {
+        5000
+    }
+
+    fn default_contract_version() -> String {
+        CONTRACT_VERSION.to_string()
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct ContractVerificationResult {
+        pub status: ContractVerificationStatus,
+        pub detail: String,
+        #[serde(default)]
+        pub elapsed_ms: f64,
+        #[serde(default)]
+        pub error_code: Option<ContractErrorCode>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct ContractTraceEvent {
+        pub trace_id: String,
+        pub task_id: String,
+        pub revision: u64,
+        pub stage: String,
+        pub elapsed_ms: f64,
+        #[serde(default)]
+        pub route: String,
+        #[serde(default)]
+        pub verification_status: Option<ContractVerificationStatus>,
+        #[serde(default)]
+        pub error_code: Option<ContractErrorCode>,
+    }
+
+    /// Authoritative Rust validation & safety gate for cross-language ActionEnvelopes.
+    pub fn authorize_contract_envelope(
+        ctrl: &TaskRevisionController,
+        env: &ContractActionEnvelope,
+        fg_title: &str,
+    ) -> Result<(), ContractErrorCode> {
+        if env.action_id.trim().is_empty()
+            || env.task_id.trim().is_empty()
+            || env.kind.trim().is_empty()
+            || env.revision == 0
+        {
+            return Err(ContractErrorCode::PreconditionFailed);
+        }
+        if !ctrl.is_revision_current(env.revision) {
+            return Err(ContractErrorCode::RevisionStale);
+        }
+        let has_approval = env
+            .approval_token
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        if env.risk.eq_ignore_ascii_case("high") && !has_approval {
+            return Err(ContractErrorCode::SafetyBlocked);
+        }
+        let synthetic_cmd = if env.target.trim().is_empty() {
+            env.kind.clone()
+        } else {
+            format!("{} {}", env.kind, env.target)
+        };
+        if !has_approval && assess_command_risk(&synthetic_cmd, fg_title).is_some() {
+            return Err(ContractErrorCode::SafetyBlocked);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1300,5 +1436,52 @@ mod tests {
             parse_action_line("click 320 240"),
             Some(ParsedAction::Wire(_))
         ));
+    }
+
+    #[test]
+    fn unified_contract_envelope_roundtrip_and_rust_authorization_gate() {
+        use contract::{
+            authorize_contract_envelope, ContractActionEnvelope, ContractErrorCode,
+            ContractVerificationResult, ContractVerificationStatus, CONTRACT_VERSION,
+        };
+
+        let ctrl = TaskRevisionController::new();
+        let (_tid, rev) = ctrl.begin_new_task();
+
+        let py_wire_json = format!(
+            r#"{{"action_id":"act-1","task_id":"task-42","revision":{rev},"kind":"switch_window","target":"Chrome","risk":"low","timeout_ms":1500,"idempotency_key":"sw-1","depends_on":[],"source":"local","approval_token":null,"contract_version":"{CONTRACT_VERSION}"}}"#
+        );
+        let env: ContractActionEnvelope =
+            serde_json::from_str(&py_wire_json).expect("deserialize Python wire ActionEnvelope");
+        assert_eq!(env.contract_version, CONTRACT_VERSION);
+        assert!(authorize_contract_envelope(&ctrl, &env, "Notepad").is_ok());
+
+        // High-risk command without approval_token MUST be blocked by Rust authority
+        let high_env = ContractActionEnvelope {
+            kind: "hotkey".into(),
+            target: "alt+f4".into(),
+            risk: "high".into(),
+            ..env.clone()
+        };
+        assert_eq!(
+            authorize_contract_envelope(&ctrl, &high_env, "Notepad"),
+            Err(ContractErrorCode::SafetyBlocked)
+        );
+
+        // Stale revision MUST be rejected
+        let _ = ctrl.begin_new_task();
+        assert_eq!(
+            authorize_contract_envelope(&ctrl, &env, "Notepad"),
+            Err(ContractErrorCode::RevisionStale)
+        );
+
+        let ver = ContractVerificationResult {
+            status: ContractVerificationStatus::Verified,
+            detail: "HWND matched".into(),
+            elapsed_ms: 8.5,
+            error_code: None,
+        };
+        let encoded = serde_json::to_string(&ver).expect("serialize verification");
+        assert!(encoded.contains("\"Verified\""));
     }
 }
