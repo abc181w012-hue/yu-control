@@ -393,9 +393,11 @@ body {
 
 .island-capsule.is-peeking:not(.is-expanded) .cmd-input-wrap,
 .island-capsule.is-peeking:not(.is-expanded) .mode-switch-bar,
+.island-capsule.is-peeking:not(.is-expanded) .quick-chips,
 .island-capsule.is-peeking:not(.is-expanded) .telemetry-hud,
 .island-capsule.is-confirming:not(.is-expanded) .cmd-input-wrap,
 .island-capsule.is-confirming:not(.is-expanded) .mode-switch-bar,
+.island-capsule.is-confirming:not(.is-expanded) .quick-chips,
 .island-capsule.is-confirming:not(.is-expanded) .telemetry-hud {
   display: none;
 }

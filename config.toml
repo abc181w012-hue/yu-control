@@ -12,8 +12,8 @@ allowed_origins = []
 allowed_hosts = []
 
 [llm]
-dialect = "deepseek_anthropic"
-base_url = "https://api.deepseek.com/anthropic"
+dialect = "deepseek"
+base_url = "https://api.deepseek.com/v1"
 model = "deepseek-chat"
 api_key_env = "SKYDIVE_API_TOKEN"
 timeout_s = 60.0
@@ -49,11 +49,11 @@ frame_ms = 30
 speech_dbfs = -50.0
 silero_threshold = 0.50
 start_ms = 90
-hangover_ms = 360
-speculative_pause_ms = 120  # emit early pause after 120ms silence so English final ASR can start early
+hangover_ms = 320
+speculative_pause_ms = 110  # emit early pause after 110ms silence so English final ASR can start early
 streaming_partial = true
-partial_min_ms = 240
-partial_interval_ms = 200
+partial_min_ms = 200
+partial_interval_ms = 160
 echo_cancel_enabled = true
 echo_corr_threshold = 0.55
 

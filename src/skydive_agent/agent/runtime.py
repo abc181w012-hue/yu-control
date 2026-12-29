@@ -66,6 +66,28 @@ _PURE_STOP_COMMAND_RE = re.compile(
     r"^(?:(?:鱼鱼|小鱼|助手)[,，、\s]*)?(?:停|停一下|停下|停止|别动|别点了|别点|不要动|取消|算了|先别动|stop|cancel|abort)[\s。.!！~～]*$",
     re.IGNORECASE,
 )
+_PURE_CHAT_BLOCK_RE = re.compile(
+    r"(?:打开|关闭|关掉|点|点击|双击|右键|拖动|拖拽|输入|打字|写入|写一|写个|帮我写|新建|创建|生成|画|圈出|标注|"
+    r"截图|截屏|看下屏幕|看看屏幕|屏幕上|当前屏幕|这个页面|这个窗口|上面|下面|左边|右边|复制|粘贴|保存|删除|删掉|清空|"
+    r"搜索|搜一下|查一下|最小化|最大化|切换|滚动|上滑|下滑|静音|音量|播放|暂停|ppt|cad|word|excel|wps|文件|文件夹|桌面|浏览器|微信|"
+    r"open|click|type|write|draw|scroll|press|hotkey|close|delete|search|screen|window)",
+    re.IGNORECASE,
+)
+_PURE_CHAT_HINT_RE = re.compile(
+    r"(?:是什么|是谁|为什么|怎么理解|什么意思|讲个|讲一个|聊|解释|介绍|区别|对比|推荐|翻译|算一下|等于几|多少|吗[?？]?$|[?？]$)",
+    re.IGNORECASE,
+)
+
+
+def _is_pure_chat_query(goal: str) -> bool:
+    s = (goal or "").strip()
+    if not s or len(s) > 120:
+        return False
+    if _PURE_CHAT_BLOCK_RE.search(s):
+        return False
+    return bool(_PURE_CHAT_HINT_RE.search(s))
+
+
 _EARLY_PARTIAL_SAFE_VERBS = _OVERLAY_VERBS | frozenset({
     "say", "open_app", "open_url", "wait", "noop",
 })
@@ -1098,6 +1120,8 @@ class SkyDiveRuntime:
                         res = await self.pipeline.execution.execute_command(self.executor, cmd, self._latest_frame)
                         fast_results.append(res)
                         await self._emit("action.result", step=1, **res.to_dict())
+                        if cmd.verb == "say" and str(cmd.args.get("text", "")).strip():
+                            await self._emit("assistant.reply", step=1, source="fast_lane", text=str(cmd.args["text"]).strip())
                         if not res.ok:
                             fast_ok = False
                             break
@@ -1126,6 +1150,67 @@ class SkyDiveRuntime:
                             "last_reflection": None,
                             "context": self.memory.stats(),
                         }
+
+            # Zero-screenshot / zero-UIA ultra-fast streaming Q&A lane for pure knowledge/chat questions
+            if (
+                not proactive_watch
+                and not early_partial
+                and not instant_clear
+                and self.cfg.agent.local_fast_lane_enabled
+                and _is_pure_chat_query(goal)
+                and hasattr(self.llm, "stream_fast_action")
+            ):
+                chat_msgs = [
+                    {
+                        "role": "system",
+                        "content": (
+                            "你是桌面实时语音助手“鱼鱼”。直接用简洁口语化的中文回答主人问题（1到3句话，不要使用Markdown和多余格式，不要输出动作命令）。"
+                        ),
+                    },
+                    {"role": "user", "content": goal},
+                ]
+                buf = ""
+                last_emit_len = 0
+                try:
+                    async for delta in self.llm.stream_fast_action(chat_msgs):
+                        self._last_progress_at = time.monotonic()
+                        if self._cancel_event.is_set():
+                            break
+                        buf += delta
+                        clean_buf = buf.strip()
+                        if clean_buf and (len(clean_buf) - last_emit_len >= 6 or delta.endswith(("。", "！", "？", "，", "\n"))):
+                            last_emit_len = len(clean_buf)
+                            await self._emit("assistant.reply", step=1, source="fast_chat", text=clean_buf, streaming=True)
+                    reply_text = buf.strip()
+                    if reply_text and not self._cancel_event.is_set():
+                        # Strip accidental say "..." wrapper if model emitted action syntax
+                        m_wrap = re.match(r'^say\s+"((?:[^"\\]|\\.)*)"', reply_text)
+                        if m_wrap:
+                            reply_text = m_wrap.group(1)
+                        say_cmd = ActionCommand(verb="say", args={"text": reply_text}, raw=f'say "{reply_text}"')
+                        await self._emit("action.emit", step=1, raw=say_cmd.raw, verb="say", args=say_cmd.args)
+                        res = await self.pipeline.execution.execute_command(self.executor, say_cmd, None)
+                        await self._emit("action.result", step=1, **res.to_dict())
+                        await self._emit("assistant.reply", step=1, source="fast_chat", text=reply_text)
+                        self.history.log_actions(1, say_cmd.raw, [res], ttft_ms=self.llm.last_ttft_ms)
+                        self.memory.append_user(f"[MODE: FAST_CHAT]\nUser request: {goal}", frame=None, tag="fast_chat")
+                        self.memory.append_assistant(say_cmd.raw, tag="fast_chat_reply")
+                        final_status = "completed"
+                        ttft_v = self.llm.last_ttft_ms
+                        print(f"[FAST CHAT] ttft={ttft_v:.0f}ms -> {reply_text[:60]!r}" if ttft_v else f"[FAST CHAT] -> {reply_text[:60]!r}", flush=True)
+                        await self._emit("task.completed", status="completed", goal=goal, total_steps=1, fast_lane=True)
+                        return {
+                            "status": "completed",
+                            "goal": goal,
+                            "total_steps": 1,
+                            "fast_lane": True,
+                            "history_file": str(self.history.history_path),
+                            "steps": [{"step": 1, "actions": [res.to_dict()]}],
+                            "last_reflection": None,
+                            "context": self.memory.stats(),
+                        }
+                except Exception as exc_chat:
+                    print(f"[FAST CHAT FALLBACK] {exc_chat}", flush=True)
 
             # Phase 3: zero-VLM replay when a recurring deterministic macro matches
             if (

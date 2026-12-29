@@ -574,20 +574,30 @@ def match_instant_clear(text: str) -> ActionCommand | None:
 
 
 def match_instant_partial_prep(partial_text: str, *, target: str | None = None) -> ActionCommand | None:
-    """Zero-LLM overlay clear or speculative reversible app/site open mid-sentence."""
+    """Zero-LLM overlay clear or speculative reversible app/site/media/scroll action mid-sentence."""
     text = (partial_text or "").strip()
     if clear := match_instant_clear(text):
         return clear
     if not text or _DESTRUCTIVE_PARTIAL_RE.search(text):
         return None
-    if not _OPEN_VERB_RE.search(text):
-        return None
-    for pat, url in _INSTANT_SITES:
-        if pat.search(text):
-            return ActionCommand(verb="open_url", args={"text": url}, raw=f'open_url "{url}"')
-    for pat, app in _INSTANT_APPS_BY_TARGET[_resolve_instant_target(target)]:
-        if pat.search(text):
-            return ActionCommand(verb="open_app", args={"text": app}, raw=f'open_app "{app}"')
+    target_norm = _resolve_instant_target(target)
+    if _OPEN_VERB_RE.search(text):
+        for pat, url in _INSTANT_SITES:
+            if pat.search(text):
+                return ActionCommand(verb="open_url", args={"text": url}, raw=f'open_url "{url}"')
+        for pat, app in _INSTANT_APPS_BY_TARGET[target_norm]:
+            if pat.search(text):
+                return ActionCommand(verb="open_app", args={"text": app}, raw=f'open_app "{app}"')
+    # Mid-sentence reversible instant controls (speech-before-action-end overlap)
+    core = _FAST_LANE_PREFIX_RE.sub("", text)
+    core = _FAST_LANE_SUFFIX_RE.sub("", core).strip()
+    if core and not _FAST_LANE_QUESTION_RE.search(text):
+        for pat, key_spec, win_only in _FAST_LANE_KEY_RULES:
+            if win_only and target_norm != "windows":
+                continue
+            if key_spec in ("volume_mute", "volume_up", "volume_down", "media_play_pause", "media_next", "media_prev", "pagedown", "pageup", "win+d"):
+                if pat.fullmatch(core):
+                    return _make_fast_key_cmd(key_spec, target_norm=target_norm)
     return None
 
 
@@ -643,6 +653,16 @@ _FAST_LANE_KEY_RULES: tuple[tuple[re.Pattern[str], str, bool], ...] = (
 )
 
 
+_FAST_LANE_GREET_RE = re.compile(
+    r"^(?:你好|您好|哈喽|hello|hi|hey\s*siri|yeah\s*siri|在吗|鱼鱼|小鱼|鱼鱼在吗|你在吗)$",
+    re.IGNORECASE,
+)
+_FAST_LANE_WHO_RE = re.compile(
+    r"^(?:你是谁|你叫什么|你叫什么名字|介绍一下你自己|who\s+are\s+you)$",
+    re.IGNORECASE,
+)
+
+
 def match_local_fast_lane(text: str, *, target: str | None = None) -> list[ActionCommand] | None:
     """Zero-LLM deterministic fast-lane for unambiguous standalone desktop commands.
 
@@ -654,6 +674,15 @@ def match_local_fast_lane(text: str, *, target: str | None = None) -> list[Actio
         return None
     if clear := match_instant_clear(raw):
         return [clear]
+
+    stripped_punct = raw.strip("。，！？,.!?…~～、 \t\r\n")
+    if _FAST_LANE_GREET_RE.fullmatch(stripped_punct):
+        reply = "主人好呀，鱼鱼在呢，直接说要我干什么就行。"
+        return [ActionCommand(verb="say", args={"text": reply}, raw=f'say "{reply}"')]
+    if _FAST_LANE_WHO_RE.fullmatch(stripped_punct):
+        reply = "我是鱼鱼，你的桌面实时语音助手，可以直接帮你操作电脑和回答问题。"
+        return [ActionCommand(verb="say", args={"text": reply}, raw=f'say "{reply}"')]
+
     if _FAST_LANE_QUESTION_RE.search(raw) or _FAST_LANE_COMPOUND_RE.search(raw):
         return None
 
