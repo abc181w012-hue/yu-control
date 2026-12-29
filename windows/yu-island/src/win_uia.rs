@@ -1,7 +1,9 @@
 use std::collections::VecDeque;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
+use windows::Win32::Foundation::RECT;
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
@@ -12,9 +14,118 @@ use windows::Win32::UI::Accessibility::{
     UIA_RadioButtonControlTypeId, UIA_SplitButtonControlTypeId, UIA_TabItemControlTypeId,
     UIA_TreeItemControlTypeId, UIA_CONTROLTYPE_ID,
 };
-use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, GetWindowRect, GetWindowTextW,
+};
 
 use crate::win_input::FrameMapping;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowMetaKey {
+    pub hwnd: isize,
+    pub rect: (i32, i32, i32, i32),
+    pub title: String,
+    pub frame_w: u32,
+    pub frame_h: u32,
+}
+
+#[derive(Debug, Clone)]
+struct UiaCacheSlot {
+    key: WindowMetaKey,
+    anchors: Vec<UiaElementAnchor>,
+    captured_at: Instant,
+}
+
+pub struct UiaTreeCache {
+    slot: Mutex<Option<UiaCacheSlot>>,
+    ttl: Duration,
+}
+
+impl UiaTreeCache {
+    pub fn new(ttl_ms: u64) -> Self {
+        Self {
+            slot: Mutex::new(None),
+            ttl: Duration::from_millis(ttl_ms),
+        }
+    }
+
+    pub fn get(&self, key: &WindowMetaKey) -> Option<Vec<UiaElementAnchor>> {
+        let guard = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = guard.as_ref()?;
+        if entry.key == *key && entry.captured_at.elapsed() <= self.ttl {
+            Some(entry.anchors.clone())
+        } else {
+            None
+        }
+    }
+
+    pub fn put(&self, key: WindowMetaKey, anchors: Vec<UiaElementAnchor>) {
+        let mut guard = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(UiaCacheSlot {
+            key,
+            anchors,
+            captured_at: Instant::now(),
+        });
+    }
+
+    pub fn invalidate(&self) {
+        let mut guard = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = None;
+    }
+}
+
+static GLOBAL_UIA_CACHE: OnceLock<UiaTreeCache> = OnceLock::new();
+
+fn global_uia_cache() -> &'static UiaTreeCache {
+    GLOBAL_UIA_CACHE.get_or_init(|| UiaTreeCache::new(900))
+}
+
+/// Explicitly invalidate cached UIA coordinates after any mutating desktop action.
+pub fn invalidate_uia_cache() {
+    global_uia_cache().invalidate();
+}
+
+/// Lightweight (<0.2ms) foreground window metadata probe used for UIA cache key validation.
+pub fn capture_foreground_window_meta(mapping: FrameMapping) -> Option<WindowMetaKey> {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.0.is_null() {
+            return None;
+        }
+        let mut rc = RECT::default();
+        let _ = GetWindowRect(hwnd, &mut rc);
+        let mut buf = [0u16; 256];
+        let len = GetWindowTextW(hwnd, &mut buf) as usize;
+        let title = String::from_utf16_lossy(&buf[..len.min(buf.len())])
+            .trim()
+            .to_string();
+        Some(WindowMetaKey {
+            hwnd: hwnd.0 as isize,
+            rect: (rc.left, rc.top, rc.right, rc.bottom),
+            title,
+            frame_w: mapping.frame_w,
+            frame_h: mapping.frame_h,
+        })
+    }
+}
+
+/// Metadata-first cached UIA capture: reuses controls only when foreground HWND, window rect,
+/// title, and frame dimensions all match within TTL; invalidates automatically on any change.
+pub fn capture_foreground_uia_anchors_cached(
+    mapping: FrameMapping,
+    max_elements: usize,
+    timeout_ms: u64,
+) -> (Vec<UiaElementAnchor>, bool) {
+    if let Some(meta) = capture_foreground_window_meta(mapping) {
+        if let Some(hit) = global_uia_cache().get(&meta) {
+            return (hit, true);
+        }
+        let fresh = capture_foreground_uia_anchors(mapping, max_elements, timeout_ms);
+        global_uia_cache().put(meta, fresh.clone());
+        return (fresh, false);
+    }
+    (capture_foreground_uia_anchors(mapping, max_elements, timeout_ms), false)
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct UiaElementAnchor {
@@ -178,7 +289,10 @@ pub fn format_uia_context(anchors: &[UiaElementAnchor]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{capture_foreground_uia_anchors, format_uia_context, map_screen_point_to_frame, UiaElementAnchor};
+    use super::{
+        capture_foreground_uia_anchors, format_uia_context, map_screen_point_to_frame,
+        UiaElementAnchor, UiaTreeCache, WindowMetaKey,
+    };
     use crate::win_input::FrameMapping;
 
     #[test]
@@ -202,6 +316,39 @@ mod tests {
             cy: 360,
         }]);
         assert!(text.contains("[U1] Button \"发送\" @(640,360)"));
+    }
+
+    #[test]
+    fn uia_cache_hits_on_same_meta_and_invalidates_on_window_rect_or_action() {
+        let cache = UiaTreeCache::new(5000);
+        let k1 = WindowMetaKey {
+            hwnd: 1001,
+            rect: (0, 0, 1280, 720),
+            title: "Notepad".into(),
+            frame_w: 1280,
+            frame_h: 720,
+        };
+        let anchors = vec![UiaElementAnchor {
+            id: 1,
+            role: "Edit",
+            name: "Text Editor".into(),
+            cx: 400,
+            cy: 300,
+        }];
+        cache.put(k1.clone(), anchors.clone());
+        assert_eq!(cache.get(&k1).map(|v| v.len()), Some(1));
+
+        // Window switch invalidates cache
+        let k_sw = WindowMetaKey { hwnd: 2002, ..k1.clone() };
+        assert!(cache.get(&k_sw).is_none());
+
+        // Window resize/move invalidates cache (prevents stale coordinate click)
+        let k_rect = WindowMetaKey { rect: (100, 50, 1380, 770), ..k1.clone() };
+        assert!(cache.get(&k_rect).is_none());
+
+        // Explicit invalidation after mutating action forces refresh
+        cache.invalidate();
+        assert!(cache.get(&k1).is_none());
     }
 
     #[test]

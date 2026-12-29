@@ -17,7 +17,7 @@ use crate::ort_engine::{RustDinov2Verifier, RustLatentPredictor};
 use crate::session_bridge::assess_command_risk;
 use crate::win32_island::foreground_window_title;
 use crate::win_input::{execute_wire_command, FrameMapping};
-use crate::win_uia::capture_foreground_uia_anchors;
+use crate::win_uia::{capture_foreground_uia_anchors_cached, invalidate_uia_cache};
 use crate::winrt_ocr::extract_som_markers_from_jpeg;
 
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
@@ -460,9 +460,17 @@ fn handle_tool_call(name: &str, args: &Value, state: &mut McpState) -> Value {
                 }
             };
 
+            let include_ocr = args
+                .get("include_ocr")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
             let fg_title = foreground_window_title();
-            let uia = capture_foreground_uia_anchors(frame.mapping, 32, 120);
-            let ocr = extract_som_markers_from_jpeg(&frame.jpeg_bytes, 48);
+            let (uia, uia_cache_hit) = capture_foreground_uia_anchors_cached(frame.mapping, 32, 120);
+            let ocr = if include_ocr {
+                extract_som_markers_from_jpeg(&frame.jpeg_bytes, 48)
+            } else {
+                Vec::new()
+            };
 
             let uia_tuples: Vec<(String, String, i32, i32)> = uia
                 .iter()
@@ -522,6 +530,7 @@ fn handle_tool_call(name: &str, args: &Value, state: &mut McpState) -> Value {
                 "foreground_window": fg_title,
                 "frame_w": frame.mapping.frame_w,
                 "frame_h": frame.mapping.frame_h,
+                "uia_cache_hit": uia_cache_hit,
                 "deduped_ocr_count": fused.deduped_ocr_count,
                 "uia_controls": uia_items,
                 "ocr_anchors": ocr_items
@@ -579,6 +588,9 @@ fn handle_tool_call(name: &str, args: &Value, state: &mut McpState) -> Value {
 
             match execute_wire_command(&resolved, state.last_mapping, dry_run) {
                 Ok(()) => {
+                    if !dry_run {
+                        invalidate_uia_cache();
+                    }
                     let payload = json!({
                         "ok": true,
                         "dry_run": dry_run,

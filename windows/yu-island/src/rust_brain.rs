@@ -25,7 +25,9 @@ use crate::ort_engine::{RustDinov2Verifier, RustLatentPredictor};
 use crate::session_bridge::{assess_command_risk, SessionBridge};
 use crate::win32_island::foreground_window_title;
 use crate::win_input::{execute_wire_command, release_all_modifiers};
-use crate::win_uia::{capture_foreground_uia_anchors, format_uia_context};
+use crate::win_uia::{
+    capture_foreground_uia_anchors_cached, format_uia_context, invalidate_uia_cache,
+};
 use crate::winrt_ocr::{extract_som_markers_from_jpeg, format_som_context};
 
 /// Configurable execution budget replacing the legacy hardcoded 6-step cap (LL-0.9 Phase 2 P0).
@@ -820,7 +822,7 @@ pub async fn run_standalone_rust_goal_with_prior(
         let mapping = frame.mapping;
         let pre_jpg = frame.jpeg_bytes.clone();
         let (uia_text, ocr_text, anchors) = tokio::task::spawn_blocking(move || {
-            let uia = capture_foreground_uia_anchors(mapping, 28, 120);
+            let (uia, _cache_hit) = capture_foreground_uia_anchors_cached(mapping, 28, 120);
             let ocr = extract_som_markers_from_jpeg(&pre_jpg, 42);
             let mut reg_map: HashMap<String, (i32, i32)> = HashMap::new();
             for (idx, a) in uia.iter().enumerate() {
@@ -964,6 +966,7 @@ pub async fn run_standalone_rust_goal_with_prior(
                         match res {
                             Ok(()) => {
                                 if !is_dry {
+                                    invalidate_uia_cache();
                                     step_wires.push(line.clone());
                                 }
                                 last_wire_cmd = line.clone();

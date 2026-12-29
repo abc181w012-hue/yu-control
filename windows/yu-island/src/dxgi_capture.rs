@@ -538,10 +538,53 @@ fn encode_bgra_to_frame(
     })
 }
 
+/// Zero-decode local ROI crop from an in-memory BGRA frame around `(cx, cy)` (LL-0.9 Phase 3 P1).
+/// Returns `(jpeg_bytes, (x0, y0, crop_w, crop_h))` to cut vision upload bandwidth on fallback steps.
+#[allow(dead_code)]
+pub fn crop_roi_jpeg(
+    bgra: &[u8],
+    frame_w: u32,
+    frame_h: u32,
+    cx: i32,
+    cy: i32,
+    roi_size: u32,
+    jpeg_quality: u8,
+) -> Result<(Vec<u8>, (u32, u32, u32, u32)), String> {
+    if frame_w == 0 || frame_h == 0 || bgra.len() < (frame_w as usize) * (frame_h as usize) * 4 {
+        return Err("Invalid BGRA frame buffer for ROI crop".into());
+    }
+    let side = roi_size.clamp(64, frame_w.max(frame_h));
+    let crop_w = side.min(frame_w);
+    let crop_h = side.min(frame_h);
+    let half_w = (crop_w / 2) as i32;
+    let half_h = (crop_h / 2) as i32;
+    let x0 = (cx - half_w).clamp(0, (frame_w - crop_w) as i32) as u32;
+    let y0 = (cy - half_h).clamp(0, (frame_h - crop_h) as i32) as u32;
+
+    let mut rgb = Vec::with_capacity((crop_w as usize) * (crop_h as usize) * 3);
+    for row in 0..crop_h {
+        let sy = (y0 + row) as usize;
+        let row_off = sy * (frame_w as usize) * 4;
+        for col in 0..crop_w {
+            let sx = (x0 + col) as usize;
+            let idx = row_off + sx * 4;
+            rgb.push(bgra[idx + 2]);
+            rgb.push(bgra[idx + 1]);
+            rgb.push(bgra[idx]);
+        }
+    }
+    let mut jpeg = Vec::with_capacity((crop_w as usize * crop_h as usize) / 4);
+    let mut cursor = Cursor::new(&mut jpeg);
+    let mut enc = JpegEncoder::new_with_quality(&mut cursor, jpeg_quality.clamp(35, 95));
+    enc.encode(&rgb, crop_w, crop_h, ColorType::Rgb8.into())
+        .map_err(|e| format!("ROI JPEG encode failed: {e}"))?;
+    Ok((jpeg, (x0, y0, crop_w, crop_h)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        capture_screen_with_fallback, compute_grid_diff, compute_local_region_diff,
+        capture_screen_with_fallback, compute_grid_diff, compute_local_region_diff, crop_roi_jpeg,
         encode_bgra_to_frame, pack_media_packet, GRID_H, GRID_W,
     };
 
@@ -589,5 +632,14 @@ mod tests {
         let far_ratio = compute_local_region_diff(&base, &modified, (1280, 720), (120.0, 100.0), (60.0, 40.0));
         assert!(near_ratio >= 0.5, "expected high local diff, got {near_ratio}");
         assert_eq!(far_ratio, 0.0);
+    }
+
+    #[test]
+    fn roi_jpeg_crop_clamps_bounds_and_produces_valid_jpeg() {
+        let bgra = vec![140u8; 640 * 360 * 4];
+        let (jpg, (x0, y0, rw, rh)) = crop_roi_jpeg(&bgra, 640, 360, 10, 10, 256, 70).expect("roi crop");
+        assert_eq!((x0, y0, rw, rh), (0, 0, 256, 256));
+        assert_eq!(&jpg[0..2], &[0xFF, 0xD8]);
+        assert!(jpg.len() > 128);
     }
 }
