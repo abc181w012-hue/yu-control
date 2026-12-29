@@ -3,14 +3,22 @@ use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, POINT};
+use windows::Win32::Foundation::{CloseHandle, GlobalFree, HANDLE, HGLOBAL, HWND, POINT};
 use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel,
     TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
 };
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+};
+use windows::Win32::System::Memory::{
+    GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
+};
 use windows::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
 };
+
+const CF_UNICODETEXT: u32 = 13;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC,
@@ -443,6 +451,12 @@ pub fn execute_wire_command(line: &str, mapping: Option<FrameMapping>, dry_run: 
         guard_uipi_target(None)?;
         let _guard = InjectGuard::enter();
         let txt = unquote_wire_arg(rest_raw);
+        if txt.is_empty() {
+            return Ok(());
+        }
+        if should_use_clipboard_paste(&txt) && paste_text_via_win32_clipboard(&txt).is_ok() {
+            return Ok(());
+        }
         let events = make_unicode_inputs(&txt);
         for chunk in events.chunks(64) {
             send_inputs(chunk)?;
@@ -633,6 +647,107 @@ fn split_combo_vks(vks: &[u16]) -> (Vec<u16>, Vec<u16>) {
     (mods, non_mods)
 }
 
+/// Use Win32 native clipboard paste (`CF_UNICODETEXT` + `Ctrl+V`) for CJK/non-ASCII, multiline,
+/// or longer strings (>12 chars), while keeping short pure-ASCII inputs (e.g. Calculator `240-65`) on direct SendInput.
+pub fn should_use_clipboard_paste(text: &str) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    text.chars().count() > 12
+        || text.contains('\n')
+        || text.contains('\r')
+        || text.bytes().any(|b| b >= 0x80)
+}
+
+fn open_clipboard_with_retry() -> Result<(), String> {
+    for _ in 0..5 {
+        if unsafe { OpenClipboard(None) }.is_ok() {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    Err("OpenClipboard busy".into())
+}
+
+fn read_clipboard_unicode_text() -> Option<Vec<u16>> {
+    open_clipboard_with_retry().ok()?;
+    unsafe {
+        let res = GetClipboardData(CF_UNICODETEXT).ok().and_then(|h| {
+            let ptr = GlobalLock(HGLOBAL(h.0)) as *const u16;
+            if ptr.is_null() {
+                return None;
+            }
+            let mut len = 0usize;
+            while len < 1_048_576 && *ptr.add(len) != 0 {
+                len += 1;
+            }
+            let data = std::slice::from_raw_parts(ptr, len + 1).to_vec();
+            let _ = GlobalUnlock(HGLOBAL(h.0));
+            Some(data)
+        });
+        let _ = CloseClipboard();
+        res
+    }
+}
+
+fn write_clipboard_unicode_wide(wide_nul: &[u16]) -> Result<(), String> {
+    open_clipboard_with_retry()?;
+    unsafe {
+        if EmptyClipboard().is_err() {
+            let _ = CloseClipboard();
+            return Err("EmptyClipboard failed".into());
+        }
+        let byte_len = wide_nul.len().saturating_mul(2);
+        let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, byte_len) else {
+            let _ = CloseClipboard();
+            return Err("GlobalAlloc failed".into());
+        };
+        let ptr = GlobalLock(hmem) as *mut u16;
+        if ptr.is_null() {
+            let _ = GlobalFree(Some(hmem));
+            let _ = CloseClipboard();
+            return Err("GlobalLock failed".into());
+        }
+        std::ptr::copy_nonoverlapping(wide_nul.as_ptr(), ptr, wide_nul.len());
+        let _ = GlobalUnlock(hmem);
+        if SetClipboardData(CF_UNICODETEXT, Some(HANDLE(hmem.0))).is_err() {
+            let _ = GlobalFree(Some(hmem));
+            let _ = CloseClipboard();
+            return Err("SetClipboardData failed".into());
+        }
+        let _ = CloseClipboard();
+    }
+    Ok(())
+}
+
+fn send_ctrl_v_atomic() -> Result<(), String> {
+    send_inputs(&[make_vk_input(0x11, false)])?;
+    thread::sleep(Duration::from_millis(25));
+    let res = send_inputs(&[make_vk_input(b'V' as u16, false)]);
+    if res.is_ok() {
+        thread::sleep(Duration::from_millis(30));
+        let _ = send_inputs(&[make_vk_input(b'V' as u16, true)]);
+        thread::sleep(Duration::from_millis(15));
+    }
+    let _ = send_inputs(&[make_vk_input(0x11, true)]);
+    res
+}
+
+fn paste_text_via_win32_clipboard(text: &str) -> Result<(), String> {
+    let saved = read_clipboard_unicode_text();
+    let normalized = text.replace("\r\n", "\n").replace('\n', "\r\n");
+    let wide: Vec<u16> = normalized.encode_utf16().chain(std::iter::once(0)).collect();
+    write_clipboard_unicode_wide(&wide)?;
+    thread::sleep(Duration::from_millis(12));
+    let paste_res = send_ctrl_v_atomic();
+    // Wait briefly so target app (Chrome/WeChat/Notepad) finishes reading clipboard before restoring user's text
+    thread::sleep(Duration::from_millis(45));
+    if let Some(prev) = saved {
+        let _ = write_clipboard_unicode_wide(&prev);
+    }
+    paste_res
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -657,5 +772,14 @@ mod tests {
         let (mods, keys) = split_combo_vks(&[0x11, 0x10, 0x53]); // Ctrl+Shift+S
         assert_eq!(mods, vec![0x11, 0x10]);
         assert_eq!(keys, vec![0x53]);
+    }
+
+    #[test]
+    fn clipboard_paste_routing_keeps_short_ascii_direct_and_pastes_cjk_or_long() {
+        assert!(!super::should_use_clipboard_paste("240-65"));
+        assert!(!super::should_use_clipboard_paste("128*45+360"));
+        assert!(super::should_use_clipboard_paste("王泽阳"));
+        assert!(super::should_use_clipboard_paste("test@example.com"));
+        assert!(super::should_use_clipboard_paste("line1\nline2"));
     }
 }

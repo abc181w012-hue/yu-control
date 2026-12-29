@@ -33,6 +33,8 @@ pub const GRID_H: usize = 36;
 #[derive(Debug, Clone)]
 pub struct CapturedFrame {
     pub jpeg_bytes: Vec<u8>,
+    /// Downscaled BGRA8 buffer matching `(mapping.frame_w, mapping.frame_h)` for zero-decode WinRT OCR.
+    pub bgra_bytes: Vec<u8>,
     pub mapping: FrameMapping,
     pub gray_grid: [i16; GRID_W * GRID_H],
     pub backend: &'static str,
@@ -456,6 +458,7 @@ fn encode_bgra_to_frame(
     };
 
     let mut rgb = vec![0u8; (dst_w as usize) * (dst_h as usize) * 3];
+    let mut bgra_scaled = vec![0u8; (dst_w as usize) * (dst_h as usize) * 4];
     let sw = src_w as usize;
     let sh = src_h as usize;
     let dw = dst_w as usize;
@@ -464,14 +467,23 @@ fn encode_bgra_to_frame(
     for dy in 0..dh {
         let sy = (dy * sh) / dh;
         let src_row_off = sy * sw * 4;
-        let dst_row_off = dy * dw * 3;
+        let dst_rgb_row = dy * dw * 3;
+        let dst_bgra_row = dy * dw * 4;
         for dx in 0..dw {
             let sx = (dx * sw) / dw;
             let si = src_row_off + sx * 4;
-            let di = dst_row_off + dx * 3;
-            rgb[di] = bgra[si + 2];     // R
-            rgb[di + 1] = bgra[si + 1]; // G
-            rgb[di + 2] = bgra[si];     // B
+            let di_rgb = dst_rgb_row + dx * 3;
+            let di_bgra = dst_bgra_row + dx * 4;
+            let b = bgra[si];
+            let g = bgra[si + 1];
+            let r = bgra[si + 2];
+            rgb[di_rgb] = r;
+            rgb[di_rgb + 1] = g;
+            rgb[di_rgb + 2] = b;
+            bgra_scaled[di_bgra] = b;
+            bgra_scaled[di_bgra + 1] = g;
+            bgra_scaled[di_bgra + 2] = r;
+            bgra_scaled[di_bgra + 3] = 255;
         }
     }
 
@@ -499,6 +511,7 @@ fn encode_bgra_to_frame(
 
     Ok(CapturedFrame {
         jpeg_bytes,
+        bgra_bytes: bgra_scaled,
         mapping: FrameMapping {
             frame_w: dst_w,
             frame_h: dst_h,

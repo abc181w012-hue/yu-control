@@ -1,29 +1,39 @@
-use std::os::windows::process::CommandExt;
-use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::SampleFormat;
 use tokio::sync::mpsc;
+use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
 use windows::Win32::Media::Audio::{
     eMultimedia, eRender, IMMDeviceEnumerator, MMDeviceEnumerator,
 };
+use windows::Win32::Media::Speech::{
+    ISpVoice, SpVoice, SPF_ASYNC, SPF_IS_NOT_XML, SPF_PURGEBEFORESPEAK, SPRS_IS_SPEAKING,
+    SPVOICESTATUS,
+};
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
+    COINIT_APARTMENTTHREADED,
 };
 
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const TARGET_MIC_RATE: u32 = 24_000;
 
+enum TtsCommand {
+    Speak(String),
+    Stop,
+}
+
+/// Zero-process native Win32 SAPI 5 (`ISpVoice`) speaker hosted on a persistent STA COM worker thread.
+/// Eliminates the ~700-1200ms `powershell.exe` CLR cold-start per utterance and supports <5ms stop/preemption.
 pub struct TtsSpeaker {
     pub enabled: AtomicBool,
     pub busy: Arc<AtomicBool>,
-    child: Mutex<Option<Child>>,
+    tx: Mutex<Option<std_mpsc::Sender<TtsCommand>>>,
 }
 
 impl TtsSpeaker {
@@ -31,16 +41,34 @@ impl TtsSpeaker {
         Self {
             enabled: AtomicBool::new(enabled),
             busy: Arc::new(AtomicBool::new(false)),
-            child: Mutex::new(None),
+            tx: Mutex::new(None),
+        }
+    }
+
+    fn ensure_worker(&self) -> Option<std_mpsc::Sender<TtsCommand>> {
+        let mut guard = self.tx.lock().unwrap();
+        if let Some(ref sender) = *guard {
+            return Some(sender.clone());
+        }
+        let (tx, rx) = std_mpsc::channel::<TtsCommand>();
+        let busy_ref = self.busy.clone();
+        if thread::Builder::new()
+            .name("yu-tts-sapi".into())
+            .spawn(move || run_sapi_worker(rx, busy_ref))
+            .is_ok()
+        {
+            *guard = Some(tx.clone());
+            Some(tx)
+        } else {
+            None
         }
     }
 
     pub fn stop(&self) {
         self.busy.store(false, Ordering::Relaxed);
-        let mut guard = self.child.lock().unwrap();
-        if let Some(mut ch) = guard.take() {
-            let _ = ch.kill();
-            let _ = ch.wait();
+        let guard = self.tx.lock().unwrap();
+        if let Some(ref sender) = *guard {
+            let _ = sender.send(TtsCommand::Stop);
         }
     }
 
@@ -52,66 +80,108 @@ impl TtsSpeaker {
         if clean.is_empty() {
             return;
         }
-        self.stop();
-
-        let script = "Add-Type -AssemblyName System.Speech\n\
-            $b64=$env:YUCONTROL_TTS_B64\n\
-            $t=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64))\n\
-            $s=New-Object System.Speech.Synthesis.SpeechSynthesizer\n\
-            $s.Rate=1\n\
-            $s.Speak($t)\n\
-            $s.Dispose()\n";
-        let utf16_bytes: Vec<u8> = script
-            .encode_utf16()
-            .flat_map(|u| u.to_le_bytes())
-            .collect();
-        let encoded_cmd = B64.encode(&utf16_bytes);
-        let text_b64 = B64.encode(clean.as_bytes());
-
-        let Ok(spawned) = Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-EncodedCommand",
-                &encoded_cmd,
-            ])
-            .env("YUCONTROL_TTS_B64", text_b64)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-        else {
+        let Some(sender) = self.ensure_worker() else {
             return;
         };
-
-        let pid = spawned.id();
         self.busy.store(true, Ordering::Relaxed);
-        *self.child.lock().unwrap() = Some(spawned);
+        let _ = sender.send(TtsCommand::Speak(clean.to_string()));
+    }
+}
 
-        let busy_ref = self.busy.clone();
-        let child_slot_ptr = self as *const Self as usize;
-        thread::Builder::new()
-            .name("yu-tts-wait".into())
-            .spawn(move || {
-                // Poll safely without holding the mutex while the process speaks
-                loop {
-                    thread::sleep(Duration::from_millis(80));
-                    let this = unsafe { &*(child_slot_ptr as *const TtsSpeaker) };
-                    let mut guard = this.child.lock().unwrap();
-                    match guard.as_mut() {
-                        Some(ch) if ch.id() == pid => {
-                            if let Ok(Some(_)) = ch.try_wait() {
-                                *guard = None;
-                                busy_ref.store(false, Ordering::Relaxed);
-                                break;
-                            }
-                        }
-                        _ => break,
+fn run_sapi_worker(rx: std_mpsc::Receiver<TtsCommand>, busy: Arc<AtomicBool>) {
+    unsafe {
+        let com_ok = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+        let voice: Option<ISpVoice> = CoCreateInstance(&SpVoice, None, CLSCTX_ALL).ok();
+        if let Some(ref v) = voice {
+            let _ = v.SetRate(1);
+        }
+
+        let speak_flags = (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0 | SPF_IS_NOT_XML.0) as u32;
+        let stop_flags = (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32;
+        let mut is_speaking = false;
+
+        loop {
+            let timeout = if is_speaking {
+                Duration::from_millis(60)
+            } else {
+                Duration::from_secs(30)
+            };
+            match rx.recv_timeout(timeout) {
+                Ok(TtsCommand::Stop) => {
+                    is_speaking = false;
+                    busy.store(false, Ordering::Relaxed);
+                    if let Some(ref v) = voice {
+                        let _ = v.Speak(PCWSTR::null(), stop_flags, None);
                     }
                 }
-            })
-            .ok();
+                Ok(TtsCommand::Speak(mut text)) => {
+                    // Coalesce burst updates so only the latest utterance plays
+                    let mut cancelled = false;
+                    while let Ok(next) = rx.try_recv() {
+                        match next {
+                            TtsCommand::Speak(newer) => {
+                                text = newer;
+                                cancelled = false;
+                            }
+                            TtsCommand::Stop => {
+                                cancelled = true;
+                            }
+                        }
+                    }
+                    if cancelled {
+                        is_speaking = false;
+                        busy.store(false, Ordering::Relaxed);
+                        if let Some(ref v) = voice {
+                            let _ = v.Speak(PCWSTR::null(), stop_flags, None);
+                        }
+                        continue;
+                    }
+                    if let Some(ref v) = voice {
+                        let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+                        if v.Speak(PCWSTR(wide.as_ptr()), speak_flags, None).is_ok() {
+                            is_speaking = true;
+                            busy.store(true, Ordering::Relaxed);
+                        } else {
+                            is_speaking = false;
+                            busy.store(false, Ordering::Relaxed);
+                        }
+                    } else {
+                        is_speaking = false;
+                        busy.store(false, Ordering::Relaxed);
+                    }
+                }
+                Err(std_mpsc::RecvTimeoutError::Timeout) => {
+                    if is_speaking {
+                        if let Some(ref v) = voice {
+                            let mut st = SPVOICESTATUS::default();
+                            let mut bm = PWSTR::null();
+                            if v.GetStatus(&mut st, &mut bm).is_ok() {
+                                if !bm.0.is_null() {
+                                    CoTaskMemFree(Some(bm.0 as *const core::ffi::c_void));
+                                }
+                                let running = st.dwRunningState == (SPRS_IS_SPEAKING.0 as u32);
+                                if !running {
+                                    is_speaking = false;
+                                    busy.store(false, Ordering::Relaxed);
+                                }
+                            } else {
+                                is_speaking = false;
+                                busy.store(false, Ordering::Relaxed);
+                            }
+                        } else {
+                            is_speaking = false;
+                            busy.store(false, Ordering::Relaxed);
+                        }
+                    }
+                }
+                Err(std_mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+
+        drop(voice);
+        if com_ok {
+            CoUninitialize();
+        }
     }
 }
 

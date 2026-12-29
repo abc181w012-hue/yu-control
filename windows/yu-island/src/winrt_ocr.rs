@@ -1,8 +1,27 @@
+use std::cell::RefCell;
+
 use serde::Serialize;
 use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::OcrEngine;
 use windows::Storage::Streams::DataWriter;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+
+thread_local! {
+    static CACHED_OCR_ENGINE: RefCell<Option<OcrEngine>> = const { RefCell::new(None) };
+}
+
+fn with_reused_ocr_engine<F, R>(f: F) -> Option<R>
+where
+    F: FnOnce(&OcrEngine) -> Option<R>,
+{
+    CACHED_OCR_ENGINE.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        if guard.is_none() {
+            *guard = OcrEngine::TryCreateFromUserProfileLanguages().ok();
+        }
+        guard.as_ref().and_then(f)
+    })
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct OcrMarker {
@@ -23,13 +42,34 @@ pub fn extract_som_markers_from_jpeg(jpeg_bytes: &[u8], max_markers: usize) -> V
     extract_som_markers_from_rgba(rgba.as_raw(), w, h, max_markers)
 }
 
+/// Zero-JPEG-decode fast path directly consuming BGRA8 pixels from DXGI/GDI screen capture.
+pub fn extract_som_markers_from_bgra(
+    bgra: &[u8],
+    width: u32,
+    height: u32,
+    max_markers: usize,
+) -> Vec<OcrMarker> {
+    extract_som_markers_from_pixels(bgra, width, height, BitmapPixelFormat::Bgra8, max_markers)
+}
+
 pub fn extract_som_markers_from_rgba(
     rgba: &[u8],
     width: u32,
     height: u32,
     max_markers: usize,
 ) -> Vec<OcrMarker> {
-    if width == 0 || height == 0 || rgba.len() < (width as usize) * (height as usize) * 4 {
+    extract_som_markers_from_pixels(rgba, width, height, BitmapPixelFormat::Rgba8, max_markers)
+}
+
+fn extract_som_markers_from_pixels(
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+    pixel_format: BitmapPixelFormat,
+    max_markers: usize,
+) -> Vec<OcrMarker> {
+    let expected_len = (width as usize).saturating_mul(height as usize).saturating_mul(4);
+    if width == 0 || height == 0 || pixels.len() < expected_len {
         return Vec::new();
     }
     unsafe {
@@ -39,7 +79,7 @@ pub fn extract_som_markers_from_rgba(
     let Ok(writer) = DataWriter::new() else {
         return Vec::new();
     };
-    if writer.WriteBytes(rgba).is_err() {
+    if writer.WriteBytes(&pixels[..expected_len]).is_err() {
         return Vec::new();
     }
     let Ok(buf) = writer.DetachBuffer() else {
@@ -47,20 +87,17 @@ pub fn extract_som_markers_from_rgba(
     };
     let Ok(bitmap) = SoftwareBitmap::CreateCopyFromBuffer(
         &buf,
-        BitmapPixelFormat::Rgba8,
+        pixel_format,
         width as i32,
         height as i32,
     ) else {
         return Vec::new();
     };
 
-    let Ok(engine) = OcrEngine::TryCreateFromUserProfileLanguages() else {
-        return Vec::new();
-    };
-    let Ok(op) = engine.RecognizeAsync(&bitmap) else {
-        return Vec::new();
-    };
-    let Ok(result) = op.get() else {
+    let Some(result) = with_reused_ocr_engine(|engine| {
+        let op = engine.RecognizeAsync(&bitmap).ok()?;
+        op.get().ok()
+    }) else {
         return Vec::new();
     };
     let Ok(lines) = result.Lines() else {
@@ -251,10 +288,12 @@ mod tests {
     };
 
     #[test]
-    fn winrt_ocr_handles_blank_rgba_without_panicking() {
-        let rgba = vec![255u8; 160 * 64 * 4];
-        let markers = extract_som_markers_from_rgba(&rgba, 160, 64, 16);
-        assert!(markers.is_empty());
+    fn winrt_ocr_handles_blank_rgba_and_bgra_with_engine_reuse() {
+        let blank = vec![255u8; 160 * 64 * 4];
+        assert!(extract_som_markers_from_rgba(&blank, 160, 64, 16).is_empty());
+        assert!(super::extract_som_markers_from_bgra(&blank, 160, 64, 16).is_empty());
+        // Second call exercises thread-local cached OcrEngine reuse path
+        assert!(super::extract_som_markers_from_bgra(&blank, 160, 64, 16).is_empty());
     }
 
     #[test]

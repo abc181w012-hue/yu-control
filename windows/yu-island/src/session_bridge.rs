@@ -33,8 +33,8 @@ use crate::win32_island::{foreground_window_hwnd, foreground_window_title};
 use crate::win_input::{execute_wire_command, FrameMapping};
 use crate::win_uia::{capture_foreground_uia_anchors, format_uia_context};
 use crate::winrt_ocr::{
-    extract_som_markers_from_jpeg, find_marker_by_text, format_som_context, snap_point_to_marker,
-    OcrMarker,
+    extract_som_markers_from_bgra, extract_som_markers_from_jpeg, find_marker_by_text,
+    format_som_context, snap_point_to_marker, OcrMarker,
 };
 
 pub const STALE_CLICK_MAX_AGE_MS: u64 = 4500;
@@ -980,7 +980,7 @@ fn spawn_dxgi_stream_thread(
                                 &ocr_busy,
                                 &bridge,
                                 &app,
-                                fr.jpeg_bytes.clone(),
+                                fr.bgra_bytes,
                                 cap_meta,
                             ) {
                                 last_ocr_hwnd = cap_meta.fg_hwnd;
@@ -1064,7 +1064,7 @@ fn spawn_dxgi_stream_thread(
                             &ocr_busy,
                             &bridge,
                             &app,
-                            fr.jpeg_bytes.clone(),
+                            fr.bgra_bytes,
                             cap_meta,
                         ) {
                             last_ocr_hwnd = cap_meta.fg_hwnd;
@@ -1095,7 +1095,7 @@ fn spawn_async_perception_refresh(
     ocr_busy: &Arc<AtomicBool>,
     bridge: &Arc<SessionBridge>,
     app: &AppHandle,
-    jpg: Vec<u8>,
+    bgra: Vec<u8>,
     cap_meta: FrameSnapshotMeta,
 ) -> bool {
     if ocr_busy
@@ -1110,12 +1110,13 @@ fn spawn_async_perception_refresh(
     let frame_map = cap_meta.mapping;
     let ocr_seq = cap_meta.seq;
     let ocr_hwnd = cap_meta.fg_hwnd;
-    thread::spawn(move || {
+    // Dispatch on Tokio's reusable blocking thread pool so thread-local WinRT OcrEngine stays warm across frames!
+    tokio::task::spawn_blocking(move || {
         let t_p = Instant::now();
         let uia_anchors = capture_foreground_uia_anchors(frame_map, 28, 120);
         let uia_len = uia_anchors.len();
         let uia_text = format_uia_context(&uia_anchors);
-        let markers = extract_som_markers_from_jpeg(&jpg, 42);
+        let markers = extract_som_markers_from_bgra(&bgra, frame_map.frame_w, frame_map.frame_h, 42);
         let ocr_len = markers.len();
         let som_text = format_som_context(&markers);
         {
@@ -1483,7 +1484,16 @@ async fn handle_brain_event(
                                         let fr = capture_screen_with_fallback(
                                             &mut slot, &cap_mode, cap_disp, cap_edge, cap_qual,
                                         )?;
-                                        let markers = extract_som_markers_from_jpeg(&fr.jpeg_bytes, 48);
+                                        let markers = if !fr.bgra_bytes.is_empty() {
+                                            extract_som_markers_from_bgra(
+                                                &fr.bgra_bytes,
+                                                fr.mapping.frame_w,
+                                                fr.mapping.frame_h,
+                                                48,
+                                            )
+                                        } else {
+                                            extract_som_markers_from_jpeg(&fr.jpeg_bytes, 48)
+                                        };
                                         Ok::<(FrameMapping, [i16; GRID_W * GRID_H], Vec<OcrMarker>), String>((
                                             fr.mapping,
                                             fr.gray_grid,
