@@ -25,6 +25,21 @@
 
 ---
 
+## Official v0.8.0 Cinema Keynote Trailer (1080p · 40s)
+
+<div align="center">
+  <a href="https://github.com/abc181w012-hue/yu-control/releases/download/v0.8.0/yu-control-v0.8.0-cinema-trailer.mp4" title="Watch yu-control v0.8.0 Cinema Keynote Trailer (1080p)">
+    <img src="assets/yu-control-cinema-poster.jpg" width="92%" alt="yu-control v0.8.0 Cinema Keynote Trailer — Click to Watch 1080p MP4" />
+  </a>
+  <p>
+    <a href="https://github.com/abc181w012-hue/yu-control/releases/download/v0.8.0/yu-control-v0.8.0-cinema-trailer.mp4"><strong>▶ Watch / Download 1080p Cinema Trailer (MP4 · 10.3 MB)</strong></a>
+    &nbsp;·&nbsp;
+    <a href="https://github.com/abc181w012-hue/yu-control/releases/tag/v0.8.0"><strong>v0.8.0 Release Assets</strong></a>
+  </p>
+</div>
+
+---
+
 ## Why Rebuild? — Four Real Walls in Desktop GUI Agents
 
 Most open-source GUI agents and Skydive clones remain "Python glue + Electron wrapper + send screenshots to cloud and guess coordinates." In real Windows production workflows, they immediately hit four walls:

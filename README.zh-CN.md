@@ -25,6 +25,21 @@
 
 ---
 
+## 官方 v0.8.0 电影级发布会宣传片（1080p · 40s）
+
+<div align="center">
+  <a href="https://github.com/abc181w012-hue/yu-control/releases/download/v0.8.0/yu-control-v0.8.0-cinema-trailer.mp4" title="点击观看 yu-control v0.8.0 电影级发布会宣传片（1080p）">
+    <img src="assets/yu-control-cinema-poster.jpg" width="92%" alt="yu-control v0.8.0 电影级发布会宣传片 — 点击观看 1080p 高清 MP4" />
+  </a>
+  <p>
+    <a href="https://github.com/abc181w012-hue/yu-control/releases/download/v0.8.0/yu-control-v0.8.0-cinema-trailer.mp4"><strong>▶ 立即观看 / 下载 1080p 电影级宣传片（MP4 · 10.3 MB）</strong></a>
+    &nbsp;·&nbsp;
+    <a href="https://github.com/abc181w012-hue/yu-control/releases/tag/v0.8.0"><strong>v0.8.0 发布页与安装包</strong></a>
+  </p>
+</div>
+
+---
+
 ## 为什么重构？— 桌面智能体的四个真问题
 
 市面上的开源 GUI Agent / Skydive 复刻大多停留在「Python 胶水 + Electron 套壳 + 截图发云端盲猜坐标」的演示阶段，在真实 Windows 生产环境下会立刻撞上四堵墙：
