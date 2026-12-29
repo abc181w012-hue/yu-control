@@ -112,6 +112,9 @@ class SharedKVCacheMemory32K:
     def needs_prefill(self) -> bool:
         return self._needs_prefill
 
+    def clear_needs_prefill(self) -> None:
+        self._needs_prefill = False
+
     def mark_prefilled(self, elapsed_ms: float) -> None:
         self._needs_prefill = False
         self._prefill_count += 1

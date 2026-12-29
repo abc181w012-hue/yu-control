@@ -92,6 +92,7 @@ class EngineEvent:
         "asr.final",
         "frame.captured",
         "input.accepted",
+        "input.queued",
         "task.started",
         "action.emit",
         "action.result",

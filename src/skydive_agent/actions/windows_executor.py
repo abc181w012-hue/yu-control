@@ -65,6 +65,8 @@ DIB_RGB_COLORS = 0
 BI_RGB = 0
 
 WHEEL_DELTA = 120
+CF_UNICODETEXT = 13
+GMEM_MOVEABLE = 0x0002
 
 WINDOWS_VK: dict[str, int] = {
     "backspace": 0x08,
@@ -1102,6 +1104,130 @@ def _resolve_windows_app_target(raw_name: str, mapped: str) -> str | None:
     return None
 
 
+def should_use_clipboard_paste(text: str) -> bool:
+    """Route CJK/non-ASCII, multiline, or >12-char text via Win32 CF_UNICODETEXT clipboard paste;
+    keep short pure-ASCII inputs (e.g. Calculator `240-65`) on direct SendInput."""
+    if not text:
+        return False
+    return len(text) > 12 or "\n" in text or "\r" in text or any(ord(ch) >= 128 for ch in text)
+
+
+def _open_win32_clipboard(retries: int = 5) -> bool:
+    if sys.platform != "win32":
+        return False
+    try:
+        windll = getattr(ctypes, "windll", None)
+        u32 = getattr(windll, "user32", None)
+        k32 = getattr(windll, "kernel32", None)
+        if (
+            u32 is None
+            or k32 is None
+            or not callable(getattr(u32, "OpenClipboard", None))
+            or not callable(getattr(u32, "SetClipboardData", None))
+            or not callable(getattr(k32, "GlobalAlloc", None))
+        ):
+            return False
+        u32.OpenClipboard.argtypes = [ctypes.c_void_p]
+        u32.OpenClipboard.restype = ctypes.c_int
+        for _ in range(max(1, retries)):
+            if u32.OpenClipboard(None):
+                return True
+            time.sleep(0.01)
+    except Exception:
+        return False
+    return False
+
+
+def _read_win32_clipboard_text() -> str | None:
+    if not _open_win32_clipboard():
+        return None
+    u32 = ctypes.windll.user32  # type: ignore[attr-defined]
+    k32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    try:
+        u32.GetClipboardData.argtypes = [ctypes.c_uint]
+        u32.GetClipboardData.restype = ctypes.c_void_p
+        u32.CloseClipboard.argtypes = []
+        u32.CloseClipboard.restype = ctypes.c_int
+        k32.GlobalLock.argtypes = [ctypes.c_void_p]
+        k32.GlobalLock.restype = ctypes.c_void_p
+        k32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+        k32.GlobalUnlock.restype = ctypes.c_int
+        handle = u32.GetClipboardData(CF_UNICODETEXT)
+        if not handle:
+            return None
+        ptr = k32.GlobalLock(handle)
+        if not ptr:
+            return None
+        try:
+            return ctypes.wstring_at(ptr)
+        finally:
+            k32.GlobalUnlock(handle)
+    except Exception:
+        return None
+    finally:
+        try:
+            u32.CloseClipboard()
+        except Exception:
+            pass
+
+
+def _write_win32_clipboard_text(text: str) -> bool:
+    if not _open_win32_clipboard():
+        return False
+    u32 = ctypes.windll.user32  # type: ignore[attr-defined]
+    k32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    hmem = None
+    try:
+        u32.EmptyClipboard.argtypes = []
+        u32.EmptyClipboard.restype = ctypes.c_int
+        u32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+        u32.SetClipboardData.restype = ctypes.c_void_p
+        u32.CloseClipboard.argtypes = []
+        u32.CloseClipboard.restype = ctypes.c_int
+        k32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+        k32.GlobalAlloc.restype = ctypes.c_void_p
+        k32.GlobalLock.argtypes = [ctypes.c_void_p]
+        k32.GlobalLock.restype = ctypes.c_void_p
+        k32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+        k32.GlobalUnlock.restype = ctypes.c_int
+        k32.GlobalFree.argtypes = [ctypes.c_void_p]
+        k32.GlobalFree.restype = ctypes.c_void_p
+        if not u32.EmptyClipboard():
+            return False
+        raw_utf16 = text.encode("utf-16-le") + b"\x00\x00"
+        hmem = k32.GlobalAlloc(GMEM_MOVEABLE, len(raw_utf16))
+        if not hmem:
+            return False
+        ptr = k32.GlobalLock(hmem)
+        if not ptr:
+            k32.GlobalFree(hmem)
+            hmem = None
+            return False
+        try:
+            ctypes.memmove(ptr, raw_utf16, len(raw_utf16))
+        finally:
+            k32.GlobalUnlock(hmem)
+        if not u32.SetClipboardData(CF_UNICODETEXT, hmem):
+            k32.GlobalFree(hmem)
+            hmem = None
+            return False
+        # Ownership transfers to Windows clipboard on success
+        hmem = None
+        return True
+    except Exception:
+        if hmem:
+            try:
+                k32.GlobalFree(hmem)
+            except Exception:
+                pass
+        return False
+    finally:
+        try:
+            u32.CloseClipboard()
+        except Exception:
+            pass
+
+
 class WindowsExecutor:
     """Real Windows 10/11 desktop executor via Win32 `SendInput`."""
 
@@ -1185,6 +1311,31 @@ class WindowsExecutor:
                 )
                 events.extend((down, up))
         return events
+
+    def _paste_text_via_clipboard(self, text: str) -> bool:
+        """Paste Unicode text via Win32 CF_UNICODETEXT + atomic Ctrl+V, preserving prior clipboard text."""
+        saved = _read_win32_clipboard_text()
+        normalized = text.replace("\r\n", "\n").replace("\n", "\r\n")
+        if not _write_win32_clipboard_text(normalized):
+            return False
+        time.sleep(0.012)
+        try:
+            self._send_inputs([self._vk_input(0x11, up=False)])
+            time.sleep(0.025)
+            try:
+                self._send_inputs([self._vk_input(ord("V"), up=False)])
+                time.sleep(0.03)
+                self._send_inputs([self._vk_input(ord("V"), up=True)])
+                time.sleep(0.015)
+            finally:
+                self._send_inputs([self._vk_input(0x11, up=True)])
+            time.sleep(0.045)
+            return True
+        except Exception:
+            return False
+        finally:
+            if saved is not None:
+                _write_win32_clipboard_text(saved)
 
     def _move_abs(self, px: int, py: int) -> None:
         ax, ay = normalize_to_win32_absolute(px, py, get_windows_virtual_bounds())
@@ -1359,6 +1510,11 @@ class WindowsExecutor:
         if verb == "type":
             _guard_uipi(None, None)
             text = str(cmd.args.get("text", ""))
+            if not text:
+                return
+            if sys.platform == "win32" and should_use_clipboard_paste(text):
+                if self._paste_text_via_clipboard(text):
+                    return
             events = self._unicode_inputs(text)
             # Chunk into batches of 64 events so large text pastes never overflow UIPI input queue
             for idx in range(0, len(events), 64):

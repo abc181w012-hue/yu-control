@@ -441,7 +441,7 @@ class SkydiveAppSession:
         try:
             if ev.type == "task.started":
                 self._step_fast_said = False
-                if ev.data.get("source") == "screen_watch":
+                if ev.data.get("source") == "screen_watch" or self._active_task_id is None:
                     self._task_serial += 1
                     tid = str(self._task_serial)
                     self._active_task_id = tid
@@ -585,6 +585,22 @@ class SkydiveAppSession:
                 pass
         if source != "voice":
             self._pending_asr_elapsed_ms = None
+        # Phase 2 (#5): while a task is actively running, explicit stop/revoke cancels immediately,
+        # whereas normal follow-up commands queue behind the active task instead of aborting it.
+        if (
+            getattr(self.runtime, "_state", "idle") == "running"
+            and bool(getattr(self.runtime.cfg.agent, "queue_commands_while_running", True))
+        ):
+            if self.runtime.is_pure_stop_command(goal):
+                await self.runtime.stop_current(reason="voice_revoke")
+                await self._close_active_tasks("stopped", outcome="cancelled", reason="voice_revoke")
+                await self.set_label("Listening" if self.live_on else "Idle")
+                return
+            q_res = await self.runtime.submit_text(goal, source=source, wait=False)
+            if q_res.get("status") == "queued":
+                depth = int(q_res.get("queue_depth") or 1)
+                self.append_task_note(f"已排队 (#{depth}): {goal[:60]}")
+                return
         # Stop any previous active task/watch FIRST so its `task.stopped` closes the OLD task_id, not the new one!
         if not self.runtime.is_idle:
             await self.runtime.stop_current(reason="superseded_by_new_input")

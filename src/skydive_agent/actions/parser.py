@@ -579,3 +579,101 @@ def match_instant_partial_prep(partial_text: str, *, target: str | None = None) 
         if pat.search(text):
             return ActionCommand(verb="open_app", args={"text": app}, raw=f'open_app "{app}"')
     return None
+
+
+_FAST_LANE_COMPOUND_RE = re.compile(
+    r"(?:然后|接着|之后|再|并且|顺便|并|帮我查|(?<!谷歌)搜索|搜一下|查一下|输入|写入|写|计算(?!器)|算一下|算出|"
+    r"发送|发给|点击|点一下|选择|勾选|提交|填写|清空|删掉|删除|撤回消息|"
+    r"and\s+then|\bthen\b|after\s+that|search\s+for|\btype\b|\bclick\b|\bcalculate\b|\bwrite\b)",
+    re.IGNORECASE,
+)
+_FAST_LANE_QUESTION_RE = re.compile(r"(?:怎么|为什么|是什么|能不能|可以吗|吗[?？]?$|[?？]$)")
+_FAST_LANE_PREFIX_RE = re.compile(
+    r"^(?:(?:鱼鱼|小鱼|助手|hi|hey|请|帮我|帮忙|麻烦|可以|把|帮|先)[,，、\s]*)*",
+    re.IGNORECASE,
+)
+_FAST_LANE_SUFFIX_RE = re.compile(r"(?:一下|吧|哦|呀|呢|啦|好了|窗口|页面|软件|应用|please)?[\s。.!！~～]*$", re.IGNORECASE)
+
+
+def _make_fast_key_cmd(spec: str, *, target_norm: str) -> ActionCommand:
+    if "+" in spec:
+        keys = [k.strip().lower() for k in spec.split("+") if k.strip()]
+        if target_norm == "macos":
+            keys = ["cmd" if k == "ctrl" else k for k in keys]
+        raw = f"hotkey {'+'.join(keys)}"
+        return ActionCommand(verb="hotkey", args={"keys": keys}, raw=raw)
+    k = spec.strip().lower()
+    return ActionCommand(verb="press", args={"keys": [k]}, raw=f"press {k}")
+
+
+_FAST_LANE_KEY_RULES: tuple[tuple[re.Pattern[str], str, bool], ...] = (
+    # (fullmatch regex on stripped core phrase, key spec, windows_only)
+    (re.compile(r"^(?:静音|取消静音|声音静音|开静音|关静音|mute|unmute)$", re.I), "volume_mute", False),
+    (re.compile(r"^(?:音量调大|调大音量|声音调大|调大声音|音量大一点|大声一点|大声点|声音大一点|加大音量|提高音量|volume\s+up|louder)$", re.I), "volume_up", False),
+    (re.compile(r"^(?:音量调小|调小音量|声音调小|调小声音|音量小一点|小声一点|小声点|声音小一点|减小音量|降低音量|volume\s+down|quieter)$", re.I), "volume_down", False),
+    (re.compile(r"^(?:暂停播放|继续播放|播放暂停|暂停音乐|继续播|暂停视频|继续播放视频|play\s*pause|pause\s+music|resume\s+music)$", re.I), "media_play_pause", False),
+    (re.compile(r"^(?:下一首|下一曲|切歌|切下一首|next\s+track|next\s+song)$", re.I), "media_next", False),
+    (re.compile(r"^(?:上一首|上一曲|上一首歌|previous\s+track|prev\s+song)$", re.I), "media_prev", False),
+    (re.compile(r"^(?:复制|copy)$", re.I), "ctrl+c", False),
+    (re.compile(r"^(?:粘贴|paste)$", re.I), "ctrl+v", False),
+    (re.compile(r"^(?:撤销|撤回上一步|undo)$", re.I), "ctrl+z", False),
+    (re.compile(r"^(?:重做|恢复撤销|redo)$", re.I), "ctrl+y", False),
+    (re.compile(r"^(?:保存|保存文件|save|save\s+file)$", re.I), "ctrl+s", False),
+    (re.compile(r"^(?:全选|全部选中|select\s+all)$", re.I), "ctrl+a", False),
+    (re.compile(r"^(?:刷新|refresh|reload)$", re.I), "f5", False),
+    (re.compile(r"^(?:关闭当前标签页|关闭标签页|关掉标签页|关标签页|close\s+tab)$", re.I), "ctrl+w", False),
+    (re.compile(r"^(?:恢复关闭的标签页|重新打开标签页|reopen\s+tab)$", re.I), "ctrl+shift+t", False),
+    (re.compile(r"^(?:切换窗口|切到上一个窗口|switch\s+window|alt\s+tab)$", re.I), "alt+tab", False),
+    (re.compile(r"^(?:回到桌面|显示桌面|返回桌面|show\s+desktop)$", re.I), "win+d", True),
+    (re.compile(r"^(?:截个图|系统截图|打开截图|截图工具|snip\s+screenshot)$", re.I), "win+shift+s", True),
+    (re.compile(r"^(?:往下滑|向下滑|往下滚|向下滚|往下翻|向下翻|下一页|scroll\s+down|page\s+down)$", re.I), "pagedown", False),
+    (re.compile(r"^(?:往上滑|向上滑|往上滚|向上滚|往上翻|向上翻|上一页|scroll\s+up|page\s+up)$", re.I), "pageup", False),
+    (re.compile(r"^(?:回到顶部|翻到顶部|最上面|scroll\s+to\s+top)$", re.I), "ctrl+home", False),
+    (re.compile(r"^(?:翻到底部|滑到底部|最下面|scroll\s+to\s+bottom)$", re.I), "ctrl+end", False),
+)
+
+
+def match_local_fast_lane(text: str, *, target: str | None = None) -> list[ActionCommand] | None:
+    """Zero-LLM deterministic fast-lane for unambiguous standalone desktop commands.
+
+    Strictly rejects compound/multi-step instructions, questions, and long requests so complex
+    tasks always route through the Vision LLM without false interception.
+    """
+    raw = (text or "").strip()
+    if not raw or len(raw) > 36:
+        return None
+    if clear := match_instant_clear(raw):
+        return [clear]
+    if _FAST_LANE_QUESTION_RE.search(raw) or _FAST_LANE_COMPOUND_RE.search(raw):
+        return None
+
+    target_norm = _resolve_instant_target(target)
+    core = _FAST_LANE_PREFIX_RE.sub("", raw)
+    core = _FAST_LANE_SUFFIX_RE.sub("", core).strip()
+    if not core:
+        return None
+
+    for pat, key_spec, win_only in _FAST_LANE_KEY_RULES:
+        if win_only and target_norm != "windows":
+            continue
+        if pat.fullmatch(core):
+            if target_norm == "macos" and key_spec == "f5":
+                return [_make_fast_key_cmd("cmd+r", target_norm=target_norm)]
+            return [_make_fast_key_cmd(key_spec, target_norm=target_norm)]
+
+    # Standalone open app / open site (must leave zero residual text after verb + target)
+    if not _DESTRUCTIVE_PARTIAL_RE.search(core):
+        m_open = _OPEN_VERB_RE.match(core)
+        if m_open:
+            rest = core[m_open.end() :].strip()
+            rest = _FAST_LANE_SUFFIX_RE.sub("", rest).strip()
+            if rest:
+                for pat, url in _INSTANT_SITES:
+                    m_site = pat.fullmatch(rest)
+                    if m_site:
+                        return [ActionCommand(verb="open_url", args={"text": url}, raw=f'open_url "{url}"')]
+                for pat, app in _INSTANT_APPS_BY_TARGET[target_norm]:
+                    m_app = pat.fullmatch(rest)
+                    if m_app:
+                        return [ActionCommand(verb="open_app", args={"text": app}, raw=f'open_app "{app}"')]
+    return None

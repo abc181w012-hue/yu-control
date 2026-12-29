@@ -7,6 +7,7 @@ c) Shared 32K KV-cache memory (immutable system prompt + append-only timestamped
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import math
 import re
 import inspect
@@ -25,7 +26,13 @@ from ..actions.executor import (
     make_platform_executor,
     normalize_device_target,
 )
-from ..actions.parser import LineActionParser, match_instant_clear, match_instant_partial_prep, parse_action_line
+from ..actions.parser import (
+    LineActionParser,
+    match_instant_clear,
+    match_instant_partial_prep,
+    match_local_fast_lane,
+    parse_action_line,
+)
 from ..audio.asr import FastASR, make_asr
 from ..audio.vad import StreamingVAD, make_vad
 from ..config import AppConfig
@@ -55,6 +62,10 @@ _OVERLAY_VERBS = frozenset({"pen", "marker", "label", "caption", "clear"})
 _NON_GUI_TRAJECTORY_VERBS = _OVERLAY_VERBS | frozenset({
     "done", "noop", "say", "look", "wait", "escalate", "clear",
 })
+_PURE_STOP_COMMAND_RE = re.compile(
+    r"^(?:(?:鱼鱼|小鱼|助手)[,，、\s]*)?(?:停|停一下|停下|停止|别动|别点了|别点|不要动|取消|算了|先别动|stop|cancel|abort)[\s。.!！~～]*$",
+    re.IGNORECASE,
+)
 _EARLY_PARTIAL_SAFE_VERBS = _OVERLAY_VERBS | frozenset({
     "say", "open_app", "open_url", "wait", "noop",
 })
@@ -137,6 +148,8 @@ class SkyDiveRuntime:
         self.last_action_finished_at: float = 0.0
         self._pending_partial_text: str | None = None
         self._partial_requeue_task: asyncio.Task[Any] | None = None
+        self._command_queue: deque[tuple[str, str]] = deque(maxlen=8)
+        self._queue_drain_task: asyncio.Task[Any] | None = None
         self._early_instant_history: set[str] = set()
         self._last_visual_seq_seen: int = -1
         self._live_stream_notes: list[str] = []
@@ -658,8 +671,12 @@ class SkyDiveRuntime:
             await asyncio.gather(task, return_exceptions=True)
         self._active_task = None
         self._current_goal = None
-        if reason in ("user_esc", "user_stop") or reason.startswith("nack:"):
+        if reason in ("user_esc", "user_stop", "shutdown") or reason.startswith(("nack:", "revoked", "voice_revoke")):
             self._active_watch_items.clear()
+            self._command_queue.clear()
+            if self._queue_drain_task is not None and not self._queue_drain_task.done():
+                self._queue_drain_task.cancel()
+                self._queue_drain_task = None
         self._state = "idle"
         self._cancel_event.clear()
         self.last_action_finished_at = time.monotonic()
@@ -672,16 +689,46 @@ class SkyDiveRuntime:
             self.memory.append_assistant("Understood — stopped and will not resume the cancelled task.", tag="user_cancelled_ack")
         await self._emit("task.stopped", reason=reason)
 
+    @staticmethod
+    def is_pure_stop_command(text: str) -> bool:
+        """True only for explicit standalone abort/cancel utterances (never media pause/play)."""
+        return bool(_PURE_STOP_COMMAND_RE.fullmatch((text or "").strip()))
+
+    @property
+    def queued_command_count(self) -> int:
+        return len(self._command_queue)
+
     async def submit_text(
         self,
         text: str,
         *,
         source: str = "text",
         wait: bool = True,
+        interrupt: bool | None = None,
     ) -> dict[str, Any]:
         goal = text.strip()
         if not goal:
             raise ValueError("empty input text")
+
+        active_running = (
+            self._active_task is not None
+            and not self._active_task.done()
+            and self._state == "running"
+        )
+        if active_running:
+            if self.is_pure_stop_command(goal):
+                await self.stop_current(reason="voice_revoke")
+                return {"status": "stopped", "goal": goal, "source": source, "reason": "voice_revoke"}
+            if (
+                self.cfg.agent.queue_commands_while_running
+                and interrupt is not True
+                and not wait
+            ):
+                self._command_queue.append((goal, source))
+                depth = len(self._command_queue)
+                print(f"[QUEUE] Queued follow-up command (#{depth}): {goal!r}", flush=True)
+                await self._emit("input.queued", source=source, text=goal, queue_depth=depth)
+                return {"status": "queued", "goal": goal, "source": source, "queue_depth": depth}
 
         if self._prefill_task is not None and not self._prefill_task.done():
             self._prefill_task.cancel()
@@ -829,13 +876,19 @@ class SkyDiveRuntime:
             return
         if not hasattr(self.llm, "prefill_cache"):
             return
+        if getattr(self.llm, "supports_prefill_cache", True) is False:
+            self.memory.clear_needs_prefill()
+            return
         if self._prefill_task is not None and not self._prefill_task.done():
             return
 
         async def _run_prefill() -> None:
             try:
                 msgs = self.memory.messages()
-                elapsed_ms = await self.llm.prefill_cache(msgs)  # type: ignore[attr-defined]
+                elapsed_ms = float(await self.llm.prefill_cache(msgs) or 0.0)  # type: ignore[attr-defined]
+                if elapsed_ms <= 0.0:
+                    self.memory.clear_needs_prefill()
+                    return
                 self.memory.mark_prefilled(elapsed_ms)
                 st = self.memory.stats()
                 print(
@@ -847,7 +900,8 @@ class SkyDiveRuntime:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                print(f"[PREFILL WARN] {exc}", flush=True)
+                err_msg = f"{type(exc).__name__}: {exc}" if str(exc).strip() else type(exc).__name__
+                print(f"[PREFILL WARN] {err_msg}", flush=True)
 
         self._prefill_task = asyncio.create_task(_run_prefill())
 
@@ -989,122 +1043,171 @@ class SkyDiveRuntime:
                         flush=True,
                     )
 
-        if not proactive_watch and not early_partial:
-            self._tasks_processed += 1
-            self._user_request_count += 1
-            await self._emit("task.started", goal=goal, source=source)
+        final_status = "max_steps"
+        acted_any = (not proactive_watch) and (not early_partial)
+        pending_traj_tasks: list[asyncio.Task[Any]] = []
+        step = 0
+        all_steps: list[dict[str, Any]] = []
+        try:
+            if not proactive_watch and not early_partial:
+                self._tasks_processed += 1
+                self._user_request_count += 1
+                await self._emit("task.started", goal=goal, source=source)
 
-        # Phase 3: zero-VLM replay when a recurring deterministic macro matches
-        if (
-            self.cfg.agent.macro_replay_enabled
-            and not proactive_watch
-            and not early_partial
-            and not instant_clear
-        ):
-            matched_macro = self.macro_store.match(goal)
-            if matched_macro is not None:
-                replay_cmds = self.macro_store.parse_commands(matched_macro)
-                if replay_cmds:
-                    replay_results: list[ActionResult] = []
-                    replay_ok = True
-                    for cmd in replay_cmds:
+            # Phase 2 (#5): zero-LLM deterministic local fast-lane for standalone unambiguous commands
+            if (
+                self.cfg.agent.local_fast_lane_enabled
+                and not proactive_watch
+                and not early_partial
+                and not instant_clear
+            ):
+                fast_cmds = match_local_fast_lane(goal, target=self._resolved_target())
+                if fast_cmds:
+                    fast_results: list[ActionResult] = []
+                    fast_ok = True
+                    for cmd in fast_cmds:
                         if self._cancel_event.is_set():
-                            replay_ok = False
+                            fast_ok = False
                             break
                         await self._emit("action.emit", step=1, raw=cmd.raw, verb=cmd.verb, args=cmd.args)
                         res = await self.pipeline.execution.execute_command(self.executor, cmd, self._latest_frame)
-                        replay_results.append(res)
+                        fast_results.append(res)
                         await self._emit("action.result", step=1, **res.to_dict())
                         if not res.ok:
-                            replay_ok = False
+                            fast_ok = False
                             break
-                    if replay_ok:
-                        self.macro_store.record_success(goal, replay_results)
-                        await self._emit("task.completed", status="completed", goal=goal, total_steps=1)
+                    if fast_ok:
+                        raw_summary = "\n".join(c.raw for c in fast_cmds)
+                        self.history.log_actions(1, raw_summary, fast_results)
+                        evicted = self.memory.append_user(
+                            f"[MODE: FAST_LANE]\nUser request: {goal}",
+                            frame=None,
+                            tag="local_fast_lane",
+                        )
+                        if evicted:
+                            st = self.memory.stats()
+                            self.history.log_eviction(st["evicted_turns"], st["kept_turns"], st["estimated_tokens"])
+                        self.memory.append_assistant(raw_summary, tag="local_fast_lane_reply")
+                        final_status = "completed"
+                        print(f"[FAST LANE] 0-LLM executed {raw_summary!r} for {goal!r}", flush=True)
+                        await self._emit("task.completed", status="completed", goal=goal, total_steps=1, fast_lane=True)
                         return {
                             "status": "completed",
                             "goal": goal,
                             "total_steps": 1,
-                            "replayed_macro": True,
+                            "fast_lane": True,
                             "history_file": str(self.history.history_path),
-                            "steps": [{"step": 1, "actions": [r.to_dict() for r in replay_results]}],
+                            "steps": [{"step": 1, "actions": [r.to_dict() for r in fast_results]}],
                             "last_reflection": None,
                             "context": self.memory.stats(),
                         }
-                    self.macro_store.record_failure(matched_macro.goal_key)
 
-        # Capture/prepare initial screenshot for this turn
-        if instant_clear:
-            initial_frame = None
-        elif proactive_watch and watch_frame is not None:
-            compact = self._downscale_frame(watch_frame, self.cfg.agent.watch_max_edge)
-            self._frame_seq += 1
-            compact = ScreenFrame(
-                jpeg_bytes=compact.jpeg_bytes,
-                width=compact.width,
-                height=compact.height,
-                seq=self._frame_seq,
-                ts=compact.ts,
-                mime_type=compact.mime_type,
-            )
-            initial_frame = self.history.save_frame(compact, label="watch")
-            self._latest_frame = initial_frame
-        elif early_partial:
-            # Reuse the fresh cached frame (< 3.0s old) for zero synchronous capture latency and 100% KV-cache hit!
-            # Only refresh when no frame exists yet or the cached frame is stale.
-            fresh_needed = (
-                self._latest_frame is None
-                or (time.time() - self._latest_frame.ts) >= 3.0
-            )
-            initial_frame = self._latest_frame if not fresh_needed else await asyncio.to_thread(self._capture_if_enabled, "initial")
-        elif self._frame_provider is not None or self.cfg.agent.auto_capture_screen or self._latest_frame is None:
-            # If the user just had a fresh frame recorded (< 2.0s ago, e.g. from partial speech or live stream)
-            # and the screen has NOT visually changed, reuse it to hit 100% KV cache without re-uploading a 200KB JPEG.
+            # Phase 3: zero-VLM replay when a recurring deterministic macro matches
             if (
-                source == "voice"
-                and self._latest_frame is not None
-                and self._last_visual_seq_seen == self._latest_frame.seq
-                and (time.time() - self._latest_frame.ts) < 2.0
-                and self._frame_provider is not None
+                self.cfg.agent.macro_replay_enabled
+                and not proactive_watch
+                and not early_partial
+                and not instant_clear
             ):
-                cand = await asyncio.to_thread(self._frame_provider, self._frame_seq + 1)
-                if cand is not None and self._visual_diff_ratio(self._latest_frame.jpeg_bytes, cand.jpeg_bytes) < 0.015:
-                    initial_frame = self._latest_frame
+                matched_macro = self.macro_store.match(goal)
+                if matched_macro is not None:
+                    replay_cmds = self.macro_store.parse_commands(matched_macro)
+                    if replay_cmds:
+                        replay_results: list[ActionResult] = []
+                        replay_ok = True
+                        for cmd in replay_cmds:
+                            if self._cancel_event.is_set():
+                                replay_ok = False
+                                break
+                            await self._emit("action.emit", step=1, raw=cmd.raw, verb=cmd.verb, args=cmd.args)
+                            res = await self.pipeline.execution.execute_command(self.executor, cmd, self._latest_frame)
+                            replay_results.append(res)
+                            await self._emit("action.result", step=1, **res.to_dict())
+                            if not res.ok:
+                                replay_ok = False
+                                break
+                        if replay_ok:
+                            final_status = "completed"
+                            self.macro_store.record_success(goal, replay_results)
+                            await self._emit("task.completed", status="completed", goal=goal, total_steps=1)
+                            return {
+                                "status": "completed",
+                                "goal": goal,
+                                "total_steps": 1,
+                                "replayed_macro": True,
+                                "history_file": str(self.history.history_path),
+                                "steps": [{"step": 1, "actions": [r.to_dict() for r in replay_results]}],
+                                "last_reflection": None,
+                                "context": self.memory.stats(),
+                            }
+                        self.macro_store.record_failure(matched_macro.goal_key)
+
+            # Capture/prepare initial screenshot for this turn
+            if instant_clear:
+                initial_frame = None
+            elif proactive_watch and watch_frame is not None:
+                compact = self._downscale_frame(watch_frame, self.cfg.agent.watch_max_edge)
+                self._frame_seq += 1
+                compact = ScreenFrame(
+                    jpeg_bytes=compact.jpeg_bytes,
+                    width=compact.width,
+                    height=compact.height,
+                    seq=self._frame_seq,
+                    ts=compact.ts,
+                    mime_type=compact.mime_type,
+                )
+                initial_frame = self.history.save_frame(compact, label="watch")
+                self._latest_frame = initial_frame
+            elif early_partial:
+                # Reuse the fresh cached frame (< 3.0s old) for zero synchronous capture latency and 100% KV-cache hit!
+                # Only refresh when no frame exists yet or the cached frame is stale.
+                fresh_needed = (
+                    self._latest_frame is None
+                    or (time.time() - self._latest_frame.ts) >= 3.0
+                )
+                initial_frame = self._latest_frame if not fresh_needed else await asyncio.to_thread(self._capture_if_enabled, "initial")
+            elif self._frame_provider is not None or self.cfg.agent.auto_capture_screen or self._latest_frame is None:
+                # If the user just had a fresh frame recorded (< 2.0s ago, e.g. from partial speech or live stream)
+                # and the screen has NOT visually changed, reuse it to hit 100% KV cache without re-uploading a 200KB JPEG.
+                if (
+                    source == "voice"
+                    and self._latest_frame is not None
+                    and self._last_visual_seq_seen == self._latest_frame.seq
+                    and (time.time() - self._latest_frame.ts) < 2.0
+                    and self._frame_provider is not None
+                ):
+                    cand = await asyncio.to_thread(self._frame_provider, self._frame_seq + 1)
+                    if cand is not None and self._visual_diff_ratio(self._latest_frame.jpeg_bytes, cand.jpeg_bytes) < 0.015:
+                        initial_frame = self._latest_frame
+                    else:
+                        initial_frame = await asyncio.to_thread(self._capture_if_enabled, "initial")
                 else:
                     initial_frame = await asyncio.to_thread(self._capture_if_enabled, "initial")
             else:
-                initial_frame = await asyncio.to_thread(self._capture_if_enabled, "initial")
-        else:
-            initial_frame = self._latest_frame
+                initial_frame = self._latest_frame
 
-        step = 0
-        burst_steps = 0
-        all_steps: list[dict[str, Any]] = []
-        burst_action_results: list[ActionResult] = []
-        any_gui_executed_in_task = False
-        any_overlay_executed_in_task = False
-        active_plan = ""
-        recalled_history = ""
-        pending_fast_frame: ScreenFrame | None = None
-        pending_roi_frame: ScreenFrame | None = None
-        pending_roi_box: tuple[int, int, int, int] | None = None
-        pending_fast_summary = ""
-        post_action_stale_note = ""
-        recent_signatures: list[str] = []
-        consecutive_waits = 0
-        from_reflect = False
-        force_vision_next = False
-        post_think_frames: list[ScreenFrame] = []
-        final_status = "max_steps"
-        acted_any = (not proactive_watch) and (not early_partial)
-        all_executed_results: list[ActionResult] = []
-        pending_traj_tasks: list[asyncio.Task[Any]] = []
-        last_clean_frame: ScreenFrame | None = initial_frame
+            burst_steps = 0
+            burst_action_results: list[ActionResult] = []
+            any_gui_executed_in_task = False
+            any_overlay_executed_in_task = False
+            active_plan = ""
+            recalled_history = ""
+            pending_fast_frame: ScreenFrame | None = None
+            pending_roi_frame: ScreenFrame | None = None
+            pending_roi_box: tuple[int, int, int, int] | None = None
+            pending_fast_summary = ""
+            post_action_stale_note = ""
+            recent_signatures: list[str] = []
+            consecutive_waits = 0
+            from_reflect = False
+            force_vision_next = False
+            post_think_frames: list[ScreenFrame] = []
+            all_executed_results: list[ActionResult] = []
+            last_clean_frame: ScreenFrame | None = initial_frame
 
-        def _detect_cycle(sigs: list[str]) -> int:
-            return self.pipeline.planner.detect_cycle(sigs)
+            def _detect_cycle(sigs: list[str]) -> int:
+                return self.pipeline.planner.detect_cycle(sigs)
 
-        try:
             while step < self.cfg.agent.max_steps_per_task:
                 if self._cancel_event.is_set():
                     final_status = "stopped"
@@ -2191,7 +2294,20 @@ class SkyDiveRuntime:
             }
         finally:
             if pending_traj_tasks:
-                await asyncio.gather(*pending_traj_tasks, return_exceptions=True)
+                if self._cancel_event.is_set():
+                    for t in pending_traj_tasks:
+                        if not t.done():
+                            t.cancel()
+                else:
+                    try:
+                        await asyncio.wait_for(
+                            asyncio.gather(*pending_traj_tasks, return_exceptions=True),
+                            timeout=2.0,
+                        )
+                    except (TimeoutError, asyncio.CancelledError):
+                        for t in pending_traj_tasks:
+                            if not t.done():
+                                t.cancel()
             if acted_any:
                 self.last_action_finished_at = time.monotonic()
             self._state = "idle"
@@ -2200,15 +2316,31 @@ class SkyDiveRuntime:
             if early_partial and queued and not self._cancel_event.is_set():
                 self._pending_partial_text = None
                 self._partial_requeue_task = asyncio.create_task(self.submit_partial_speech(queued, wait=False))
+            elif (
+                final_status != "stopped"
+                and not early_partial
+                and not proactive_watch
+                and not self._cancel_event.is_set()
+                and self._command_queue
+            ):
+                next_goal, next_source = self._command_queue.popleft()
+                self._queue_drain_task = asyncio.create_task(
+                    self.submit_text(next_goal, source=next_source, wait=False)
+                )
 
     async def aclose(self) -> None:
-        self.latent_verifier.unload()
-        self.latent_predictor.unload()
+        self._command_queue.clear()
+        if self._queue_drain_task is not None and not self._queue_drain_task.done():
+            self._queue_drain_task.cancel()
+            await asyncio.gather(self._queue_drain_task, return_exceptions=True)
+            self._queue_drain_task = None
         if self._prefill_task is not None and not self._prefill_task.done():
             self._prefill_task.cancel()
             await asyncio.gather(self._prefill_task, return_exceptions=True)
             self._prefill_task = None
         await self.stop_current(reason="shutdown")
+        self.latent_verifier.unload()
+        self.latent_predictor.unload()
         if self._owns_llm:
             if hasattr(self.llm, "aclose"):
                 await self.llm.aclose()

@@ -948,6 +948,11 @@ class UnifiedDualModeLLM:
         except Exception:
             return None
 
+    @property
+    def supports_prefill_cache(self) -> bool:
+        """Anthropic endpoints warm prompt cache automatically via cache_control breakpoints; skip dummy [PREFILL]."""
+        return not self._is_anthropic_endpoint()
+
     async def prefill_cache(self, messages: list[dict[str, Any]]) -> float:
         """Warm-up prefill request (max_tokens=1) to populate GPU KV cache after a window rollover.
 

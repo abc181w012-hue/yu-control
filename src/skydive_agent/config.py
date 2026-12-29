@@ -188,6 +188,9 @@ class AgentConfig:
     second_look_timeout_ms: int = 900
     prompt_profile: str = "full"  # "full" | "compact"
     perception_tier: str = "always_vision"  # "always_vision" | "auto" (tree-only intermediate steps when UIA/OCR rich)
+    # Phase 2: zero-LLM deterministic local fast-lane & non-destructive command queueing while running
+    local_fast_lane_enabled: bool = False
+    queue_commands_while_running: bool = True
     latent_verify_enabled: bool = True
     latent_verify_skip_reflector: bool = False
     latent_model_path: str = ""

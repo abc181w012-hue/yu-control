@@ -92,6 +92,8 @@ second_look_enabled = true
 second_look_timeout_ms = 900
 prompt_profile = "compact"  # "compact" trims unused watch/partial/art instructions & keeps docs aligned
 perception_tier = "auto"  # "auto" skips redundant screenshots on intermediate UIA-rich steps; emit `look` anytime
+local_fast_lane_enabled = true  # 0-LLM deterministic fast-lane for unambiguous standalone commands (open app/site, volume/media, single hotkeys, scroll)
+queue_commands_while_running = true  # queue follow-up commands while a task is running instead of aborting it (revoke phrases still stop immediately)
 # Screen capture source: primary (primary monitor) | active_window (foreground window rect) | display (monitor index)
 capture_mode = "primary"
 capture_display = 0  # 0 = first/primary monitor, 1 = second monitor, ... when capture_mode = "display"
