@@ -217,7 +217,7 @@ pub fn authorize_action_envelope(
 }
 
 /// Gate macro replay steps through the same generation + takeover + safety boundary.
-#[allow(dead_code)]
+#[allow(dead_code, clippy::too_many_arguments)]
 pub fn authorize_macro_step(
     ctrl: &TaskRevisionController,
     task_id: u64,
@@ -685,7 +685,7 @@ pub fn route_typed_local_fast_path(
     };
     let clean = normalized
         .trim()
-        .trim_end_matches(|c: char| matches!(c, '。' | '！' | '!' | '.' | '？' | '?'));
+        .trim_end_matches(['。', '！', '!', '.', '？', '?']);
     if clean.is_empty() || clean.chars().count() > 36 {
         return None;
     }

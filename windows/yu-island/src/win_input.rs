@@ -449,10 +449,8 @@ pub fn confirm_reobserved(context_version: u64) -> bool {
         OBSERVED_CONTEXT_VERSION.store(context_version, Ordering::Release);
         NEEDS_REOBSERVE.store(false, Ordering::Release);
         true
-    } else if !needs_reobserve() {
-        true
     } else {
-        false
+        !needs_reobserve()
     }
 }
 

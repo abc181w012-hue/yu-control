@@ -521,9 +521,11 @@ pub fn spawn_wasapi_mic_worker(
                                 let pcm24k = resample_mono_f32_to_pcm16_24k(&chunk, src_rate);
                                 if !pcm24k.is_empty() {
                                     let mic_i16: Vec<i16> = pcm24k
-                                        .chunks_exact(2)
+                                        .as_chunks::<2>()
+                                        .0
+                                        .iter()
                                         .step_by(3)
-                                        .map(|b| i16::from_le_bytes([b[0], b[1]]))
+                                        .map(|&b| i16::from_le_bytes(b))
                                         .collect();
                                     let _ = duplex_aligner.join_mic_pcm16(&mic_i16);
                                     let _ = chunk_tx.send(MicChunk { pcm24k });
