@@ -9,12 +9,12 @@
 **You Speak, I Act — 当操作系统内核级工程、纯 Rust 离线多模态推理与 JEPA 潜空间世界模型汇于一粒 36px 灵动岛。**
 
 [![CI](https://img.shields.io/github/actions/workflow/status/abc181w012-hue/yu-control/ci.yml?branch=main&style=flat-square&label=CI%20Windows%20x64)](.github/workflows/ci.yml)
-[![Rust](https://img.shields.io/badge/Rust-2021%20%7C%2020%20Native%20Modules-000000?style=flat-square&logo=rust)](windows/yu-island)
+[![Rust](https://img.shields.io/badge/Rust-2021%20%7C%2024%20Native%20Modules-000000?style=flat-square&logo=rust)](windows/yu-island)
 [![Tauri 2](https://img.shields.io/badge/Tauri-2.x%20%2B%20Win32%2FDWM-24C8D8?style=flat-square&logo=tauri)](windows/yu-island/Cargo.toml)
 [![MCP](https://img.shields.io/badge/MCP%20Server-13%20Native%20Rust%20Tools%20(--mcp)-EA580C?style=flat-square)](windows/yu-island/src/mcp_server.rs)
 [![ONNX Runtime](https://img.shields.io/badge/ONNX%20Runtime-ort%20v2%20%7C%200%20VRAM%20Default-005CED?style=flat-square&logo=onnx)](windows/yu-island/src/ort_engine.rs)
-[![JEPA](https://img.shields.io/badge/World%20Model-Pure--Rust%20yu--jepa--train%20%2B%20Round%2010%20(0.11ms)-7C3AED?style=flat-square)](windows/yu-jepa-train)
-[![Tests](https://img.shields.io/badge/Tests-42%20Rust%20%2B%20227%20Python%20Passing-16A34A?style=flat-square)](tests)
+[![JEPA](https://img.shields.io/badge/World%20Model-Pure--Rust%20yu--jepa--train%20%2B%20Outcome--Lab-7C3AED?style=flat-square)](windows/yu-jepa-train)
+[![Tests](https://img.shields.io/badge/Tests-72%20Rust%20%2B%20289%20Python%20Passing-16A34A?style=flat-square)](tests)
 [![License](https://img.shields.io/badge/License-Apache%202.0-475569?style=flat-square)](LICENSE)
 
 <p>
@@ -49,13 +49,13 @@
 3. **验证昂贵且显存冲突**：动作后靠纯像素 diff 会被光标闪烁、聊天滚动、视频动效误导；每步调用慢速 Reflector LLM 又慢又烧钱；常驻视觉/语音大模型直接挤爆中端显卡（如 RTX 3060 12GB）留给专业软件的显存。
 4. **缺少不可绕过的安全边界**：AI 一旦误判，在微信里直接回车发错消息、在资源管理器误删文件、或在未保存文档上触发 `Alt+F4`，后果不可逆。
 
-**鱼control (`v0.8.0`)** 从 Windows 操作系统底层、纯 Rust DSP/ONNX 推理、**独立纯 Rust Mini-JEPA 训练器（`yu-jepa-train`：AdaLN-Zero + SIGReg + AdamW + SafeTensors）与 2,965 条真实轨迹合训的 Round 10 世界模型**（留出 `1−cos = 0.01679` 远低于 `0.03094` Identity 基线、`+0.3305` 异常分离度、CPU 推理 `0.111 ms`、标定 `0.03` 异常门控）、**双链路稳定前缀伪流式语音抢跑（话未说完提前执行 + 口头撤回即时打断）**、**WASAPI Loopback 混音参考流 FFT 回声抵消**、**BGRA 直通 WinRT OCR 与常驻 SAPI TTS**、**零模型本地快车道 + ±60×±40 局部防误点 + 指针租借与人工点击即接管**、**工业级 CAD + 图像骨架矢量化**与**商业级写作/Office/PPT 工坊**全面升级，配套 **8 项客观终态验真基准（`tests/bench_v2_suite.py`）**，并通过 **`yu-island.exe --mcp`** 将 **12 个原生 Rust 工具**开放给 Claude Code、Cursor 与 Windsurf。
+**鱼control (`v1.1.0`)** 以 **Rust 唯一物理桌面输入权威**为安全底座（`InputLedger` 账本 + `Clean/Injecting/Releasing/Unknown` 状态机 + `GetAsyncKeyState(0x8000)` 高位回读 + 部分 `SendInput` 恢复），全面融合 **PointerLease 指针租约归位**、**物理键鼠双通道即时接管（`takeover_epoch` 单调递增 + 恢复前强制 `Reobserve` + 过滤音量媒体键与 AltGr）**、**全链路 `intent_generation` 围栏（`stale_dispatch = 0`）**、**纯礼貌语不打断与强类型零模型本地快车道（Typed Local Fast Path）**、**模型感知无损视觉缩放（`smart_crops`：DeepSeek `1722×966` / Claude `1568`）**、**过滤时钟跳秒的自适应 UIA 稳定等待**、**本地编辑器安全流式草稿（`GuardedDraftStreamer`）**、**16kHz 双工音频时钟对齐（`DuplexClockAligner`）**、**Windows IME 与混合 DPI 兼容路由（`app_compat`）**、**一键 API 协议自动探测（`probe_llm_endpoint`）**以及 **工业级 CAD / 商业 Office 工坊**，通过 **`yu-island.exe --mcp`** 暴露 **13 个原生 Rust 工具**，并经 **72 项 Rust + 289 项 Python 自动化回归测试**验证（配套独立隔离的 `outcome-lab/` 动作后置条件验真基准）。
 
 ### 架构代差量化对比
 
-| 评估维度 | 常见 Electron + Python GUI Agent | **鱼control (`v0.8.0` 纯 Rust 原生)** |
+| 评估维度 | 常见 Electron + Python GUI Agent | **鱼control (`v1.1.0` 纯 Rust 原生)** |
 | :--- | :--- | :--- |
-| **分发体积与运行时** | `180 MB+`（Electron + 强制 Python 环境） | **`5.35 MB` 单二进制**（`7.96 MB` 全量 Release 包，零 Python 依赖） |
+| **分发体积与运行时** | `180 MB+`（Electron + 强制 Python 环境） | **`~6.3 MB` 单二进制**（零强制 Python 依赖） |
 | **常驻内存占用** | `600 MB – 1.2 GB` | **`~96 MB`**（含 WebView2 + 60Hz 穿透 + 音频/抓屏守护线程） |
 | **默认 GPU 显存占用** | `4 – 8 GB`（挤占 CAD / 3D / 游戏显存） | **`0 MB`（全量 CPU ONNX）**，可选 GPU 并在 60s 空闲后自动卸载 |
 | **离线中文语音延迟** | `600 – 1500 ms`（跨进程 IPC + Python DSP） | **`0.08 ms` VAD + `26.96 ms / 1s` ASR**（纯 Rust FFT/Fbank/CMVN/CTC） |
@@ -194,7 +194,7 @@ flowchart TB
    - `latent_predictor.onnx`（个人迷你 JEPA 预测器）
 
 ### 2. 接入 Claude Code / Cursor / Windsurf（原生 Rust MCP Server）
-同一个 `yu-island.exe` 二进制内置标准 JSON-RPC 2.0 `stdio` MCP Server（协议 `2024-11-05`），暴露 **12 个原生工具**：`desktop_observe`、`desktop_act`、`desktop_verify_latent`、`desktop_macro`、`desktop_watch_check`、`desktop_memory_search`、`cad_generate_dxf`、`canvas_draw_svg`、`canvas_trace_image`、`office_create_ppt`、`office_create_doc` 与 `office_create_excel`：
+同一个 `yu-island.exe` 二进制内置标准 JSON-RPC 2.0 `stdio` MCP Server（协议 `2024-11-05`），暴露 **13 个原生工具**：`desktop_observe`、`desktop_act`、`desktop_act_and_verify`、`desktop_verify_latent`、`desktop_macro`、`desktop_watch_check`、`desktop_memory_search`、`cad_generate_dxf`、`canvas_draw_svg`、`canvas_trace_image`、`office_create_ppt`、`office_create_doc` 与 `office_create_excel`：
 
 ```json
 {

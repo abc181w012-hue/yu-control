@@ -9,12 +9,12 @@
 **You Speak, I Act — OS-level Win32/DWM engineering, pure-Rust offline multimodal ONNX inference, and a JEPA latent world model packed into a 36px Dynamic Island.**
 
 [![CI](https://img.shields.io/github/actions/workflow/status/abc181w012-hue/yu-control/ci.yml?branch=main&style=flat-square&label=CI%20Windows%20x64)](.github/workflows/ci.yml)
-[![Rust](https://img.shields.io/badge/Rust-2021%20%7C%2020%20Native%20Modules-000000?style=flat-square&logo=rust)](windows/yu-island)
+[![Rust](https://img.shields.io/badge/Rust-2021%20%7C%2024%20Native%20Modules-000000?style=flat-square&logo=rust)](windows/yu-island)
 [![Tauri 2](https://img.shields.io/badge/Tauri-2.x%20%2B%20Win32%2FDWM-24C8D8?style=flat-square&logo=tauri)](windows/yu-island/Cargo.toml)
 [![MCP](https://img.shields.io/badge/MCP%20Server-13%20Native%20Rust%20Tools%20(--mcp)-EA580C?style=flat-square)](windows/yu-island/src/mcp_server.rs)
 [![ONNX Runtime](https://img.shields.io/badge/ONNX%20Runtime-ort%20v2%20%7C%200%20VRAM%20Default-005CED?style=flat-square&logo=onnx)](windows/yu-island/src/ort_engine.rs)
-[![JEPA](https://img.shields.io/badge/World%20Model-Pure--Rust%20yu--jepa--train%20%2B%20Round%2010%20(0.11ms)-7C3AED?style=flat-square)](windows/yu-jepa-train)
-[![Tests](https://img.shields.io/badge/Tests-42%20Rust%20%2B%20227%20Python%20Passing-16A34A?style=flat-square)](tests)
+[![JEPA](https://img.shields.io/badge/World%20Model-Pure--Rust%20yu--jepa--train%20%2B%20Outcome--Lab-7C3AED?style=flat-square)](windows/yu-jepa-train)
+[![Tests](https://img.shields.io/badge/Tests-72%20Rust%20%2B%20289%20Python%20Passing-16A34A?style=flat-square)](tests)
 [![License](https://img.shields.io/badge/License-Apache%202.0-475569?style=flat-square)](LICENSE)
 
 <p>
@@ -49,13 +49,13 @@ Most open-source GUI agents and Skydive clones remain "Python glue + Electron wr
 3. **Expensive Verification & VRAM Contention**: Raw pixel diffing breaks on blinking cursors, chat scrolling, or video animations; calling a slow Reflector LLM after every click doubles latency and cost; resident GPU vision/speech models starve mid-range GPUs (e.g., RTX 3060 12GB) needed by CAD or rendering tools.
 4. **No Non-Bypassable Safety Boundary**: A single hallucinated action—pressing `Enter` in a chat/payment window, deleting files in Explorer, or firing `Alt+F4` on an unsaved document—causes irreversible damage.
 
-**yu-control (`v0.8.0`)** combines Windows OS internals, pure-Rust DSP/ONNX inference, a **standalone pure-Rust Mini-JEPA trainer (`yu-jepa-train`: AdaLN-Zero + SIGReg + AdamW + SafeTensors)** and **Round 10 calibrated world model** trained on 2,965 real desktop trajectories (`1−cos = 0.01679` vs `0.03094` identity baseline, `+0.3305` anomaly margin, `0.111 ms` CPU, `0.03` surprise gate), **stable-prefix pseudo-streaming voice-action overlap** (with instant spoken revoke cancellation), **WASAPI Loopback FFT echo cancellation**, **BGRA zero-copy WinRT OCR & resident SAPI TTS**, **zero-VLM local fast-lane + ±60×±40 stale-region click guard + human-takeover cursor lease**, **industrial CAD + Canny/Zhang-Suen image vectorization**, **long-horizon hybrid visual/text memory**, and a full **Commercial Office & Writing Studio** — all exposed through a **12-tool native Rust MCP Server (`yu-island.exe --mcp`)** with an **8-task objective end-state benchmark suite (`tests/bench_v2_suite.py`)**.
+**yu-control (`v1.1.0`)** enforces a **single Rust desktop input authority** (`InputLedger` + `Clean/Injecting/Releasing/Unknown` state machine + `GetAsyncKeyState(0x8000)` readback + partial-`SendInput` recovery), paired with **PointerLease** cursor restoration, **physical keyboard/mouse Human Takeover** (`takeover_epoch` + mandatory `Reobserve` + media/AltGr filtering), **end-to-end `intent_generation` fencing** (`stale_dispatch = 0`), **courtesy-phrase non-interruption**, **zero-LLM Typed Local Fast Path**, **model-aware lossless vision sizing (`smart_crops`: DeepSeek `1722×966` & Claude `1568`)**, **adaptive clock-filtered UIA settle**, **guarded Unicode draft streaming (`GuardedDraftStreamer`)**, **16kHz duplex audio clock alignment (`DuplexClockAligner`)**, **Windows IME & mixed-DPI compatibility routing (`app_compat`)**, **one-click API protocol probing (`probe_llm_endpoint`)**, and a **13-tool native Rust MCP Server (`yu-island.exe --mcp`)** — verified by **72 Rust + 289 Python automated tests** alongside an isolated **Outcome-Lab** action-postcondition benchmark (`outcome-lab/`).
 
 ### Quantitative Architecture Comparison
 
-| Dimension | Typical Electron + Python GUI Agent | **yu-control (`v0.8.0` Pure-Rust Native)** |
+| Dimension | Typical Electron + Python GUI Agent | **yu-control (`v1.1.0` Pure-Rust Native)** |
 | :--- | :--- | :--- |
-| **Distribution & Runtime** | `180 MB+` (Electron + mandatory Python) | **`5.35 MB` single binary** (`7.96 MB` full zip, zero Python dependency) |
+| **Distribution & Runtime** | `180 MB+` (Electron + mandatory Python) | **`~6.3 MB` single binary** (zero Python dependency required) |
 | **Resident Memory** | `600 MB – 1.2 GB` | **`~96 MB`** (WebView2 + 60Hz hit-test + DXGI/WASAPI daemons) |
 | **Default GPU VRAM** | `4 – 8 GB` (starves CAD / 3D / local LLMs) | **`0 MB` (CPU ONNX default)**, optional GPU with 60s idle unload |
 | **Offline Speech Latency** | `600 – 1500 ms` (cross-process IPC + Python DSP) | **`0.08 ms` VAD + `26.96 ms / 1s` ASR** (pure-Rust FFT/Fbank/CMVN/CTC) |
