@@ -223,3 +223,45 @@ def test_stage_b_circuit_breaker_blocks_legacy_sendinput_and_preserves_non_input
     assert callable(we.get_windows_primary_bounds)
     assert callable(we.check_windows_uipi_target)
     assert callable(we.list_windows_monitors)
+
+
+def test_batch1_concurrent_revision_and_generation_fence_zero_stale_dispatch(tmp_path: Path) -> None:
+    """Batch 1 v1.1 regression: concurrent P0 preemption / revision bumping guarantees 0 stale dispatch."""
+    sched = PriorityScheduler(session_id="sess_batch1", trace_path=tmp_path / "batch1_trace.jsonl")
+    stale_dispatches = 0
+    executed_revisions: list[int] = []
+    env1 = sched.begin_foreground_task(goal="打开记事本", source="voice")
+    old_rev = env1.revision
+
+    async def _run() -> None:
+        nonlocal stale_dispatches
+
+        async def _late_worker(captured_rev: int) -> str:
+            await asyncio.sleep(0.02)
+            if not sched.is_revision_current(captured_rev):
+                return "rejected_stale"
+            executed_revisions.append(captured_rev)
+            return "executed"
+
+        late_tasks = [asyncio.create_task(_late_worker(old_rev)) for _ in range(8)]
+        await asyncio.sleep(0.005)
+        new_rev, _cancel_ms = sched.trigger_p0_cancel(
+            reason="human_takeover_or_revoke",
+            task_id=env1.task_id,
+            trace_id=env1.trace_id,
+        )
+        assert new_rev > old_rev
+        results = await asyncio.gather(*late_tasks)
+        for r in results:
+            if r == "executed":
+                stale_dispatches += 1
+
+        # Fresh task after preemption succeeds cleanly
+        env2 = sched.begin_foreground_task(goal="好的，打开浏览器", source="voice")
+        assert sched.is_revision_current(env2.revision)
+        res2 = await _late_worker(env2.revision)
+        assert res2 == "executed"
+
+    asyncio.run(_run())
+    assert stale_dispatches == 0
+    assert old_rev not in executed_revisions

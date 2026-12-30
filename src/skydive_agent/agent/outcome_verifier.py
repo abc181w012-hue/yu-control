@@ -333,3 +333,105 @@ class OutcomeVerifier:
             else 0.0,
             "confusion": confusion,
         }
+
+
+class ExecutionStage(str, Enum):
+    """Explicit separation between action dispatch (EXECUTED) and postcondition proof (VERIFIED)."""
+
+    EXECUTED = "executed"
+    VERIFIED = "verified"
+
+
+@dataclass(frozen=True)
+class ScrollPanelResult:
+    moved: bool
+    stage: ExecutionStage
+    should_retarget_once: bool
+    reason: str
+
+
+class ScrollPanelVerifier:
+    """Panel-bound scroll verifier with single-retarget guard (no infinite blind scroll loops)."""
+
+    def __init__(self, *, min_pixel_delta: float = 0.015) -> None:
+        self.min_pixel_delta = float(min_pixel_delta)
+
+    def verify_scroll(
+        self,
+        *,
+        panel_id: str,
+        before_panel_hash: str,
+        after_panel_hash: str,
+        pixel_mean_abs: float = 0.0,
+        attempt: int = 1,
+    ) -> ScrollPanelResult:
+        moved = (
+            (bool(before_panel_hash) and bool(after_panel_hash) and before_panel_hash != after_panel_hash)
+            or pixel_mean_abs >= self.min_pixel_delta
+        )
+        if moved:
+            return ScrollPanelResult(
+                moved=True,
+                stage=ExecutionStage.VERIFIED,
+                should_retarget_once=False,
+                reason=f"panel_scrolled:{panel_id}",
+            )
+        retarget = attempt <= 1
+        return ScrollPanelResult(
+            moved=False,
+            stage=ExecutionStage.EXECUTED,
+            should_retarget_once=retarget,
+            reason=f"panel_scroll_no_movement:{panel_id}:attempt={attempt}",
+        )
+
+
+@dataclass(frozen=True)
+class DelayedToggleResult:
+    stage: ExecutionStage
+    verdict: OutcomeVerdict
+    settled_after_recheck: bool
+    reason: str
+
+
+class DelayedToggleSettlement:
+    """Separates Executed vs Verified for slow UI toggles with bounded delayed re-observation."""
+
+    def __init__(self, verifier: OutcomeVerifier | None = None) -> None:
+        self.verifier = verifier or OutcomeVerifier()
+
+    def settle(
+        self,
+        before: ObservationSnapshot,
+        immediate_after: ObservationSnapshot,
+        delayed_after: ObservationSnapshot | None,
+        expectation: ActionExpectation,
+    ) -> DelayedToggleResult:
+        first = self.verifier.verify_action_outcome(before, immediate_after, expectation)
+        if first.verdict == OutcomeVerdict.SUCCESS:
+            return DelayedToggleResult(
+                stage=ExecutionStage.VERIFIED,
+                verdict=OutcomeVerdict.SUCCESS,
+                settled_after_recheck=False,
+                reason=first.reason,
+            )
+        if first.verdict == OutcomeVerdict.UNEXPECTED:
+            return DelayedToggleResult(
+                stage=ExecutionStage.VERIFIED,
+                verdict=OutcomeVerdict.UNEXPECTED,
+                settled_after_recheck=False,
+                reason=first.reason,
+            )
+        if delayed_after is None:
+            return DelayedToggleResult(
+                stage=ExecutionStage.EXECUTED,
+                verdict=OutcomeVerdict.NO_EFFECT,
+                settled_after_recheck=False,
+                reason="awaiting_delayed_settlement",
+            )
+        second = self.verifier.verify_action_outcome(before, delayed_after, expectation)
+        return DelayedToggleResult(
+            stage=ExecutionStage.VERIFIED if second.verdict != OutcomeVerdict.NO_EFFECT else ExecutionStage.EXECUTED,
+            verdict=second.verdict,
+            settled_after_recheck=second.verdict == OutcomeVerdict.SUCCESS,
+            reason=second.reason,
+        )

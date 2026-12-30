@@ -1,11 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod action_parser;
+mod app_compat;
 mod audio_io;
 mod bench;
 mod brain_supervisor;
 mod cad_draw_engine;
 mod dpapi_store;
+mod draft_stream;
 mod dxgi_capture;
 mod image_vectorizer;
 mod llm_client;
@@ -16,6 +18,7 @@ mod office_engine;
 mod ort_engine;
 mod rust_brain;
 mod session_bridge;
+mod smart_crops;
 mod win32_island;
 mod win_input;
 mod win_uia;
@@ -37,7 +40,11 @@ use brain_supervisor::BrainSupervisor;
 use dpapi_store::{load_local_settings, save_local_settings};
 use llm_client::DirectLlmConfig;
 use macro_engine::{default_macros_path, match_local_macro, record_macro_failure};
-use rust_brain::{run_standalone_rust_goal, run_watch_sentinel};
+use rust_brain::{
+    authorize_action_envelope, classify_courtesy_utterance, global_revision_controller,
+    route_typed_local_fast_path, run_standalone_rust_goal, run_watch_sentinel, ActionEnvelope,
+    TypedLocalOp, UtteranceCourtesyClass,
+};
 use session_bridge::{assess_command_risk, spawn_session_worker, IslandSnapshot, SessionBridge};
 use win32_island::{
     acquire_single_instance, configure_floating_window, focus_island_window,
@@ -108,6 +115,94 @@ async fn send_user_text(
         return Ok(());
     }
 
+    // 0.5 纯礼貌语不打断 + Typed Local Fast Path（Hybrid 与 Standalone 统一生效，零模型调用，仍走 Rust Safety Gate）
+    if matches!(
+        classify_courtesy_utterance(&clean),
+        UtteranceCourtesyClass::PureCourtesy
+    ) {
+        let _ = app.emit_to(
+            "island",
+            "island://bubble",
+            json!({ "text": "收到，继续保持当前状态", "kind": "reply" }),
+        );
+        return Ok(());
+    }
+    let cur_ep = win_input::current_takeover_epoch();
+    if let Some(local_op) = route_typed_local_fast_path(
+        &clean,
+        cur_ep,
+        cur_ep,
+        win_input::needs_reobserve(),
+    ) {
+        let ctrl = global_revision_controller();
+        match local_op {
+            TypedLocalOp::CancelActiveTask => {
+                let _ = ctrl.cancel_active_task();
+                let _ = state.bridge.stop_active();
+                let _ = app.emit_to(
+                    "island",
+                    "island://bubble",
+                    json!({ "text": "极速停止：已取消当前任务", "kind": "reply" }),
+                );
+                let _ = app.emit_to("island", "island://state", state.bridge.current_snapshot());
+                return Ok(());
+            }
+            TypedLocalOp::PauseActiveTask => {
+                ctrl.pause();
+                let _ = app.emit_to(
+                    "island",
+                    "island://bubble",
+                    json!({ "text": "极速暂停：当前任务已挂起", "kind": "reply" }),
+                );
+                let _ = app.emit_to("island", "island://state", state.bridge.current_snapshot());
+                return Ok(());
+            }
+            other => {
+                if let Some(wire_cmd) = other.to_wire_command() {
+                    let (tid, rev, gen) = ctrl.begin_new_task_with_generation();
+                    let is_dry = snap.interaction_mode != "drive";
+                    let fg = foreground_window_title();
+                    let env = ActionEnvelope {
+                        action_id: 1,
+                        task_id: tid,
+                        revision: rev,
+                        intent_generation: gen,
+                        takeover_epoch: cur_ep,
+                        action: action_parser::ParsedAction::Wire(wire_cmd.to_string()),
+                    };
+                    if authorize_action_envelope(ctrl, &env, !is_dry && snap.confirm_high_risk, &fg)
+                        .is_ok()
+                    {
+                        let mapping = *state.bridge.latest_mapping.lock().unwrap_or_else(|e| e.into_inner());
+                        let cmd_owned = wire_cmd.to_string();
+                        let res = tokio::task::spawn_blocking(move || {
+                            let _ = win_input::safe_initialize_input_state();
+                            let r = execute_wire_command(&cmd_owned, mapping, is_dry);
+                            let _ = win_input::release_all_inputs_and_verify();
+                            r
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("fast path join error: {e}")));
+                        if res.is_ok() {
+                            let label = if is_dry {
+                                format!("极速预览（指引模式）：{wire_cmd}")
+                            } else {
+                                format!("极速执行：{wire_cmd}")
+                            };
+                            let _ = app.emit_to(
+                                "island",
+                                "island://bubble",
+                                json!({ "text": label, "kind": "reply" }),
+                            );
+                            let _ = app.emit_to("island", "island://state", state.bridge.current_snapshot());
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // 1. 纯 Rust 本地 Macro 快路径（仅 drive 模式且无高危动作时直接毫秒级回放）
     if snap.interaction_mode == "drive" {
         let macros_path = default_macros_path();
@@ -174,6 +269,61 @@ async fn send_user_text(
             Err(ws_err)
         }
     }
+}
+
+#[tauri::command]
+async fn probe_llm_endpoint(base_url: String, api_key: String, model: String) -> Result<Value, String> {
+    let candidates = llm_client::build_protocol_probe_candidates(&base_url);
+    if candidates.is_empty() {
+        return Err("empty base_url".into());
+    }
+    let http = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(6))
+        .build()
+        .map_err(|e| format!("probe http client error: {e}"))?;
+
+    for cand in candidates {
+        let req = match cand.protocol {
+            llm_client::ApiProtocolKind::AnthropicMessages => http
+                .post(&cand.url)
+                .header("x-api-key", &api_key)
+                .header("anthropic-version", "2023-06-01")
+                .json(&json!({
+                    "model": if model.is_empty() { "claude-3-5-sonnet-latest" } else { &model },
+                    "max_tokens": 1,
+                    "messages": [{"role": "user", "content": "hi"}]
+                })),
+            llm_client::ApiProtocolKind::OpenAiResponses => http
+                .post(&cand.url)
+                .bearer_auth(&api_key)
+                .json(&json!({
+                    "model": if model.is_empty() { "gpt-4o-mini" } else { &model },
+                    "input": "hi",
+                    "max_output_tokens": 1
+                })),
+            llm_client::ApiProtocolKind::OpenAiChatCompletions => http
+                .post(&cand.url)
+                .bearer_auth(&api_key)
+                .json(&json!({
+                    "model": if model.is_empty() { "deepseek-chat" } else { &model },
+                    "max_tokens": 1,
+                    "messages": [{"role": "user", "content": "hi"}]
+                })),
+        };
+        if let Ok(resp) = req.send().await {
+            let status = resp.status().as_u16();
+            let body = resp.text().await.unwrap_or_default();
+            if llm_client::classify_probe_response(cand.protocol, status, &body) {
+                return Ok(json!({
+                    "ok": true,
+                    "protocol": format!("{:?}", cand.protocol),
+                    "url": cand.url,
+                    "status": status
+                }));
+            }
+        }
+    }
+    Ok(json!({ "ok": false, "error": "no_compatible_protocol_detected" }))
 }
 
 #[tauri::command]
@@ -573,6 +723,7 @@ fn main() {
             set_capture_stealth,
             fetch_brain_config,
             save_brain_config,
+            probe_llm_endpoint,
             unload_aispeech_vram,
             restart_as_admin,
             quit_island,

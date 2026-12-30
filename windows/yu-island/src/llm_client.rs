@@ -384,9 +384,115 @@ pub fn extract_anthropic_text(val: &Value) -> Option<String> {
     }
 }
 
+/// Supported API wire protocols for one-click endpoint auto-probing (inspired by SayHand probe.rs).
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApiProtocolKind {
+    OpenAiResponses,
+    OpenAiChatCompletions,
+    AnthropicMessages,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndpointProbeCandidate {
+    pub protocol: ApiProtocolKind,
+    pub url: String,
+}
+
+/// Build ordered protocol probe candidates for any user-supplied base URL.
+#[allow(dead_code)]
+pub fn build_protocol_probe_candidates(base_url: &str) -> Vec<EndpointProbeCandidate> {
+    let clean = base_url.trim().trim_end_matches('/');
+    if clean.is_empty() {
+        return Vec::new();
+    }
+    let low = clean.to_ascii_lowercase();
+    let anthropic_first = low.contains("anthropic") || low.ends_with("/messages");
+    let anthropic_url = if low.ends_with("/messages") {
+        clean.to_string()
+    } else if low.ends_with("/v1") {
+        format!("{clean}/messages")
+    } else {
+        format!("{clean}/v1/messages")
+    };
+    let chat_url = if low.ends_with("/chat/completions") {
+        clean.to_string()
+    } else if low.ends_with("/v1") {
+        format!("{clean}/chat/completions")
+    } else {
+        format!("{clean}/v1/chat/completions")
+    };
+    let resp_url = if low.ends_with("/responses") {
+        clean.to_string()
+    } else if low.ends_with("/v1") {
+        format!("{clean}/responses")
+    } else {
+        format!("{clean}/v1/responses")
+    };
+
+    if anthropic_first {
+        vec![
+            EndpointProbeCandidate {
+                protocol: ApiProtocolKind::AnthropicMessages,
+                url: anthropic_url,
+            },
+            EndpointProbeCandidate {
+                protocol: ApiProtocolKind::OpenAiChatCompletions,
+                url: chat_url,
+            },
+            EndpointProbeCandidate {
+                protocol: ApiProtocolKind::OpenAiResponses,
+                url: resp_url,
+            },
+        ]
+    } else {
+        vec![
+            EndpointProbeCandidate {
+                protocol: ApiProtocolKind::OpenAiChatCompletions,
+                url: chat_url,
+            },
+            EndpointProbeCandidate {
+                protocol: ApiProtocolKind::OpenAiResponses,
+                url: resp_url,
+            },
+            EndpointProbeCandidate {
+                protocol: ApiProtocolKind::AnthropicMessages,
+                url: anthropic_url,
+            },
+        ]
+    }
+}
+
+/// Classify whether an HTTP probe response confirms protocol compatibility (non-404/405 + protocol shape).
+#[allow(dead_code)]
+pub fn classify_probe_response(protocol: ApiProtocolKind, status: u16, body: &str) -> bool {
+    if status == 404 || status == 405 || status == 0 {
+        return false;
+    }
+    if (200..300).contains(&status) {
+        return true;
+    }
+    let low = body.to_ascii_lowercase();
+    match protocol {
+        ApiProtocolKind::AnthropicMessages => {
+            low.contains("anthropic") || low.contains("invalid_request_error") || low.contains("x-api-key")
+        }
+        ApiProtocolKind::OpenAiResponses => {
+            low.contains("response") || low.contains("input") || low.contains("invalid_api_key")
+        }
+        ApiProtocolKind::OpenAiChatCompletions => {
+            low.contains("messages") || low.contains("model") || low.contains("invalid_api_key")
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{extract_anthropic_text, extract_openai_text, DirectLlmConfig};
+    use super::{
+        build_protocol_probe_candidates, classify_probe_response, extract_anthropic_text,
+        extract_openai_text, ApiProtocolKind, DirectLlmConfig,
+    };
     use serde_json::json;
 
     #[test]
@@ -415,5 +521,26 @@ mod tests {
 
         let an = json!({"content": [{"type": "text", "text": "收到"}]});
         assert_eq!(extract_anthropic_text(&an).as_deref(), Some("收到"));
+    }
+
+    #[test]
+    fn protocol_probe_orders_candidates_and_classifies_responses() {
+        let an_cands = build_protocol_probe_candidates("https://api.deepseek.com/anthropic");
+        assert_eq!(an_cands.len(), 3);
+        assert_eq!(an_cands[0].protocol, ApiProtocolKind::AnthropicMessages);
+        assert_eq!(an_cands[0].url, "https://api.deepseek.com/anthropic/v1/messages");
+
+        let oa_cands = build_protocol_probe_candidates("https://api.openai.com/v1");
+        assert_eq!(oa_cands[0].protocol, ApiProtocolKind::OpenAiChatCompletions);
+        assert_eq!(oa_cands[1].protocol, ApiProtocolKind::OpenAiResponses);
+        assert_eq!(oa_cands[1].url, "https://api.openai.com/v1/responses");
+
+        assert!(classify_probe_response(ApiProtocolKind::OpenAiChatCompletions, 200, "{}"));
+        assert!(!classify_probe_response(ApiProtocolKind::OpenAiResponses, 404, "not found"));
+        assert!(classify_probe_response(
+            ApiProtocolKind::AnthropicMessages,
+            400,
+            r#"{"type":"error","error":{"type":"invalid_request_error"}}"#
+        ));
     }
 }

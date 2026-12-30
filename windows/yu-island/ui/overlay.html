@@ -179,6 +179,20 @@
         }
       });
 
+      listen("overlay://preview-click", (ev) => {
+        const d = ev.payload || {};
+        if (typeof d.nx === "number" && typeof d.ny === "number") {
+          const px = d.nx * vw;
+          const py = d.ny * vh;
+          const now = performance.now();
+          cursor.tx = px;
+          cursor.ty = py;
+          cursor.visibleUntil = now + Math.max(800, Number(d.preview_ms) || 250);
+          reticles.push({ x: px, y: py, born: now, verb: "preview:" + String(d.verb || "click") });
+          ripples.push({ x: px, y: py, born: now });
+        }
+      });
+
       function render(now) {
         ctx.clearRect(0, 0, vw, vh);
 

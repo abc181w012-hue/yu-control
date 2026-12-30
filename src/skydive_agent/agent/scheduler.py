@@ -358,3 +358,95 @@ class PriorityScheduler:
             return job.job_id, res
         finally:
             self._bg_running = max(0, self._bg_running - 1)
+
+
+@dataclass
+class TaskCheckpoint:
+    """Semantic checkpoint for nested task interruption (never stores raw screen coordinates)."""
+
+    task_id: str
+    goal: str
+    semantic_anchor: str
+    context_version: int
+    revision: int
+    state: str = "active"  # active | paused | reobserve_required | completed | discarded
+
+
+class NestedTaskStack:
+    """Nested interrupt/resume task stack enforcing Reobserve before parent resumption."""
+
+    def __init__(self) -> None:
+        self._frames: list[TaskCheckpoint] = []
+
+    @property
+    def depth(self) -> int:
+        return len(self._frames)
+
+    def current(self) -> TaskCheckpoint | None:
+        return self._frames[-1] if self._frames else None
+
+    def push_task(
+        self,
+        *,
+        task_id: str,
+        goal: str,
+        semantic_anchor: str,
+        context_version: int,
+        revision: int,
+    ) -> TaskCheckpoint:
+        if any(tok in semantic_anchor.lower() for tok in ("x=", "y=", "raw_xy:")):
+            raise ValueError("TaskCheckpoint must store semantic anchor, never raw screen coordinates")
+        if self._frames:
+            self._frames[-1].state = "paused"
+        cp = TaskCheckpoint(
+            task_id=task_id,
+            goal=goal,
+            semantic_anchor=semantic_anchor,
+            context_version=context_version,
+            revision=revision,
+            state="active",
+        )
+        self._frames.append(cp)
+        return cp
+
+    def complete_top_subtask(self) -> tuple[TaskCheckpoint | None, TaskCheckpoint | None]:
+        """Finish current subtask; parent enters mandatory reobserve_required before resuming."""
+        if not self._frames:
+            return None, None
+        done = self._frames.pop()
+        done.state = "completed"
+        parent = self._frames[-1] if self._frames else None
+        if parent is not None:
+            parent.state = "reobserve_required"
+        return done, parent
+
+    def confirm_parent_reobserved(self, new_context_version: int) -> TaskCheckpoint:
+        if not self._frames:
+            raise ValueError("TaskStack is empty")
+        top = self._frames[-1]
+        if new_context_version <= top.context_version:
+            raise ValueError(
+                f"Reobserve requires newer context_version ({new_context_version} <= {top.context_version})"
+            )
+        top.context_version = new_context_version
+        top.state = "active"
+        return top
+
+    def can_resume_top(self) -> bool:
+        return bool(self._frames) and self._frames[-1].state == "active"
+
+    def discard_top(self) -> TaskCheckpoint | None:
+        if not self._frames:
+            return None
+        dropped = self._frames.pop()
+        dropped.state = "discarded"
+        if self._frames:
+            self._frames[-1].state = "reobserve_required"
+        return dropped
+
+    def cancel_all(self) -> list[TaskCheckpoint]:
+        dropped = list(reversed(self._frames))
+        for cp in dropped:
+            cp.state = "discarded"
+        self._frames.clear()
+        return dropped

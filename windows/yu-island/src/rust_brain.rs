@@ -27,7 +27,8 @@ use crate::session_bridge::{assess_command_risk, SessionBridge};
 use crate::win32_island::foreground_window_title;
 use crate::win_input::{execute_wire_command, release_all_modifiers};
 use crate::win_uia::{
-    capture_foreground_uia_anchors_cached, format_uia_context, invalidate_uia_cache,
+    capture_foreground_uia_anchors_cached, format_uia_context, has_meaningful_uia_change,
+    invalidate_uia_cache,
 };
 use crate::winrt_ocr::{extract_som_markers_from_jpeg, format_som_context};
 
@@ -57,23 +58,28 @@ pub enum StopReason {
     Done,
     BlockedBySafety,
     RevisionSuperseded,
+    GenerationSuperseded,
+    HumanTakeover,
     Cancelled,
     BudgetExhausted,
     NoProgress,
 }
 
-/// Complete, validated action object tagged with task_id and monotonic revision.
+/// Complete, validated action object tagged with task_id, revision, intent_generation, and takeover_epoch.
 #[derive(Debug, Clone)]
 pub struct ActionEnvelope {
     pub action_id: u64,
     pub task_id: u64,
     pub revision: u64,
+    pub intent_generation: u64,
+    pub takeover_epoch: u64,
     pub action: ParsedAction,
 }
 
-/// Single authoritative revision/cancel/pause coordinator for Rust-side continuous execution.
+/// Single authoritative revision/generation/cancel/pause coordinator for Rust-side continuous execution.
 pub struct TaskRevisionController {
     revision: AtomicU64,
+    intent_generation: AtomicU64,
     task_seq: AtomicU64,
     cancelled: AtomicBool,
     paused: AtomicBool,
@@ -84,6 +90,7 @@ impl TaskRevisionController {
     pub const fn new() -> Self {
         Self {
             revision: AtomicU64::new(0),
+            intent_generation: AtomicU64::new(0),
             task_seq: AtomicU64::new(0),
             cancelled: AtomicBool::new(false),
             paused: AtomicBool::new(false),
@@ -92,16 +99,39 @@ impl TaskRevisionController {
 
     pub fn begin_new_task(&self) -> (u64, u64) {
         let rev = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        let _ = self.intent_generation.fetch_add(1, Ordering::AcqRel) + 1;
         let tid = self.task_seq.fetch_add(1, Ordering::AcqRel) + 1;
         self.cancelled.store(false, Ordering::Release);
         self.paused.store(false, Ordering::Release);
         (tid, rev)
     }
 
+    pub fn begin_new_task_with_generation(&self) -> (u64, u64, u64) {
+        let rev = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        let gen = self.intent_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let tid = self.task_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        self.cancelled.store(false, Ordering::Release);
+        self.paused.store(false, Ordering::Release);
+        (tid, rev, gen)
+    }
+
+    pub fn advance_intent_generation(&self) -> u64 {
+        self.intent_generation.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    pub fn current_intent_generation(&self) -> u64 {
+        self.intent_generation.load(Ordering::Acquire)
+    }
+
+    pub fn is_generation_current(&self, gen: u64) -> bool {
+        !self.is_cancelled() && gen > 0 && self.current_intent_generation() == gen
+    }
+
     pub fn cancel_active_task(&self) -> u64 {
         self.cancelled.store(true, Ordering::Release);
         self.paused.store(false, Ordering::Release);
         let rev = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+        let _ = self.intent_generation.fetch_add(1, Ordering::AcqRel) + 1;
         release_all_modifiers();
         rev
     }
@@ -138,12 +168,14 @@ pub fn global_revision_controller() -> &'static TaskRevisionController {
     GLOBAL_REVISION_CTRL.get_or_init(TaskRevisionController::new)
 }
 
-/// Evaluate whether an action envelope is permitted to execute under revision + safety rules.
-pub fn authorize_action_envelope(
+/// Core authorization gate taking explicit takeover state for deterministic testing and live dispatch.
+pub fn authorize_action_envelope_with_state(
     ctrl: &TaskRevisionController,
     env: &ActionEnvelope,
     confirm_high_risk: bool,
     fg_title: &str,
+    cur_takeover_epoch: u64,
+    reobserve_required: bool,
 ) -> Result<(), StopReason> {
     if ctrl.is_cancelled() {
         return Err(StopReason::Cancelled);
@@ -151,12 +183,83 @@ pub fn authorize_action_envelope(
     if !ctrl.is_revision_current(env.revision) {
         return Err(StopReason::RevisionSuperseded);
     }
+    if !ctrl.is_generation_current(env.intent_generation) {
+        return Err(StopReason::GenerationSuperseded);
+    }
+    if reobserve_required || env.takeover_epoch != cur_takeover_epoch {
+        return Err(StopReason::HumanTakeover);
+    }
     if confirm_high_risk {
         if let ParsedAction::Wire(ref cmd) = env.action {
             if assess_command_risk(cmd, fg_title).is_some() {
                 return Err(StopReason::BlockedBySafety);
             }
         }
+    }
+    Ok(())
+}
+
+/// Evaluate whether an action envelope is permitted to execute under revision + generation + takeover + safety rules.
+pub fn authorize_action_envelope(
+    ctrl: &TaskRevisionController,
+    env: &ActionEnvelope,
+    confirm_high_risk: bool,
+    fg_title: &str,
+) -> Result<(), StopReason> {
+    authorize_action_envelope_with_state(
+        ctrl,
+        env,
+        confirm_high_risk,
+        fg_title,
+        crate::win_input::current_takeover_epoch(),
+        crate::win_input::needs_reobserve(),
+    )
+}
+
+/// Gate macro replay steps through the same generation + takeover + safety boundary.
+#[allow(dead_code)]
+pub fn authorize_macro_step(
+    ctrl: &TaskRevisionController,
+    task_id: u64,
+    revision: u64,
+    intent_generation: u64,
+    takeover_epoch: u64,
+    wire_cmd: &str,
+    confirm_high_risk: bool,
+    fg_title: &str,
+) -> Result<(), StopReason> {
+    let env = ActionEnvelope {
+        action_id: 0,
+        task_id,
+        revision,
+        intent_generation,
+        takeover_epoch,
+        action: ParsedAction::Wire(wire_cmd.to_string()),
+    };
+    authorize_action_envelope(ctrl, &env, confirm_high_risk, fg_title)
+}
+
+/// Gate retry attempts so stale generations or post-takeover tasks never retry.
+#[allow(dead_code)]
+pub fn authorize_retry_attempt(
+    ctrl: &TaskRevisionController,
+    revision: u64,
+    intent_generation: u64,
+    takeover_epoch: u64,
+    cur_takeover_epoch: u64,
+    reobserve_required: bool,
+) -> Result<(), StopReason> {
+    if ctrl.is_cancelled() {
+        return Err(StopReason::Cancelled);
+    }
+    if !ctrl.is_revision_current(revision) {
+        return Err(StopReason::RevisionSuperseded);
+    }
+    if !ctrl.is_generation_current(intent_generation) {
+        return Err(StopReason::GenerationSuperseded);
+    }
+    if reobserve_required || takeover_epoch != cur_takeover_epoch {
+        return Err(StopReason::HumanTakeover);
     }
     Ok(())
 }
@@ -430,17 +533,205 @@ pub fn stable_common_prefix(prev: &str, curr: &str) -> String {
         .to_string()
 }
 
+/// Classify spoken utterances so pure courtesy phrases never interrupt active work,
+/// while commands preceded by courtesy words ("好的，打开浏览器", "谢谢，继续") are preserved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UtteranceCourtesyClass {
+    PureCourtesy,
+    CommandWithCourtesyPrefix(String),
+    NormalCommand(String),
+}
+
+pub fn classify_courtesy_utterance(text: &str) -> UtteranceCourtesyClass {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return UtteranceCourtesyClass::PureCourtesy;
+    }
+    let strip_edges = |s: &str| -> String {
+        s.trim_matches(|c: char| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '。' | '，' | '！' | '？' | ',' | '.' | '!' | '?' | '…' | '~' | '～' | '、'
+                        | '；' | ';' | '：' | ':'
+                )
+        })
+        .to_string()
+    };
+    let clean = strip_edges(trimmed);
+    if clean.is_empty() {
+        return UtteranceCourtesyClass::PureCourtesy;
+    }
+    let low = clean.to_ascii_lowercase();
+
+    const PURE_COURTESY: &[&str] = &[
+        "谢谢", "谢谢你", "谢谢啦", "多谢", "感谢", "好的", "好", "好滴", "好呀", "行", "收到",
+        "明白", "明白了", "知道了", "辛苦了", "辛苦", "嗯", "嗯嗯", "可以", "没问题", "不错",
+        "thanks", "thank you", "thx", "ty", "ok", "okay", "got it", "great", "cool", "nice",
+        "alright", "sounds good",
+    ];
+    if PURE_COURTESY.iter().any(|&p| low == p) {
+        return UtteranceCourtesyClass::PureCourtesy;
+    }
+
+    // Check courtesy prefix followed by a delimiter and a real command payload
+    const PREFIXES: &[&str] = &[
+        "谢谢你", "谢谢啦", "谢谢", "多谢", "感谢", "辛苦了", "明白了", "好的", "好滴", "好呀",
+        "收到", "明白", "行", "好", "thank you", "thanks", "okay", "ok", "alright", "great",
+    ];
+    for &pfx in PREFIXES {
+        let matched_len = if low.starts_with(pfx) {
+            Some(pfx.len())
+        } else {
+            None
+        };
+        if let Some(byte_len) = matched_len {
+            if let Some(rest_raw) = clean.get(byte_len..) {
+                let first_char = rest_raw.chars().next();
+                let has_sep = first_char.is_some_and(|c| {
+                    c.is_whitespace()
+                        || matches!(c, '，' | ',' | '。' | '.' | '、' | '！' | '!' | '；' | ';' | '：' | ':')
+                });
+                if has_sep {
+                    let payload = strip_edges(rest_raw);
+                    if !payload.is_empty() {
+                        return UtteranceCourtesyClass::CommandWithCourtesyPrefix(payload);
+                    }
+                }
+            }
+        }
+    }
+
+    UtteranceCourtesyClass::NormalCommand(trimmed.to_string())
+}
+
 /// Only reversible / non-destructive preparation verbs may fire during partial speech.
+/// Explicitly blocks send, delete, pay, overwrite, and submit/commit/publish intents.
 pub fn is_safe_partial_wire_cmd(line: &str) -> bool {
-    let verb = line
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    const FORBIDDEN_PARTIAL_KEYWORDS: &[&str] = &[
+        "send", "发送", "delete", "del ", "删除", "remove", "rm ", "pay", "checkout", "支付",
+        "付款", "overwrite", "replace", "覆盖", "submit", "commit", "push", "publish", "提交",
+        "发布", "alt+f4", "ctrl+w", "enter", "return",
+    ];
+    if FORBIDDEN_PARTIAL_KEYWORDS.iter().any(|kw| low.contains(kw)) {
+        return false;
+    }
+    let verb = low.split_whitespace().next().unwrap_or("");
     matches!(
-        verb.as_str(),
+        verb,
         "open_app" | "open_url" | "scroll" | "move" | "focus" | "draw" | "highlight" | "clear"
     )
+}
+
+/// Allowlisted typed local operations for zero-model Fast Path (never builds shell strings).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KnownLocalApp {
+    Browser,
+    Notepad,
+    Calculator,
+    Explorer,
+    Paint,
+    Settings,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TypedLocalOp {
+    OpenKnownApp(KnownLocalApp),
+    ScrollActive { delta_lines: i32 },
+    SwitchNextWindow,
+    PauseActiveTask,
+    CancelActiveTask,
+}
+
+impl TypedLocalOp {
+    /// Convert allowlisted typed operation to a wire command routed through Rust Safety Gate.
+    #[allow(dead_code)]
+    pub fn to_wire_command(&self) -> Option<&'static str> {
+        match self {
+            TypedLocalOp::OpenKnownApp(KnownLocalApp::Browser) => Some("open_app \"msedge\""),
+            TypedLocalOp::OpenKnownApp(KnownLocalApp::Notepad) => Some("open_app \"notepad\""),
+            TypedLocalOp::OpenKnownApp(KnownLocalApp::Calculator) => Some("open_app \"calc\""),
+            TypedLocalOp::OpenKnownApp(KnownLocalApp::Explorer) => Some("open_app \"explorer\""),
+            TypedLocalOp::OpenKnownApp(KnownLocalApp::Paint) => Some("open_app \"mspaint\""),
+            TypedLocalOp::OpenKnownApp(KnownLocalApp::Settings) => Some("open_app \"ms-settings:\""),
+            TypedLocalOp::ScrollActive { delta_lines } if *delta_lines < 0 => Some("scroll 0 -300"),
+            TypedLocalOp::ScrollActive { .. } => Some("scroll 0 300"),
+            TypedLocalOp::SwitchNextWindow => Some("hotkey alt+tab"),
+            TypedLocalOp::PauseActiveTask | TypedLocalOp::CancelActiveTask => None,
+        }
+    }
+}
+
+/// Route unambiguous short local commands to allowlisted `TypedLocalOp`.
+/// Exits immediately on shell metacharacters, ambiguity, or active human takeover.
+pub fn route_typed_local_fast_path(
+    utterance: &str,
+    expected_takeover_epoch: u64,
+    cur_takeover_epoch: u64,
+    reobserve_required: bool,
+) -> Option<TypedLocalOp> {
+    if reobserve_required || expected_takeover_epoch != cur_takeover_epoch {
+        return None;
+    }
+    let normalized = match classify_courtesy_utterance(utterance) {
+        UtteranceCourtesyClass::PureCourtesy => return None,
+        UtteranceCourtesyClass::CommandWithCourtesyPrefix(cmd)
+        | UtteranceCourtesyClass::NormalCommand(cmd) => cmd,
+    };
+    let clean = normalized
+        .trim()
+        .trim_end_matches(|c: char| matches!(c, '。' | '！' | '!' | '.' | '？' | '?'));
+    if clean.is_empty() || clean.chars().count() > 36 {
+        return None;
+    }
+    let low = clean.to_ascii_lowercase();
+    // BUADive reflex_guard pre-filter: multi-clause / conversational / negation / question bypasses Fast Path to Cloud LLM
+    const ESCALATE_FRAGMENTS: &[&str] = &[
+        "然后", "并且", "顺便", "帮我写", "解释", "为什么", "怎么", "不要", "别", "不对",
+        " and ", " then ", " after ", " why ", " how ", " what ", " instead", " don't ", " not ",
+    ];
+    if ESCALATE_FRAGMENTS.iter().any(|f| low.contains(f)) {
+        return None;
+    }
+    // Hard reject any shell metacharacters or command-chaining tokens
+    const SHELL_FORBIDDEN: &[&str] = &[
+        "&", "|", ";", "`", "$", ">", "<", "\n", "\r", "cmd", "powershell", "pwsh", "bash",
+        "sh -c", "del ", "rm ", "format ", "shutdown",
+    ];
+    if SHELL_FORBIDDEN.iter().any(|tok| low.contains(tok)) {
+        return None;
+    }
+    match low.as_str() {
+        "停止" | "停下" | "停" | "取消" | "stop" | "cancel" => Some(TypedLocalOp::CancelActiveTask),
+        "暂停" | "停一下" | "pause" => Some(TypedLocalOp::PauseActiveTask),
+        "打开浏览器" | "开浏览器" | "open browser" | "open chrome" | "open edge" => {
+            Some(TypedLocalOp::OpenKnownApp(KnownLocalApp::Browser))
+        }
+        "打开记事本" | "开记事本" | "open notepad" => {
+            Some(TypedLocalOp::OpenKnownApp(KnownLocalApp::Notepad))
+        }
+        "打开计算器" | "开计算器" | "open calculator" | "open calc" => {
+            Some(TypedLocalOp::OpenKnownApp(KnownLocalApp::Calculator))
+        }
+        "打开资源管理器" | "打开文件管理器" | "open explorer" => {
+            Some(TypedLocalOp::OpenKnownApp(KnownLocalApp::Explorer))
+        }
+        "打开画图" | "open paint" => Some(TypedLocalOp::OpenKnownApp(KnownLocalApp::Paint)),
+        "打开设置" | "open settings" => Some(TypedLocalOp::OpenKnownApp(KnownLocalApp::Settings)),
+        "向下滚动" | "往下滚" | "下翻" | "scroll down" => {
+            Some(TypedLocalOp::ScrollActive { delta_lines: -3 })
+        }
+        "向上滚动" | "往上滚" | "上翻" | "scroll up" => {
+            Some(TypedLocalOp::ScrollActive { delta_lines: 3 })
+        }
+        "切换窗口" | "下一个窗口" | "switch window" => Some(TypedLocalOp::SwitchNextWindow),
+        _ => None,
+    }
 }
 
 pub async fn run_standalone_rust_partial_goal(
@@ -452,6 +743,18 @@ pub async fn run_standalone_rust_partial_goal(
     cancel_flag: Arc<AtomicBool>,
 ) -> Result<Vec<String>, String> {
     if cancel_flag.load(Ordering::Relaxed) {
+        return Ok(Vec::new());
+    }
+    if matches!(
+        classify_courtesy_utterance(&stable_prefix),
+        UtteranceCourtesyClass::PureCourtesy
+    ) {
+        return Ok(Vec::new());
+    }
+    let ctrl = global_revision_controller();
+    let partial_gen = ctrl.current_intent_generation();
+    let partial_takeover = crate::win_input::current_takeover_epoch();
+    if crate::win_input::check_takeover_and_reobserve(Some(partial_takeover)).is_err() {
         return Ok(Vec::new());
     }
     let http = reqwest::Client::builder()
@@ -503,7 +806,10 @@ pub async fn run_standalone_rust_partial_goal(
 
     let mut newly_executed: Vec<String> = Vec::new();
     for act in parsed_actions {
-        if cancel_flag.load(Ordering::Relaxed) {
+        if cancel_flag.load(Ordering::Relaxed)
+            || !ctrl.is_generation_current(partial_gen)
+            || crate::win_input::check_takeover_and_reobserve(Some(partial_takeover)).is_err()
+        {
             break;
         }
         if let ParsedAction::Wire(raw_line) = act {
@@ -520,6 +826,10 @@ pub async fn run_standalone_rust_partial_goal(
             let is_dry = bridge.current_snapshot().interaction_mode != "drive";
             let line_exec = line.clone();
             let res = tokio::task::spawn_blocking(move || {
+                if !global_revision_controller().is_generation_current(partial_gen) {
+                    return Err("GenerationStale: partial speech action dropped".into());
+                }
+                crate::win_input::check_takeover_and_reobserve(Some(partial_takeover))?;
                 execute_wire_command(&line_exec, Some(mapping), is_dry)
             })
             .await
@@ -553,6 +863,76 @@ pub async fn run_standalone_rust_goal_with_prior(
     goal: String,
     prior_executed: Vec<String>,
 ) -> Result<(), String> {
+    if matches!(
+        classify_courtesy_utterance(&goal),
+        UtteranceCourtesyClass::PureCourtesy
+    ) {
+        return Ok(());
+    }
+    let cur_ep = crate::win_input::current_takeover_epoch();
+    if let Some(local_op) = route_typed_local_fast_path(
+        &goal,
+        cur_ep,
+        cur_ep,
+        crate::win_input::needs_reobserve(),
+    ) {
+        let ctrl = global_revision_controller();
+        match local_op {
+            TypedLocalOp::CancelActiveTask => {
+                let _ = ctrl.cancel_active_task();
+                let _ = app.emit_to(
+                    "island",
+                    "island://bubble",
+                    json!({ "text": "已停止当前任务", "kind": "reply" }),
+                );
+                return Ok(());
+            }
+            TypedLocalOp::PauseActiveTask => {
+                ctrl.pause();
+                let _ = app.emit_to(
+                    "island",
+                    "island://bubble",
+                    json!({ "text": "已暂停当前任务", "kind": "reply" }),
+                );
+                return Ok(());
+            }
+            other => {
+                if let Some(wire_cmd) = other.to_wire_command() {
+                    let (tid, rev, gen) = ctrl.begin_new_task_with_generation();
+                    let snap = bridge.current_snapshot();
+                    let is_dry = snap.interaction_mode != "drive";
+                    let fg = foreground_window_title();
+                    let env = ActionEnvelope {
+                        action_id: 1,
+                        task_id: tid,
+                        revision: rev,
+                        intent_generation: gen,
+                        takeover_epoch: cur_ep,
+                        action: ParsedAction::Wire(wire_cmd.to_string()),
+                    };
+                    if authorize_action_envelope(ctrl, &env, !is_dry && snap.confirm_high_risk, &fg)
+                        .is_ok()
+                    {
+                        let mapping = *bridge.latest_mapping.lock().unwrap_or_else(|e| e.into_inner());
+                        let cmd_owned = wire_cmd.to_string();
+                        let res = tokio::task::spawn_blocking(move || {
+                            execute_wire_command(&cmd_owned, mapping, is_dry)
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(format!("fast path join error: {e}")));
+                        if res.is_ok() {
+                            let _ = app.emit_to(
+                                "island",
+                                "island://bubble",
+                                json!({ "text": format!("极速执行：{wire_cmd}"), "kind": "reply" }),
+                            );
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+        }
+    }
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(60))
         .build()
@@ -780,7 +1160,8 @@ pub async fn run_standalone_rust_goal_with_prior(
         .collect();
     let budget = TaskBudget::default();
     let ctrl = global_revision_controller();
-    let (task_id, task_rev) = ctrl.begin_new_task();
+    let (task_id, task_rev, task_gen) = ctrl.begin_new_task_with_generation();
+    let task_takeover_epoch = crate::win_input::current_takeover_epoch();
     let task_started_at = Instant::now();
     let mut total_actions_executed: usize = 0;
     let mut no_progress_streak: usize = 0;
@@ -810,7 +1191,14 @@ pub async fn run_standalone_rust_goal_with_prior(
 
         let (cap_mode, cap_disp, cap_edge, cap_qual) = {
             let c = bridge.capture_cfg.lock().unwrap_or_else(|e| e.into_inner());
-            (c.mode.clone(), c.display, c.max_edge, c.jpeg_quality)
+            let limit = if cfg.is_anthropic_protocol() {
+                crate::smart_crops::VisionModelLimit::GenericSafe
+            } else {
+                crate::smart_crops::VisionModelLimit::DeepSeekTried
+            };
+            let (opt_w, opt_h) = limit.target_size(1920, 1080, 1.0);
+            let lossless_cap = opt_w.max(opt_h);
+            (c.mode.clone(), c.display, c.max_edge.min(lossless_cap), c.jpeg_quality)
         };
 
         let frame = tokio::task::spawn_blocking(move || {
@@ -821,8 +1209,12 @@ pub async fn run_standalone_rust_goal_with_prior(
         .map_err(|e| format!("Capture join error: {e}"))??;
 
         let mapping = frame.mapping;
+        let _ = crate::win_input::confirm_reobserved(
+            crate::win_input::current_context_version().saturating_add(1),
+        );
         let pre_jpg = frame.jpeg_bytes.clone();
-        let (uia_text, ocr_text, anchors) = tokio::task::spawn_blocking(move || {
+        let pre_fg_title = foreground_window_title();
+        let (pre_uia_anchors, uia_text, ocr_text, anchors) = tokio::task::spawn_blocking(move || {
             let (uia, _cache_hit) = capture_foreground_uia_anchors_cached(mapping, 28, 120);
             let ocr = extract_som_markers_from_jpeg(&pre_jpg, 42);
             let mut reg_map: HashMap<String, (i32, i32)> = HashMap::new();
@@ -832,8 +1224,10 @@ pub async fn run_standalone_rust_goal_with_prior(
             for (idx, m) in ocr.iter().enumerate() {
                 reg_map.insert(format!("@t{}", idx + 1), (m.cx, m.cy));
             }
+            let uia_ctx = format_uia_context(&uia);
             (
-                format_uia_context(&uia),
+                uia,
+                uia_ctx,
                 format_som_context(&ocr),
                 AnchorRegistry::from_map(reg_map),
             )
@@ -893,7 +1287,9 @@ pub async fn run_standalone_rust_goal_with_prior(
                 while ctrl_inner.is_paused() && !ctrl_inner.is_cancelled() {
                     tokio::time::sleep(Duration::from_millis(60)).await;
                 }
-                if !ctrl_inner.is_revision_current(env.revision) {
+                if !ctrl_inner.is_revision_current(env.revision)
+                    || !ctrl_inner.is_generation_current(env.intent_generation)
+                {
                     finished = true;
                     break;
                 }
@@ -937,6 +1333,8 @@ pub async fn run_standalone_rust_goal_with_prior(
                             action_id: env.action_id,
                             task_id: env.task_id,
                             revision: env.revision,
+                            intent_generation: env.intent_generation,
+                            takeover_epoch: env.takeover_epoch,
                             action: ParsedAction::Wire(line.clone()),
                         };
                         if let Err(reason) = authorize_action_envelope(
@@ -992,7 +1390,7 @@ pub async fn run_standalone_rust_goal_with_prior(
             &user_prompt,
             &frame.jpeg_bytes,
             |line| {
-                if !ctrl.is_revision_current(task_rev) {
+                if !ctrl.is_revision_current(task_rev) || !ctrl.is_generation_current(task_gen) {
                     return;
                 }
                 if let Some(act) = parse_action_line(&line) {
@@ -1002,6 +1400,8 @@ pub async fn run_standalone_rust_goal_with_prior(
                         action_id: action_seq,
                         task_id,
                         revision: task_rev,
+                        intent_generation: task_gen,
+                        takeover_epoch: task_takeover_epoch,
                         action: act,
                     });
                 }
@@ -1037,9 +1437,23 @@ pub async fn run_standalone_rust_goal_with_prior(
             break;
         }
 
-        // 动作后使用 Rust ort DINOv2-small 计算潜空间变化，单次编码同时复用给 JEPA 预测器
+        // R3 adaptive UIA settle (ignores ticking clocks) before DINOv2 post-action verification
         if ran_wire_in_step && verifier.is_model_present() {
-            tokio::time::sleep(Duration::from_millis(150)).await;
+            for _ in 0..3 {
+                tokio::time::sleep(Duration::from_millis(40)).await;
+                let pre_clone = pre_uia_anchors.clone();
+                let pre_t = pre_fg_title.clone();
+                let settled = tokio::task::spawn_blocking(move || {
+                    let (curr_uia, _) = capture_foreground_uia_anchors_cached(mapping, 28, 60);
+                    let curr_t = foreground_window_title();
+                    has_meaningful_uia_change(&pre_t, &pre_clone, &curr_t, &curr_uia)
+                })
+                .await
+                .unwrap_or(false);
+                if settled {
+                    break;
+                }
+            }
             let (cap_mode, cap_disp, cap_edge, cap_qual) = {
                 let c = bridge.capture_cfg.lock().unwrap_or_else(|e| e.into_inner());
                 (c.mode.clone(), c.display, c.max_edge, c.jpeg_quality)
@@ -1246,6 +1660,10 @@ pub mod contract {
         pub source: String,
         #[serde(default)]
         pub approval_token: Option<String>,
+        #[serde(default)]
+        pub intent_generation: Option<u64>,
+        #[serde(default)]
+        pub takeover_epoch: Option<u64>,
         #[serde(default = "default_contract_version")]
         pub contract_version: String,
     }
@@ -1298,6 +1716,16 @@ pub mod contract {
         }
         if !ctrl.is_revision_current(env.revision) {
             return Err(ContractErrorCode::RevisionStale);
+        }
+        if let Some(gen) = env.intent_generation {
+            if !ctrl.is_generation_current(gen) {
+                return Err(ContractErrorCode::RevisionStale);
+            }
+        }
+        if let Some(ep) = env.takeover_epoch {
+            if crate::win_input::check_takeover_and_reobserve(Some(ep)).is_err() {
+                return Err(ContractErrorCode::PreconditionFailed);
+            }
         }
         let has_approval = env
             .approval_token
@@ -1374,24 +1802,28 @@ mod tests {
     #[test]
     fn revision_controller_drops_stale_revision_and_blocks_high_risk() {
         let ctrl = TaskRevisionController::new();
-        let (tid1, rev1) = ctrl.begin_new_task();
+        let (tid1, rev1, gen1) = ctrl.begin_new_task_with_generation();
         let ok_env = ActionEnvelope {
             action_id: 1,
             task_id: tid1,
             revision: rev1,
+            intent_generation: gen1,
+            takeover_epoch: 0,
             action: ParsedAction::Wire("click 500 300".into()),
         };
-        assert!(authorize_action_envelope(&ctrl, &ok_env, true, "Notepad").is_ok());
+        assert!(authorize_action_envelope_with_state(&ctrl, &ok_env, true, "Notepad", 0, false).is_ok());
 
         // High-risk command must be blocked by Rust safety gate
         let risk_env = ActionEnvelope {
             action_id: 2,
             task_id: tid1,
             revision: rev1,
+            intent_generation: gen1,
+            takeover_epoch: 0,
             action: ParsedAction::Wire("hotkey alt+f4".into()),
         };
         assert_eq!(
-            authorize_action_envelope(&ctrl, &risk_env, true, "Notepad"),
+            authorize_action_envelope_with_state(&ctrl, &risk_env, true, "Notepad", 0, false),
             Err(StopReason::BlockedBySafety)
         );
 
@@ -1399,7 +1831,7 @@ mod tests {
         let (_tid2, rev2) = ctrl.begin_new_task();
         assert!(rev2 > rev1);
         assert_eq!(
-            authorize_action_envelope(&ctrl, &ok_env, true, "Notepad"),
+            authorize_action_envelope_with_state(&ctrl, &ok_env, true, "Notepad", 0, false),
             Err(StopReason::RevisionSuperseded)
         );
 
@@ -1412,16 +1844,20 @@ mod tests {
         assert!(rev3 > rev2);
         assert!(ctrl.is_cancelled());
         assert_eq!(
-            authorize_action_envelope(
+            authorize_action_envelope_with_state(
                 &ctrl,
                 &ActionEnvelope {
                     action_id: 3,
                     task_id: tid1,
                     revision: rev2,
+                    intent_generation: ctrl.current_intent_generation(),
+                    takeover_epoch: 0,
                     action: ParsedAction::Wire("scroll 0 -200".into()),
                 },
                 true,
-                "Notepad"
+                "Notepad",
+                0,
+                false,
             ),
             Err(StopReason::Cancelled)
         );
@@ -1483,5 +1919,152 @@ mod tests {
         };
         let encoded = serde_json::to_string(&ver).expect("serialize verification");
         assert!(encoded.contains("\"Verified\""));
+    }
+
+    #[test]
+    fn courtesy_classifier_ignores_pure_courtesy_and_preserves_real_commands() {
+        assert_eq!(classify_courtesy_utterance("谢谢"), UtteranceCourtesyClass::PureCourtesy);
+        assert_eq!(classify_courtesy_utterance("好的。"), UtteranceCourtesyClass::PureCourtesy);
+        assert_eq!(classify_courtesy_utterance("Thank you!"), UtteranceCourtesyClass::PureCourtesy);
+        assert_eq!(classify_courtesy_utterance("收到"), UtteranceCourtesyClass::PureCourtesy);
+
+        assert_eq!(
+            classify_courtesy_utterance("好的，打开浏览器"),
+            UtteranceCourtesyClass::CommandWithCourtesyPrefix("打开浏览器".into())
+        );
+        assert_eq!(
+            classify_courtesy_utterance("谢谢，继续"),
+            UtteranceCourtesyClass::CommandWithCourtesyPrefix("继续".into())
+        );
+        assert_eq!(
+            classify_courtesy_utterance("ok open notepad"),
+            UtteranceCourtesyClass::CommandWithCourtesyPrefix("open notepad".into())
+        );
+        assert_eq!(
+            classify_courtesy_utterance("帮我打开记事本"),
+            UtteranceCourtesyClass::NormalCommand("帮我打开记事本".into())
+        );
+    }
+
+    #[test]
+    fn partial_speech_blocks_send_delete_pay_overwrite_and_submit() {
+        assert!(is_safe_partial_wire_cmd("open_app \"notepad\""));
+        assert!(is_safe_partial_wire_cmd("scroll 0 -300"));
+        assert!(!is_safe_partial_wire_cmd("open_url \"https://pay.example.com/checkout\""));
+        assert!(!is_safe_partial_wire_cmd("open_app \"delete_tool\""));
+        assert!(!is_safe_partial_wire_cmd("focus send_button"));
+        assert!(!is_safe_partial_wire_cmd("focus overwrite_file"));
+        assert!(!is_safe_partial_wire_cmd("focus submit_order"));
+        assert!(!is_safe_partial_wire_cmd("press enter"));
+    }
+
+    #[test]
+    fn typed_local_fast_path_allows_whitelist_and_rejects_shell_or_takeover() {
+        assert_eq!(
+            route_typed_local_fast_path("好的，打开浏览器", 1, 1, false),
+            Some(TypedLocalOp::OpenKnownApp(KnownLocalApp::Browser))
+        );
+        assert_eq!(
+            route_typed_local_fast_path("谢谢", 1, 1, false),
+            None
+        );
+        assert_eq!(
+            route_typed_local_fast_path("向下滚动", 1, 1, false),
+            Some(TypedLocalOp::ScrollActive { delta_lines: -3 })
+        );
+        // Shell injection / chaining MUST be rejected
+        assert_eq!(route_typed_local_fast_path("打开浏览器 && calc", 1, 1, false), None);
+        assert_eq!(route_typed_local_fast_path("powershell -c whoami", 1, 1, false), None);
+        assert_eq!(route_typed_local_fast_path("open notepad; del a.txt", 1, 1, false), None);
+        // Active takeover or unconfirmed reobserve MUST exit Fast Path
+        assert_eq!(route_typed_local_fast_path("打开浏览器", 1, 2, false), None);
+        assert_eq!(route_typed_local_fast_path("打开浏览器", 1, 1, true), None);
+    }
+
+    #[test]
+    fn concurrent_intent_generation_fence_guarantees_zero_stale_dispatch() {
+        use std::sync::atomic::AtomicUsize;
+
+        let ctrl = Arc::new(TaskRevisionController::new());
+        let stale_dispatches = Arc::new(AtomicUsize::new(0));
+        let valid_dispatches = Arc::new(AtomicUsize::new(0));
+
+        let (tid, rev, gen0) = ctrl.begin_new_task_with_generation();
+        // Spawn a mutator thread that rapidly advances intent_generation
+        let ctrl_mut = ctrl.clone();
+        let mutator = std::thread::spawn(move || {
+            for _ in 0..200 {
+                let _ = ctrl_mut.advance_intent_generation();
+                std::thread::yield_now();
+            }
+        });
+
+        // Spawn 4 worker threads attempting to dispatch old generation (gen0) actions + retry checks
+        let mut workers = Vec::new();
+        for w in 0..4u64 {
+            let c = ctrl.clone();
+            let stale_cnt = stale_dispatches.clone();
+            let valid_cnt = valid_dispatches.clone();
+            workers.push(std::thread::spawn(move || {
+                for i in 0..200u64 {
+                    let cur_gen = c.current_intent_generation();
+                    let stale_env = ActionEnvelope {
+                        action_id: w * 1000 + i,
+                        task_id: tid,
+                        revision: rev,
+                        intent_generation: gen0,
+                        takeover_epoch: 0,
+                        action: ParsedAction::Wire("scroll 0 -100".into()),
+                    };
+                    if authorize_action_envelope_with_state(&c, &stale_env, true, "Notepad", 0, false).is_ok() {
+                        // Only legal if cur_gen was still gen0 at authorization time
+                        if c.current_intent_generation() == gen0 {
+                            valid_cnt.fetch_add(1, Ordering::Relaxed);
+                        } else if cur_gen > gen0 {
+                            stale_cnt.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                    // Retry attempt with definitely-stale generation 0 must always fail
+                    assert_eq!(
+                        authorize_retry_attempt(&c, rev, 0, 0, 0, false),
+                        Err(StopReason::GenerationSuperseded)
+                    );
+                }
+            }));
+        }
+
+        mutator.join().expect("mutator join");
+        for w in workers {
+            w.join().expect("worker join");
+        }
+        assert_eq!(stale_dispatches.load(Ordering::Relaxed), 0, "stale_dispatch MUST be 0");
+
+        // After mutator finished, gen0 is guaranteed superseded across envelope & retry gates
+        let final_env = ActionEnvelope {
+            action_id: 9999,
+            task_id: tid,
+            revision: rev,
+            intent_generation: gen0,
+            takeover_epoch: 0,
+            action: ParsedAction::Wire("scroll 0 -100".into()),
+        };
+        assert_eq!(
+            authorize_action_envelope_with_state(&ctrl, &final_env, true, "Notepad", 0, false),
+            Err(StopReason::GenerationSuperseded)
+        );
+        assert_eq!(
+            authorize_action_envelope_with_state(
+                &ctrl,
+                &ActionEnvelope {
+                    intent_generation: ctrl.current_intent_generation(),
+                    ..final_env
+                },
+                true,
+                "Notepad",
+                1,
+                false,
+            ),
+            Err(StopReason::HumanTakeover)
+        );
     }
 }

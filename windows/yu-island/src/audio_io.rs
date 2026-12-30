@@ -487,6 +487,7 @@ pub fn spawn_wasapi_mic_worker(
                 }
 
                 let mut accum: Vec<f32> = Vec::with_capacity(block_frames * 2);
+                let mut duplex_aligner = DuplexClockAligner::new();
                 let mut last_level_emit = Instant::now();
 
                 while !stop.load(Ordering::Relaxed) && live_enabled.load(Ordering::Relaxed) {
@@ -519,6 +520,12 @@ pub fn spawn_wasapi_mic_worker(
 
                                 let pcm24k = resample_mono_f32_to_pcm16_24k(&chunk, src_rate);
                                 if !pcm24k.is_empty() {
+                                    let mic_i16: Vec<i16> = pcm24k
+                                        .chunks_exact(2)
+                                        .step_by(3)
+                                        .map(|b| i16::from_le_bytes([b[0], b[1]]))
+                                        .collect();
+                                    let _ = duplex_aligner.join_mic_pcm16(&mic_i16);
                                     let _ = chunk_tx.send(MicChunk { pcm24k });
                                 }
                             }
@@ -537,9 +544,114 @@ pub fn spawn_wasapi_mic_worker(
         .ok();
 }
 
+/// R5 (ported from kalino `duplex.rs`, Apache-2.0): dual-channel 16kHz mic/loopback clock aligner.
+/// Holds microphone samples back by `HOLD` (80ms) and cushions playback reference by `CUSHION` (40ms)
+/// with adaptive ppm clock-drift tracking so speaker TTS never self-triggers voice interruption.
+#[allow(dead_code)]
+pub struct DuplexClockAligner {
+    heard: std::collections::VecDeque<i16>,
+    played: std::collections::VecDeque<i16>,
+    dry: bool,
+    at: f64,
+    pace: f64,
+    level: f64,
+    usual: f64,
+    watched: f64,
+}
+
+#[allow(dead_code)]
+impl DuplexClockAligner {
+    pub const SAMPLE_RATE: usize = 16_000;
+    pub const HOLD_SAMPLES: usize = 1280; // 80 ms
+    pub const CUSHION_SAMPLES: usize = 640; // 40 ms
+    const MAX_QUEUE: usize = 2 * Self::SAMPLE_RATE;
+    const WATCH_SAMPLES: f64 = 10.0 * Self::SAMPLE_RATE as f64;
+    const EASE_SAMPLES: f64 = 96.0; // 6 ms deadband
+    const FOLLOW_DIV: f64 = 32.0 * Self::SAMPLE_RATE as f64;
+
+    pub fn new() -> Self {
+        Self {
+            heard: std::collections::VecDeque::from(vec![0i16; Self::HOLD_SAMPLES]),
+            played: std::collections::VecDeque::new(),
+            dry: true,
+            at: 0.0,
+            pace: 0.0,
+            level: 0.0,
+            usual: 0.0,
+            watched: 0.0,
+        }
+    }
+
+    pub fn push_playback_pcm16(&mut self, samples: &[i16]) {
+        self.played.extend(samples.iter().copied());
+        let over = self.played.len().saturating_sub(Self::MAX_QUEUE);
+        if over > 0 {
+            self.played.drain(..over);
+        }
+    }
+
+    /// Aligns incoming mic PCM16 with delayed loopback reference into interleaved `[mic, far]` pairs.
+    pub fn join_mic_pcm16(&mut self, mic: &[i16]) -> Vec<(i16, i16)> {
+        self.heard.extend(mic.iter().copied());
+        let n = mic.len();
+        let mut out = Vec::with_capacity(n);
+        if self.dry && self.played.len() >= Self::CUSHION_SAMPLES {
+            self.dry = false;
+            self.at = 0.0;
+        }
+        let step = (1.0 + self.pace).clamp(0.995, 1.005);
+        for _ in 0..n {
+            let near = self.heard.pop_front().unwrap_or(0);
+            let far = if self.dry || self.played.len() < 2 {
+                self.dry = true;
+                0
+            } else {
+                let idx = self.at as usize;
+                if idx + 1 >= self.played.len() {
+                    self.dry = true;
+                    self.played.clear();
+                    self.at = 0.0;
+                    0
+                } else {
+                    let frac = self.at - (idx as f64);
+                    let a = self.played[idx] as f64;
+                    let b = self.played[idx + 1] as f64;
+                    let val = (a + (b - a) * frac).round().clamp(-32768.0, 32767.0) as i16;
+                    self.at += step;
+                    let whole = self.at.floor() as usize;
+                    if whole > 0 && whole <= self.played.len() {
+                        self.played.drain(..whole);
+                        self.at -= whole as f64;
+                    }
+                    val
+                }
+            };
+            out.push((near, far));
+        }
+
+        // Smooth queue level and gently steer playback pace to compensate sound-card ppm drift
+        let qlen = self.played.len() as f64;
+        if self.watched < Self::WATCH_SAMPLES {
+            let w = (n as f64) / (self.watched + n as f64).max(1.0);
+            self.usual += (qlen - self.usual) * w;
+            self.level = self.usual;
+            self.watched += n as f64;
+        } else {
+            self.level += (qlen - self.level) * ((n as f64) / Self::WATCH_SAMPLES).min(1.0);
+            let err = self.level - self.usual;
+            if err.abs() > Self::EASE_SAMPLES {
+                self.pace = (err / Self::FOLLOW_DIV).clamp(-0.002, 0.002);
+            } else {
+                self.pace = 0.0;
+            }
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::resample_mono_f32_to_pcm16_24k;
+    use super::{resample_mono_f32_to_pcm16_24k, DuplexClockAligner};
 
     #[test]
     fn resampler_converts_48khz_to_24khz_pcm16_bytes() {
@@ -557,5 +669,24 @@ mod tests {
         assert_eq!(out.len(), 960 * 2); // 960 samples @ 24kHz
         let s0 = i16::from_le_bytes([out[0], out[1]]);
         assert!((s0 - 16384).abs() <= 2);
+    }
+
+    #[test]
+    fn duplex_clock_aligner_holds_mic_80ms_and_aligns_playback_reference() {
+        let mut aligner = DuplexClockAligner::new();
+        // Before playback reaches 40ms CUSHION, far reference stays 0
+        let first = aligner.join_mic_pcm16(&vec![1000i16; 320]);
+        assert_eq!(first.len(), 320);
+        assert!(first.iter().all(|&(near, far)| near == 0 && far == 0));
+
+        // Feed 80ms of playback reference -> far channel becomes active while mic is still held back
+        aligner.push_playback_pcm16(&vec![500i16; 1280]);
+        let second = aligner.join_mic_pcm16(&vec![2000i16; 320]);
+        assert!(second.iter().all(|&(_, far)| far == 500));
+
+        // After 1280 samples (80ms) have passed, the original mic=1000 samples emerge aligned
+        let _ = aligner.join_mic_pcm16(&vec![0i16; 640]);
+        let delayed = aligner.join_mic_pcm16(&vec![0i16; 320]);
+        assert!(delayed.iter().any(|&(near, _)| near == 1000));
     }
 }

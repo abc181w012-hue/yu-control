@@ -370,6 +370,16 @@ pub fn spawn_hit_test_and_hotkey_workers(
             let mut rbutton_down_prev = false;
             let mut prev_cursor: Option<(i32, i32)> = None;
             let mut last_takeover_at: Option<Instant> = None;
+            let mut prev_kbd_down = [false; 256];
+            // Physical keyboard VKs monitored for human takeover (excludes mouse buttons 0x01..0x06)
+            const TAKEOVER_KBD_VKS: &[i32] = &[
+                0x08, 0x09, 0x0D, 0x10, 0x11, 0x12, 0x1B, 0x20, 0x21, 0x22, 0x23, 0x24,
+                0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E,
+                0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39,
+                0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4A, 0x4B, 0x4C, 0x4D,
+                0x4E, 0x4F, 0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5A,
+                0x5B, 0x5C, 0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7A, 0x7B,
+            ];
             let mut last_esc_down = false;
             let mut last_esc_at: Option<Instant> = None;
 
@@ -459,17 +469,56 @@ pub fn spawn_hit_test_and_hotkey_workers(
                     if l_edge && !inside && hb.pinned_open.load(Ordering::Relaxed) {
                         let _ = app_hit.emit_to("island", "island://outside-click", serde_json::json!({}));
                     }
-                    // Instant user takeover: if user physically clicks outside the island while AI is executing a task
+                    let busy_now = task_busy.load(Ordering::Relaxed);
+                    // Instant user takeover: physical mouse click outside island while AI is executing
                     if (l_edge || r_edge)
-                        && !inside
-                        && !ai_busy_injecting
-                        && task_busy.load(Ordering::Relaxed)
+                        && crate::win_input::evaluate_physical_takeover(
+                            crate::win_input::TakeoverTouch::Button,
+                            0x01,
+                            0,
+                            ai_busy_injecting,
+                            inside,
+                            busy_now,
+                        )
+                        .is_some()
                     {
+                        let _ = crate::win_input::trigger_human_takeover("鼠标点击");
                         let cooled = last_takeover_at
                             .is_none_or(|t| t.elapsed() >= Duration::from_millis(800));
                         if cooled {
                             last_takeover_at = Some(Instant::now());
                             on_user_takeover("鼠标点击");
+                        }
+                    }
+                    // Instant user takeover: physical keyboard press while AI is executing (excluding Alt+Space & media keys)
+                    let alt_down = ((GetAsyncKeyState(0x12) as u16) & 0x8000) != 0;
+                    let mut kbd_takeover_vk: Option<u16> = None;
+                    for &vk in TAKEOVER_KBD_VKS {
+                        let down = ((GetAsyncKeyState(vk) as u16) & 0x8000) != 0;
+                        let edge = down && !prev_kbd_down[vk as usize];
+                        prev_kbd_down[vk as usize] = down;
+                        if edge && !(vk == 0x20 && alt_down) {
+                            kbd_takeover_vk = Some(vk as u16);
+                        }
+                    }
+                    if let Some(vk) = kbd_takeover_vk {
+                        if crate::win_input::evaluate_physical_takeover(
+                            crate::win_input::TakeoverTouch::Key,
+                            vk,
+                            0,
+                            ai_busy_injecting,
+                            false,
+                            busy_now,
+                        )
+                        .is_some()
+                        {
+                            let _ = crate::win_input::trigger_human_takeover("键盘按键");
+                            let cooled = last_takeover_at
+                                .is_none_or(|t| t.elapsed() >= Duration::from_millis(800));
+                            if cooled {
+                                last_takeover_at = Some(Instant::now());
+                                on_user_takeover("键盘按键");
+                            }
                         }
                     }
                     mouse_down_prev = lbutton_down;

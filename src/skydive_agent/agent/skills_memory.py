@@ -217,3 +217,105 @@ class LayeredMemoryStore:
         for mid in ids:
             self._records.pop(mid, None)
         return len(ids)
+
+
+@dataclass
+class ExperienceEntry:
+    """App+Goal scoped experience entry for candidate ranking (forbids raw screen coordinates)."""
+
+    entry_id: str
+    app_id: str
+    app_version: str
+    goal_class: str
+    semantic_selector: str
+    precondition_sig: str
+    postcondition_sig: str
+    success_count: int = 0
+    failure_count: int = 0
+    unexpected_paused: bool = False
+    updated_at_ms: float = 0.0
+    authority_eligible: bool = False
+
+
+class ExperienceStore:
+    """Scoped experience ranking store (BlinkDive + spec 08): never stores raw coordinates or elevates authority."""
+
+    def __init__(self, *, decay_half_life_ms: float = 7 * 24 * 3600 * 1000.0) -> None:
+        self.decay_half_life_ms = float(decay_half_life_ms)
+        self._entries: dict[str, ExperienceEntry] = {}
+
+    @staticmethod
+    def _reject_raw_coordinates(selector: str) -> None:
+        low = selector.strip().lower()
+        if not low:
+            raise ValueError("semantic_selector must not be empty")
+        for forbidden in ("raw_xy:", "screen_x=", "screen_y=", "click ", "coord("):
+            if forbidden in low:
+                raise ValueError(f"ExperienceStore forbids raw screen coordinates: {selector!r}")
+
+    def record_outcome(
+        self,
+        *,
+        entry_id: str,
+        app_id: str,
+        app_version: str,
+        goal_class: str,
+        semantic_selector: str,
+        precondition_sig: str,
+        postcondition_sig: str,
+        outcome: str,  # success | no_effect | unexpected
+        now_ms: float | None = None,
+    ) -> ExperienceEntry:
+        self._reject_raw_coordinates(semantic_selector)
+        ts = time.time() * 1000.0 if now_ms is None else float(now_ms)
+        existing = self._entries.get(entry_id)
+        if existing is None:
+            existing = ExperienceEntry(
+                entry_id=entry_id,
+                app_id=app_id,
+                app_version=app_version,
+                goal_class=goal_class,
+                semantic_selector=semantic_selector,
+                precondition_sig=precondition_sig,
+                postcondition_sig=postcondition_sig,
+                updated_at_ms=ts,
+                authority_eligible=False,
+            )
+            self._entries[entry_id] = existing
+        existing.updated_at_ms = ts
+        existing.authority_eligible = False
+        if outcome == "success":
+            existing.success_count += 1
+        elif outcome == "unexpected":
+            existing.failure_count += 1
+            existing.unexpected_paused = True
+        else:
+            existing.failure_count += 1
+        return existing
+
+    def score_entry(self, entry: ExperienceEntry, *, now_ms: float) -> float:
+        if entry.unexpected_paused:
+            return -1e9
+        age = max(0.0, now_ms - entry.updated_at_ms)
+        decay = 0.5 ** (age / max(1.0, self.decay_half_life_ms))
+        raw_score = (entry.success_count * 1.0) - (entry.failure_count * 1.5)
+        return raw_score * decay
+
+    def rank_candidates(
+        self,
+        *,
+        app_id: str,
+        goal_class: str,
+        now_ms: float | None = None,
+    ) -> list[ExperienceEntry]:
+        ts = time.time() * 1000.0 if now_ms is None else float(now_ms)
+        scoped = [
+            e
+            for e in self._entries.values()
+            if e.app_id == app_id and e.goal_class == goal_class and not e.unexpected_paused
+        ]
+        scoped.sort(key=lambda e: self.score_entry(e, now_ms=ts), reverse=True)
+        return scoped
+
+    def delete_entry(self, entry_id: str) -> bool:
+        return self._entries.pop(entry_id, None) is not None

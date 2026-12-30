@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 import hashlib
 import json
+import shutil
 import time
 import uuid
 from typing import Any, AsyncIterator
@@ -342,3 +343,115 @@ class TaskOrchestrator:
                 },
             )
         return chk
+
+
+@dataclass(frozen=True)
+class LocalCliProvider:
+    """Discovered local CLI subscription provider (planning only; never bypasses Rust Safety Gate)."""
+
+    name: str
+    executable: str
+    available: bool
+    authority_eligible: bool = False
+
+
+def discover_local_cli_providers(
+    candidates: tuple[str, ...] = ("claude", "codex", "gemini", "opencode"),
+    which_fn: Any | None = None,
+) -> list[LocalCliProvider]:
+    """Read-only discovery of installed local CLI tools for optional BYOS planning."""
+    resolver = which_fn or shutil.which
+    found: list[LocalCliProvider] = []
+    for name in candidates:
+        path = resolver(name)
+        found.append(
+            LocalCliProvider(
+                name=name,
+                executable=str(path or ""),
+                available=bool(path),
+                authority_eligible=False,
+            )
+        )
+    return found
+
+
+@dataclass(frozen=True)
+class LiveContextSnapshot:
+    """Structured Live Context snapshot with TTL, window/display topology, and privacy metadata."""
+
+    context_version: int
+    foreground_hwnd: int
+    app_id: str
+    display_id: str
+    dpi_scale: float
+    frame_id: str
+    created_at_ms: float
+    ttl_ms: float = 5_000.0
+    uia_summary: tuple[str, ...] = ()
+    recent_events: tuple[str, ...] = ()
+    privacy_redacted: bool = True
+
+    def is_valid_for(
+        self,
+        *,
+        now_ms: float,
+        current_hwnd: int,
+        current_display_id: str,
+        current_dpi_scale: float,
+    ) -> tuple[bool, str]:
+        if (now_ms - self.created_at_ms) > self.ttl_ms:
+            return False, "context_ttl_expired"
+        if current_hwnd and self.foreground_hwnd and current_hwnd != self.foreground_hwnd:
+            return False, "foreground_hwnd_changed"
+        if current_display_id and self.display_id and current_display_id != self.display_id:
+            return False, "display_topology_changed"
+        if abs(current_dpi_scale - self.dpi_scale) > 1e-3:
+            return False, "dpi_scale_changed"
+        return True, "ok"
+
+
+@dataclass(frozen=True)
+class DelegatedBackgroundBrief:
+    """Compact structured handoff from fast Live Context frontend to async backend orchestrator."""
+
+    brief_id: str
+    goal: str
+    context_version: int
+    app_id: str
+    key_facts: tuple[str, ...]
+    requires_desktop_focus: bool = False
+
+
+class AsyncLiveContextDelegator:
+    """Two-tier Live Context delegator: compresses multi-frame context and dispatches async tasks without stealing focus."""
+
+    def __init__(self, orchestrator: TaskOrchestrator) -> None:
+        self.orchestrator = orchestrator
+        self._queue: list[DelegatedBackgroundBrief] = []
+
+    def compress_and_delegate(
+        self,
+        *,
+        brief_id: str,
+        goal: str,
+        snapshot: LiveContextSnapshot,
+        spoken_clauses: list[str],
+    ) -> DelegatedBackgroundBrief:
+        facts = tuple(
+            [f"app={snapshot.app_id}", f"frame={snapshot.frame_id}"]
+            + [c.strip() for c in spoken_clauses if c.strip()][:8]
+        )
+        brief = DelegatedBackgroundBrief(
+            brief_id=brief_id,
+            goal=goal.strip(),
+            context_version=snapshot.context_version,
+            app_id=snapshot.app_id,
+            key_facts=facts,
+            requires_desktop_focus=False,
+        )
+        self.orchestrator.create_task(brief_id)
+        self._queue.append(brief)
+        return brief
+
+    def pending_briefs(self) -> list[DelegatedBackgroundBrief]:
+        return list(self._queue)

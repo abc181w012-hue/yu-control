@@ -364,4 +364,261 @@ mod tests {
         let anchors = capture_foreground_uia_anchors(map, 16, 120);
         assert!(anchors.len() <= 16);
     }
+
+    #[test]
+    fn semantic_wait_handles_match_timeout_cancel_and_takeover() {
+        use super::{
+            semantic_wait_with_probe, SemanticWaitOutcome, WaitCondition, WaitPredicate,
+        };
+        let ctrl = crate::rust_brain::TaskRevisionController::new();
+        let (_tid, rev, gen) = ctrl.begin_new_task_with_generation();
+
+        // 1. Matches on second poll
+        let mut polls = 0usize;
+        let cond_ok = WaitCondition {
+            predicate: WaitPredicate::TextContains("保存成功".into()),
+            timeout_ms: 200,
+            poll_interval_ms: 5,
+            expected_revision: rev,
+            expected_generation: gen,
+            expected_takeover_epoch: 0,
+        };
+        let out_ok = semantic_wait_with_probe(
+            &cond_ok,
+            &ctrl,
+            |_| Ok(()),
+            || {
+                polls += 1;
+                if polls >= 2 {
+                    vec![UiaElementAnchor {
+                        id: 1,
+                        role: "Text",
+                        name: "文件保存成功".into(),
+                        cx: 100,
+                        cy: 100,
+                    }]
+                } else {
+                    Vec::new()
+                }
+            },
+        );
+        assert!(matches!(out_ok, SemanticWaitOutcome::Matched { .. }));
+
+        // 2. Times out cleanly without assuming success
+        let cond_to = WaitCondition {
+            predicate: WaitPredicate::Exists {
+                name_contains: "永不出现".into(),
+            },
+            timeout_ms: 25,
+            poll_interval_ms: 5,
+            expected_revision: rev,
+            expected_generation: gen,
+            expected_takeover_epoch: 0,
+        };
+        let out_to = semantic_wait_with_probe(&cond_to, &ctrl, |_| Ok(()), Vec::new);
+        assert!(matches!(out_to, SemanticWaitOutcome::TimedOut { .. }));
+
+        // 3. Aborts immediately on human takeover
+        let out_tk = semantic_wait_with_probe(
+            &cond_ok,
+            &ctrl,
+            |_| Err("HumanTakeoverReobserveRequired".into()),
+            Vec::new,
+        );
+        assert_eq!(out_tk, SemanticWaitOutcome::TakeoverAborted);
+
+        // 4. Aborts immediately when generation is superseded
+        let _ = ctrl.advance_intent_generation();
+        let out_cancel = semantic_wait_with_probe(&cond_ok, &ctrl, |_| Ok(()), Vec::new);
+        assert_eq!(out_cancel, SemanticWaitOutcome::Cancelled);
+    }
+
+    #[test]
+    fn settle_clock_filter_ignores_timestamps_and_detects_real_ui_changes() {
+        use super::{has_meaningful_uia_change, is_clock_like_text};
+
+        for clk in ["12:34", "12:34:56", "1:05 PM", "04:19 / 12:00", "00:01"] {
+            assert!(is_clock_like_text(clk), "expected clock: {clk}");
+        }
+        for real in ["Save", "Meeting at 3:00", "213x62", "Error 404"] {
+            assert!(!is_clock_like_text(real), "unexpected clock: {real}");
+        }
+
+        let base = vec![
+            UiaElementAnchor { id: 1, role: "Text", name: "01:23".into(), cx: 10, cy: 10 },
+            UiaElementAnchor { id: 2, role: "Button", name: "Pause".into(), cx: 50, cy: 50 },
+        ];
+        let mut tick = base.clone();
+        tick[0].name = "01:24".into();
+        assert!(!has_meaningful_uia_change("Player", &base, "Player", &tick));
+
+        let mut real_change = base.clone();
+        real_change[1].name = "Play".into();
+        assert!(has_meaningful_uia_change("Player", &base, "Player", &real_change));
+    }
+}
+
+/// R3 (ported from BUADive `settle.rs`, MIT): returns true when UIA text is purely a ticking
+/// clock or playback timestamp (`12:34`, `12:34:56`, `1:05 PM`, `04:19 / 12:00`).
+#[allow(dead_code)]
+pub fn is_clock_like_text(s: &str) -> bool {
+    let t = s.trim();
+    if t.is_empty() || t.len() > 24 {
+        return false;
+    }
+    let stripped = t
+        .to_ascii_lowercase()
+        .replace("am", "")
+        .replace("pm", "")
+        .replace('/', " ")
+        .replace('-', " ");
+    let parts: Vec<&str> = stripped.split_whitespace().collect();
+    if parts.is_empty() {
+        return false;
+    }
+    let mut saw_colon = false;
+    for part in parts {
+        if !part.contains(':') {
+            return false;
+        }
+        saw_colon = true;
+        let segs: Vec<&str> = part.split(':').collect();
+        if !(2..=3).contains(&segs.len()) {
+            return false;
+        }
+        if segs
+            .iter()
+            .any(|seg| seg.is_empty() || seg.len() > 2 || !seg.chars().all(|c| c.is_ascii_digit()))
+        {
+            return false;
+        }
+    }
+    saw_colon
+}
+
+/// R3: adaptive UI change detector ignoring ticking clocks on non-interactive text nodes.
+#[allow(dead_code)]
+pub fn has_meaningful_uia_change(
+    prev_title: &str,
+    prev_anchors: &[UiaElementAnchor],
+    curr_title: &str,
+    curr_anchors: &[UiaElementAnchor],
+) -> bool {
+    if prev_title != curr_title {
+        return true;
+    }
+    let sigs = |items: &[UiaElementAnchor]| -> Vec<String> {
+        items
+            .iter()
+            .filter_map(|a| {
+                let interactive = !matches!(a.role, "Text" | "StaticText" | "Image");
+                if !interactive && is_clock_like_text(&a.name) {
+                    return None;
+                }
+                Some(format!("{}|{}", a.role, a.name.trim()))
+            })
+            .collect()
+    };
+    sigs(prev_anchors) != sigs(curr_anchors)
+}
+
+/// Predicate for event/poll-backed UIA Semantic Wait (avoids blind fixed sleeps).
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WaitPredicate {
+    Exists { name_contains: String },
+    Gone { name_contains: String },
+    RoleExists { role: String },
+    TextContains(String),
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+pub struct WaitCondition {
+    pub predicate: WaitPredicate,
+    pub timeout_ms: u64,
+    pub poll_interval_ms: u64,
+    pub expected_revision: u64,
+    pub expected_generation: u64,
+    pub expected_takeover_epoch: u64,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SemanticWaitOutcome {
+    Matched { matched_name: String, elapsed_ms: u64 },
+    TimedOut { elapsed_ms: u64 },
+    Cancelled,
+    TakeoverAborted,
+}
+
+#[allow(dead_code)]
+fn evaluate_wait_predicate(pred: &WaitPredicate, anchors: &[UiaElementAnchor]) -> Option<String> {
+    match pred {
+        WaitPredicate::Exists { name_contains } | WaitPredicate::TextContains(name_contains) => {
+            let needle = name_contains.to_ascii_lowercase();
+            anchors
+                .iter()
+                .find(|a| a.name.to_ascii_lowercase().contains(&needle))
+                .map(|a| a.name.clone())
+        }
+        WaitPredicate::Gone { name_contains } => {
+            let needle = name_contains.to_ascii_lowercase();
+            let still_present = anchors
+                .iter()
+                .any(|a| a.name.to_ascii_lowercase().contains(&needle));
+            if !still_present {
+                Some(format!("gone:{name_contains}"))
+            } else {
+                None
+            }
+        }
+        WaitPredicate::RoleExists { role } => {
+            let needle = role.to_ascii_lowercase();
+            anchors
+                .iter()
+                .find(|a| a.role.to_ascii_lowercase() == needle)
+                .map(|a| a.name.clone())
+        }
+    }
+}
+
+/// Cancellable, takeover-aware Semantic Wait with bounded timeout (never assumes success on timeout).
+#[allow(dead_code)]
+pub fn semantic_wait_with_probe<T, P>(
+    cond: &WaitCondition,
+    ctrl: &crate::rust_brain::TaskRevisionController,
+    mut takeover_gate: T,
+    mut probe_anchors: P,
+) -> SemanticWaitOutcome
+where
+    T: FnMut(u64) -> Result<(), String>,
+    P: FnMut() -> Vec<UiaElementAnchor>,
+{
+    let t0 = Instant::now();
+    let deadline = Duration::from_millis(cond.timeout_ms.max(1));
+    let step = Duration::from_millis(cond.poll_interval_ms.clamp(5, 250));
+    loop {
+        if !ctrl.is_revision_current(cond.expected_revision)
+            || !ctrl.is_generation_current(cond.expected_generation)
+        {
+            return SemanticWaitOutcome::Cancelled;
+        }
+        if takeover_gate(cond.expected_takeover_epoch).is_err() {
+            return SemanticWaitOutcome::TakeoverAborted;
+        }
+        let anchors = probe_anchors();
+        if let Some(matched_name) = evaluate_wait_predicate(&cond.predicate, &anchors) {
+            return SemanticWaitOutcome::Matched {
+                matched_name,
+                elapsed_ms: t0.elapsed().as_millis() as u64,
+            };
+        }
+        if t0.elapsed() >= deadline {
+            return SemanticWaitOutcome::TimedOut {
+                elapsed_ms: t0.elapsed().as_millis() as u64,
+            };
+        }
+        std::thread::sleep(step);
+    }
 }

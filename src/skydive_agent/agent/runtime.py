@@ -40,25 +40,29 @@ from ..context.history_store import HistoryStore, parse_recall_directive
 from ..context.macro_store import MacroStore
 from ..context.memory import SharedKVCacheMemory32K
 from ..context.trajectory_store import TrajectoryStore
-from .scheduler import PriorityClass, PriorityScheduler
+from .scheduler import NestedTaskStack, PriorityClass, PriorityScheduler
 from .outcome_verifier import (
     ActionExpectation,
+    DelayedToggleSettlement,
     ObservationSnapshot,
     OutcomeResult,
     OutcomeVerifier,
+    ScrollPanelVerifier,
 )
 from .orchestrator import (
     ApprovalCheck,
+    AsyncLiveContextDelegator,
     ExecutionPlan,
     RouteDecision,
     TaskOrchestrator,
+    discover_local_cli_providers,
 )
 from .data_governance import (
     GovernedEvidenceStore,
     TrainingPromotionGate,
 )
 from .mcp_hub import McpHub
-from .skills_memory import LayeredMemoryStore, SkillRegistry
+from .skills_memory import ExperienceStore, LayeredMemoryStore, SkillRegistry
 from ..llm.client import DualModeLLM, UnifiedDualModeLLM
 from ..types import ActionCommand, ActionResult, EngineEvent, ReflectionDecision, ScreenFrame, format_ts
 from .audio_pipeline import feed_vad_pcm, flush_vad_audio, run_partial_speech_step
@@ -237,6 +241,12 @@ class SkyDiveRuntime:
         )
         self.skill_registry = SkillRegistry()
         self.layered_memory = LayeredMemoryStore()
+        self.scroll_verifier = ScrollPanelVerifier()
+        self.toggle_settler = DelayedToggleSettlement(self.outcome_verifier)
+        self.task_stack = NestedTaskStack()
+        self.experience_store = ExperienceStore()
+        self.local_cli_providers = discover_local_cli_providers()
+        self.live_delegator = AsyncLiveContextDelegator(self.orchestrator)
         self._active_task_envelope: Any = None
 
     def verify_step_outcome(

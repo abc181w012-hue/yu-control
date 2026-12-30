@@ -364,6 +364,209 @@ pub fn user_pointer_recently_moved(within_ms: u64) -> bool {
     last > 0 && now_ms().saturating_sub(last) < within_ms
 }
 
+static TAKEOVER_EPOCH: AtomicU64 = AtomicU64::new(0);
+static NEEDS_REOBSERVE: AtomicBool = AtomicBool::new(false);
+static OBSERVED_CONTEXT_VERSION: AtomicU64 = AtomicU64::new(0);
+
+/// Monotonic human takeover epoch; increments on every verified physical keyboard/mouse takeover.
+pub fn current_takeover_epoch() -> u64 {
+    TAKEOVER_EPOCH.load(Ordering::Acquire)
+}
+
+/// True after a human takeover until a fresh screen/context frame confirms `Reobserve`.
+pub fn needs_reobserve() -> bool {
+    NEEDS_REOBSERVE.load(Ordering::Acquire)
+}
+
+#[allow(dead_code)]
+pub fn current_context_version() -> u64 {
+    OBSERVED_CONTEXT_VERSION.load(Ordering::Acquire)
+}
+
+/// Physical input category that triggered human takeover (inspired by SayHand `input_hook.rs`).
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TakeoverTouch {
+    Key,
+    Button,
+    Wheel,
+}
+
+/// Filter out media/volume keys (`0xAD..=0xB7`) and synthetic AltGr left-Ctrl pair (`0xA2 / 0x21D`).
+#[allow(dead_code)]
+pub fn is_ignored_takeover_vk(vk: u16, scan: u32) -> bool {
+    (0xAD..=0xB7).contains(&vk) || (vk == 0xA2 && scan == 0x21D)
+}
+
+/// Pure takeover decision core: free mouse movement never cancels; real click/wheel/non-media key takes over.
+#[allow(dead_code)]
+pub fn evaluate_physical_takeover(
+    touch: TakeoverTouch,
+    vk: u16,
+    scan: u32,
+    injected: bool,
+    inside_island: bool,
+    task_busy: bool,
+) -> Option<TakeoverTouch> {
+    if injected || !task_busy {
+        return None;
+    }
+    match touch {
+        TakeoverTouch::Button | TakeoverTouch::Wheel => {
+            if inside_island {
+                None
+            } else {
+                Some(touch)
+            }
+        }
+        TakeoverTouch::Key => {
+            if is_ignored_takeover_vk(vk, scan) {
+                None
+            } else {
+                Some(TakeoverTouch::Key)
+            }
+        }
+    }
+}
+
+/// Record a physical human takeover: atomically advance `takeover_epoch`, require `Reobserve`,
+/// mark user motion, and release all tracked inputs through the safety verifier.
+pub fn trigger_human_takeover(_reason: &str) -> u64 {
+    let epoch = TAKEOVER_EPOCH.fetch_add(1, Ordering::AcqRel) + 1;
+    NEEDS_REOBSERVE.store(true, Ordering::Release);
+    note_user_pointer_motion();
+    let _ = release_all_inputs_and_verify();
+    epoch
+}
+
+/// Confirm fresh post-takeover observation with a monotonic context/frame version.
+pub fn confirm_reobserved(context_version: u64) -> bool {
+    if context_version == 0 {
+        return false;
+    }
+    let prev = OBSERVED_CONTEXT_VERSION.load(Ordering::Acquire);
+    if context_version > prev {
+        OBSERVED_CONTEXT_VERSION.store(context_version, Ordering::Release);
+        NEEDS_REOBSERVE.store(false, Ordering::Release);
+        true
+    } else if !needs_reobserve() {
+        true
+    } else {
+        false
+    }
+}
+
+/// Final Rust-side gate for human takeover & reobserve discipline.
+pub fn check_takeover_and_reobserve(expected_epoch: Option<u64>) -> Result<(), String> {
+    if needs_reobserve() {
+        return Err(format!(
+            "HumanTakeoverReobserveRequired: takeover_epoch={} requires fresh observation before resuming",
+            current_takeover_epoch()
+        ));
+    }
+    if let Some(exp) = expected_epoch {
+        let cur = current_takeover_epoch();
+        if exp != cur {
+            return Err(format!(
+                "HumanTakeoverSuperseded: action takeover_epoch={exp} != current={cur}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Pointer lease policy distinguishing click/scroll restoration from continuous drag/stroke actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PointerLeasePolicy {
+    SingleClick,
+    DoubleClick,
+    Scroll,
+    Drag,
+    StrokePolyline,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PointerLeaseOutcome {
+    Restored,
+    SkippedByPolicy,
+    SkippedUserMoved,
+    SkippedTakeover,
+    SkippedAbortOrError,
+    RestoreFailed(String),
+}
+
+/// Scoped pointer lease that tracks the user's pre-action cursor, takeover epoch, and motion state.
+#[derive(Debug)]
+pub struct PointerLease {
+    home_cursor: Option<(i32, i32)>,
+    policy: PointerLeasePolicy,
+    acquired_epoch: u64,
+    acquired_move_ms: u64,
+    aborted: bool,
+}
+
+impl PointerLease {
+    pub fn acquire(policy: PointerLeasePolicy, home_cursor: Option<(i32, i32)>) -> Self {
+        Self {
+            home_cursor,
+            policy,
+            acquired_epoch: current_takeover_epoch(),
+            acquired_move_ms: LAST_USER_MOVE_MS.load(Ordering::Acquire),
+            aborted: false,
+        }
+    }
+
+    pub fn mark_aborted(&mut self) {
+        self.aborted = true;
+    }
+
+    pub fn evaluate_restore(&self) -> Result<(i32, i32), PointerLeaseOutcome> {
+        if self.aborted {
+            return Err(PointerLeaseOutcome::SkippedAbortOrError);
+        }
+        if matches!(
+            self.policy,
+            PointerLeasePolicy::Drag | PointerLeasePolicy::StrokePolyline
+        ) {
+            return Err(PointerLeaseOutcome::SkippedByPolicy);
+        }
+        if current_takeover_epoch() != self.acquired_epoch || needs_reobserve() {
+            return Err(PointerLeaseOutcome::SkippedTakeover);
+        }
+        if LAST_USER_MOVE_MS.load(Ordering::Acquire) > self.acquired_move_ms {
+            return Err(PointerLeaseOutcome::SkippedUserMoved);
+        }
+        if current_input_state() == InputState::Unknown {
+            return Err(PointerLeaseOutcome::SkippedAbortOrError);
+        }
+        self.home_cursor.ok_or(PointerLeaseOutcome::SkippedByPolicy)
+    }
+
+    pub fn finish_with<F>(self, mut restore_fn: F) -> PointerLeaseOutcome
+    where
+        F: FnMut(i32, i32) -> Result<(), String>,
+    {
+        match self.evaluate_restore() {
+            Ok((hx, hy)) => match restore_fn(hx, hy) {
+                Ok(()) => PointerLeaseOutcome::Restored,
+                Err(e) => {
+                    set_input_state(InputState::Unknown);
+                    PointerLeaseOutcome::RestoreFailed(e)
+                }
+            },
+            Err(outcome) => outcome,
+        }
+    }
+
+    /// Restore cursor under InjectGuard + InputLedger + SYNTHETIC_TAG, re-checking takeover before move.
+    pub fn finish(self) -> PointerLeaseOutcome {
+        self.finish_with(|hx, hy| {
+            let _guard = InjectGuard::enter();
+            move_abs(hx, hy)
+        })
+    }
+}
+
 fn wait_for_user_pointer_pause() {
     // Politely wait up to 160ms if the user is actively moving the physical mouse
     for _ in 0..8 {
@@ -635,7 +838,9 @@ pub fn execute_stroke_polyline(points: &[(i32, i32)]) -> Result<(), String> {
             "UnknownInputState: stroke polyline blocked; run safe_initialize_input_state/safe_reset_input first".into(),
         );
     }
+    check_takeover_and_reobserve(None)?;
     let _guard = InjectGuard::enter();
+    let mut lease = PointerLease::acquire(PointerLeasePolicy::StrokePolyline, get_cursor_pos());
     set_input_state(InputState::Injecting);
     let run_res = (|| -> Result<(), String> {
         let first = points[0];
@@ -645,6 +850,10 @@ pub fn execute_stroke_polyline(points: &[(i32, i32)]) -> Result<(), String> {
         send_inputs(&[make_mouse_input(MOUSEEVENTF_LEFTDOWN, 0, 0, 0)])?;
         thread::sleep(Duration::from_millis(8));
         for &(px, py) in &points[1..] {
+            if check_takeover_and_reobserve(Some(lease.acquired_epoch)).is_err() {
+                lease.mark_aborted();
+                return Err("HumanTakeoverSuperseded: stroke polyline aborted on user takeover".into());
+            }
             let _ = move_abs(px, py);
             thread::sleep(Duration::from_millis(4));
         }
@@ -653,6 +862,10 @@ pub fn execute_stroke_polyline(points: &[(i32, i32)]) -> Result<(), String> {
         thread::sleep(Duration::from_millis(14));
         Ok(())
     })();
+    if run_res.is_err() {
+        lease.mark_aborted();
+    }
+    let _ = lease.finish();
     let _ = release_all_inputs_and_verify();
     run_res
 }
@@ -747,6 +960,7 @@ pub fn execute_wire_command(line: &str, mapping: Option<FrameMapping>, dry_run: 
             "UnknownInputState: input state is not verified Clean; run safe_initialize_input_state/safe_reset_input first".into(),
         );
     }
+    check_takeover_and_reobserve(None)?;
     set_input_state(InputState::Injecting);
     let (verb_raw, rest_raw) = match s.split_once(char::is_whitespace) {
         Some((v, r)) => (v.to_ascii_lowercase(), r.trim()),
@@ -754,6 +968,49 @@ pub fn execute_wire_command(line: &str, mapping: Option<FrameMapping>, dry_run: 
     };
 
     if verb_raw == "done" || verb_raw == "noop" {
+        return Ok(());
+    }
+    if verb_raw == "open_app" {
+        let app_raw = unquote_wire_arg(rest_raw).trim().to_ascii_lowercase();
+        if app_raw.is_empty() {
+            return Err("empty_open_app_target".into());
+        }
+        // Strict allowlisted direct executables (never concatenates shell strings)
+        let exe_opt: Option<(&str, &[&str])> = match app_raw.as_str() {
+            "notepad" | "notepad.exe" | "记事本" => Some(("notepad.exe", &[])),
+            "calc" | "calc.exe" | "calculator" | "计算器" => Some(("calc.exe", &[])),
+            "msedge" | "msedge.exe" | "edge" | "browser" | "浏览器" => {
+                Some(("explorer.exe", &["https://www.bing.com"]))
+            }
+            "chrome" | "chrome.exe" => Some(("chrome.exe", &[])),
+            "explorer" | "explorer.exe" | "资源管理器" | "文件管理器" => {
+                Some(("explorer.exe", &[]))
+            }
+            "mspaint" | "mspaint.exe" | "paint" | "画图" => Some(("mspaint.exe", &[])),
+            "ms-settings:" | "settings" | "设置" => Some(("explorer.exe", &["ms-settings:"])),
+            _ => None,
+        };
+        let Some((bin, args)) = exe_opt else {
+            return Err(format!("open_app_not_allowlisted:{app_raw}"));
+        };
+        let mut cmd = std::process::Command::new(bin);
+        if !args.is_empty() {
+            cmd.args(args);
+        }
+        cmd.spawn()
+            .map_err(|e| format!("open_app_spawn_failed:{bin}:{e}"))?;
+        return Ok(());
+    }
+    if verb_raw == "open_url" {
+        let url = unquote_wire_arg(rest_raw).trim().to_string();
+        let low = url.to_ascii_lowercase();
+        if !(low.starts_with("https://") || low.starts_with("http://") || low.starts_with("ms-settings:")) {
+            return Err(format!("open_url_invalid_scheme:{url}"));
+        }
+        std::process::Command::new("explorer.exe")
+            .arg(&url)
+            .spawn()
+            .map_err(|e| format!("open_url_spawn_failed:{e}"))?;
         return Ok(());
     }
     if verb_raw == "wait" {
@@ -768,8 +1025,62 @@ pub fn execute_wire_command(line: &str, mapping: Option<FrameMapping>, dry_run: 
         if txt.is_empty() {
             return Ok(());
         }
-        if should_use_clipboard_paste(&txt) && paste_text_via_win32_clipboard(&txt).is_ok() {
+        let fg_title = crate::win32_island::foreground_window_title();
+        let compat = crate::app_compat::classify_app_compat("", &fg_title);
+        if compat.prefer_clipboard_for_cjk
+            && should_use_clipboard_paste(&txt)
+            && paste_text_via_win32_clipboard(&txt).is_ok()
+        {
             return Ok(());
+        }
+        if compat.draft_surface == crate::draft_stream::DraftSurfaceKind::LocalScratchEditor
+            && txt.chars().count() > 24
+        {
+            let fg_hwnd = unsafe { GetForegroundWindow().0 as isize };
+            let cur_gen = crate::rust_brain::global_revision_controller().current_intent_generation();
+            if let Ok(mut streamer) = crate::draft_stream::GuardedDraftStreamer::try_new(
+                compat.draft_surface,
+                fg_hwnd,
+                "active_scratch_editor",
+                cur_gen,
+                0,
+            ) {
+                let mut written = 0usize;
+                for piece in txt.as_bytes().chunks(32) {
+                    if let Ok(chunk_str) = std::str::from_utf8(piece) {
+                        let live = crate::draft_stream::LiveEditorCheck {
+                            hwnd: unsafe { GetForegroundWindow().0 as isize },
+                            editor_id: "active_scratch_editor".into(),
+                            has_focus: true,
+                            intent_generation: crate::rust_brain::global_revision_controller()
+                                .current_intent_generation(),
+                            current_text_len_chars: written,
+                        };
+                        match streamer.push_chunk(chunk_str, &live) {
+                            crate::draft_stream::DraftChunkDecision::Emit(emit) => {
+                                let evs = make_unicode_inputs(&emit);
+                                send_inputs(&evs)?;
+                                written += emit.chars().count();
+                            }
+                            crate::draft_stream::DraftChunkDecision::Buffering => {}
+                            crate::draft_stream::DraftChunkDecision::Halt(_) => return Ok(()),
+                        }
+                    }
+                }
+                let live = crate::draft_stream::LiveEditorCheck {
+                    hwnd: unsafe { GetForegroundWindow().0 as isize },
+                    editor_id: "active_scratch_editor".into(),
+                    has_focus: true,
+                    intent_generation: crate::rust_brain::global_revision_controller()
+                        .current_intent_generation(),
+                    current_text_len_chars: written,
+                };
+                if let crate::draft_stream::DraftChunkDecision::Emit(tail) = streamer.flush(&live) {
+                    let evs = make_unicode_inputs(&tail);
+                    send_inputs(&evs)?;
+                }
+                return Ok(());
+            }
         }
         let events = make_unicode_inputs(&txt);
         for chunk in events.chunks(64) {
@@ -848,43 +1159,50 @@ pub fn execute_wire_command(line: &str, mapping: Option<FrameMapping>, dry_run: 
             wait_for_user_pointer_pause();
 
             let _guard = InjectGuard::enter();
-            let home_cursor = get_cursor_pos();
-            move_abs(px, py)?;
-            thread::sleep(Duration::from_millis(10));
-
-            let btn = if verb_raw == "right_click" {
-                "right"
-            } else if parts.len() >= 3 {
-                parts[2]
+            let policy = if verb_raw == "double" || verb_raw == "double_click" {
+                PointerLeasePolicy::DoubleClick
             } else {
-                "left"
+                PointerLeasePolicy::SingleClick
             };
-            let (down_f, up_f) = match btn {
-                "right" => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
-                "middle" => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
-                _ => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
-            };
-            send_inputs(&[make_mouse_input(down_f, 0, 0, 0)])?;
-            thread::sleep(Duration::from_millis(CLICK_HOLD_MS));
-            send_inputs(&[make_mouse_input(up_f, 0, 0, 0)])?;
-            if verb_raw == "double" || verb_raw == "double_click" {
-                thread::sleep(Duration::from_millis(35));
+            let mut lease = PointerLease::acquire(policy, get_cursor_pos());
+            let action_res: Result<(), String> = (|| {
+                move_abs(px, py)?;
+                thread::sleep(Duration::from_millis(10));
+
+                let btn = if verb_raw == "right_click" {
+                    "right"
+                } else if parts.len() >= 3 {
+                    parts[2]
+                } else {
+                    "left"
+                };
+                let (down_f, up_f) = match btn {
+                    "right" => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+                    "middle" => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+                    _ => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+                };
                 send_inputs(&[make_mouse_input(down_f, 0, 0, 0)])?;
                 thread::sleep(Duration::from_millis(CLICK_HOLD_MS));
                 send_inputs(&[make_mouse_input(up_f, 0, 0, 0)])?;
+                if policy == PointerLeasePolicy::DoubleClick {
+                    thread::sleep(Duration::from_millis(35));
+                    send_inputs(&[make_mouse_input(down_f, 0, 0, 0)])?;
+                    thread::sleep(Duration::from_millis(CLICK_HOLD_MS));
+                    send_inputs(&[make_mouse_input(up_f, 0, 0, 0)])?;
+                }
+                let stay_ms = if btn == "right" {
+                    RIGHT_CLICK_STAY_MS
+                } else {
+                    CLICK_STAY_MS
+                };
+                thread::sleep(Duration::from_millis(stay_ms));
+                Ok(())
+            })();
+            if action_res.is_err() {
+                lease.mark_aborted();
             }
-            // Keep pointer over target briefly so context menus/Electron apps read the click location cleanly,
-            // then restore the user's original cursor position (Pointer Lease).
-            let stay_ms = if btn == "right" {
-                RIGHT_CLICK_STAY_MS
-            } else {
-                CLICK_STAY_MS
-            };
-            thread::sleep(Duration::from_millis(stay_ms));
-            if let Some((hx, hy)) = home_cursor {
-                let _ = move_abs(hx, hy);
-            }
-            Ok(())
+            let _ = lease.finish();
+            action_res
         }
         "drag" if parts.len() >= 4 => {
             let x1: f64 = parts[0].parse().map_err(|_| "invalid x1")?;
@@ -896,23 +1214,32 @@ pub fn execute_wire_command(line: &str, mapping: Option<FrameMapping>, dry_run: 
             guard_uipi_target(Some((px1, py1)))?;
             wait_for_user_pointer_pause();
             let _guard = InjectGuard::enter();
-            let home_cursor = get_cursor_pos();
-            move_abs(px1, py1)?;
-            thread::sleep(Duration::from_millis(15));
-            send_inputs(&[make_mouse_input(MOUSEEVENTF_LEFTDOWN, 0, 0, 0)])?;
-            let steps = 14;
-            for i in 1..=steps {
-                let t = (i as f64) / (steps as f64);
-                let ix = (px1 as f64 + ((px2 - px1) as f64) * t).round() as i32;
-                let iy = (py1 as f64 + ((py2 - py1) as f64) * t).round() as i32;
-                let _ = move_abs(ix, iy);
-                thread::sleep(Duration::from_millis(10));
+            // Drag uses PointerLeasePolicy::Drag — never snaps cursor back to pre-drag home
+            let mut lease = PointerLease::acquire(PointerLeasePolicy::Drag, get_cursor_pos());
+            let res: Result<(), String> = (|| {
+                move_abs(px1, py1)?;
+                thread::sleep(Duration::from_millis(15));
+                send_inputs(&[make_mouse_input(MOUSEEVENTF_LEFTDOWN, 0, 0, 0)])?;
+                let steps = 14;
+                for i in 1..=steps {
+                    if check_takeover_and_reobserve(Some(lease.acquired_epoch)).is_err() {
+                        let _ = send_inputs(&[make_mouse_input(MOUSEEVENTF_LEFTUP, 0, 0, 0)]);
+                        return Err("HumanTakeoverSuperseded: drag aborted on user takeover".into());
+                    }
+                    let t = (i as f64) / (steps as f64);
+                    let ix = (px1 as f64 + ((px2 - px1) as f64) * t).round() as i32;
+                    let iy = (py1 as f64 + ((py2 - py1) as f64) * t).round() as i32;
+                    let _ = move_abs(ix, iy);
+                    thread::sleep(Duration::from_millis(10));
+                }
+                send_inputs(&[make_mouse_input(MOUSEEVENTF_LEFTUP, 0, 0, 0)])?;
+                thread::sleep(Duration::from_millis(CLICK_STAY_MS));
+                Ok(())
+            })();
+            if res.is_err() {
+                lease.mark_aborted();
             }
-            let res = send_inputs(&[make_mouse_input(MOUSEEVENTF_LEFTUP, 0, 0, 0)]);
-            thread::sleep(Duration::from_millis(CLICK_STAY_MS));
-            if let Some((hx, hy)) = home_cursor {
-                let _ = move_abs(hx, hy);
-            }
+            let _ = lease.finish();
             res
         }
         "scroll" if parts.len() >= 4 => {
@@ -924,24 +1251,28 @@ pub fn execute_wire_command(line: &str, mapping: Option<FrameMapping>, dry_run: 
             guard_uipi_target(Some((px, py)))?;
             wait_for_user_pointer_pause();
             let _guard = InjectGuard::enter();
-            let home_cursor = get_cursor_pos();
-            move_abs(px, py)?;
-            let mut evs = Vec::new();
-            if dy != 0 {
-                let ticks = scroll_pixels_to_ticks(dy);
-                let signed = if dy > 0 { -ticks } else { ticks };
-                evs.push(make_mouse_input(MOUSEEVENTF_WHEEL, 0, 0, signed * (WHEEL_DELTA as i32)));
+            let mut lease = PointerLease::acquire(PointerLeasePolicy::Scroll, get_cursor_pos());
+            let res: Result<(), String> = (|| {
+                move_abs(px, py)?;
+                let mut evs = Vec::new();
+                if dy != 0 {
+                    let ticks = scroll_pixels_to_ticks(dy);
+                    let signed = if dy > 0 { -ticks } else { ticks };
+                    evs.push(make_mouse_input(MOUSEEVENTF_WHEEL, 0, 0, signed * (WHEEL_DELTA as i32)));
+                }
+                if dx != 0 {
+                    let ticks = scroll_pixels_to_ticks(dx);
+                    let signed = if dx > 0 { ticks } else { -ticks };
+                    evs.push(make_mouse_input(MOUSEEVENTF_HWHEEL, 0, 0, signed * (WHEEL_DELTA as i32)));
+                }
+                send_inputs(&evs)?;
+                thread::sleep(Duration::from_millis(12));
+                Ok(())
+            })();
+            if res.is_err() {
+                lease.mark_aborted();
             }
-            if dx != 0 {
-                let ticks = scroll_pixels_to_ticks(dx);
-                let signed = if dx > 0 { ticks } else { -ticks };
-                evs.push(make_mouse_input(MOUSEEVENTF_HWHEEL, 0, 0, signed * (WHEEL_DELTA as i32)));
-            }
-            let res = send_inputs(&evs);
-            thread::sleep(Duration::from_millis(12));
-            if let Some((hx, hy)) = home_cursor {
-                let _ = move_abs(hx, hy);
-            }
+            let _ = lease.finish();
             res
         }
         _ => Err("no_frame_mapping".into()),
@@ -1112,6 +1443,7 @@ mod tests {
 
     #[test]
     fn partial_send_input_preserves_ledger_and_transitions_to_unknown() {
+        let _lock = super::global_sync_input_mutex().lock().unwrap_or_else(|e| e.into_inner());
         let mut ledger = super::InputLedger::default();
         let evs = vec![
             super::make_vk_input(0x41, false), // 'A' down
@@ -1153,6 +1485,7 @@ mod tests {
 
     #[test]
     fn release_partial_send_stays_unknown_and_retains_unreleased_ledger() {
+        let _lock = super::global_sync_input_mutex().lock().unwrap_or_else(|e| e.into_inner());
         let mut ledger = super::InputLedger::default();
         ledger.record_key_down(0x42);
         ledger.record_mouse_down(super::MouseBtn::Right);
@@ -1171,5 +1504,111 @@ mod tests {
         let res = super::execute_stroke_polyline(&[(10, 10), (20, 20)]);
         assert!(res.is_err());
         assert!(res.unwrap_err().contains("UnknownInputState"));
+    }
+
+    #[test]
+    fn pointer_lease_distinguishes_click_drag_stroke_user_move_takeover_and_abort() {
+        let _lock = super::global_sync_input_mutex().lock().unwrap_or_else(|e| e.into_inner());
+        super::set_input_state(super::InputState::Clean);
+        let base_ctx = super::current_context_version().saturating_add(10);
+        assert!(super::confirm_reobserved(base_ctx));
+
+        // 1. SingleClick restores to home cursor
+        let mut restored_xy = None;
+        let lease_click = super::PointerLease::acquire(super::PointerLeasePolicy::SingleClick, Some((120, 340)));
+        let out_click = lease_click.finish_with(|x, y| {
+            restored_xy = Some((x, y));
+            Ok(())
+        });
+        assert_eq!(out_click, super::PointerLeaseOutcome::Restored);
+        assert_eq!(restored_xy, Some((120, 340)));
+
+        // 2. DoubleClick restores to home cursor
+        let lease_dbl = super::PointerLease::acquire(super::PointerLeasePolicy::DoubleClick, Some((200, 400)));
+        assert_eq!(
+            lease_dbl.finish_with(|_, _| Ok(())),
+            super::PointerLeaseOutcome::Restored
+        );
+
+        // 3. Drag MUST NOT restore cursor
+        let lease_drag = super::PointerLease::acquire(super::PointerLeasePolicy::Drag, Some((50, 50)));
+        assert_eq!(
+            lease_drag.finish_with(|_, _| panic!("drag must never restore cursor")),
+            super::PointerLeaseOutcome::SkippedByPolicy
+        );
+
+        // 4. StrokePolyline MUST NOT restore cursor
+        let lease_stroke = super::PointerLease::acquire(super::PointerLeasePolicy::StrokePolyline, Some((50, 50)));
+        assert_eq!(
+            lease_stroke.finish_with(|_, _| panic!("stroke must never restore cursor")),
+            super::PointerLeaseOutcome::SkippedByPolicy
+        );
+
+        // 5. User active mouse move during lease skips restoration
+        let lease_moved = super::PointerLease::acquire(super::PointerLeasePolicy::SingleClick, Some((10, 20)));
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        super::note_user_pointer_motion();
+        assert_eq!(
+            lease_moved.finish_with(|_, _| panic!("user moved must skip restore")),
+            super::PointerLeaseOutcome::SkippedUserMoved
+        );
+
+        // 6. Abort / Error path skips restoration
+        let mut lease_abort = super::PointerLease::acquire(super::PointerLeasePolicy::SingleClick, Some((10, 20)));
+        lease_abort.mark_aborted();
+        assert_eq!(
+            lease_abort.finish_with(|_, _| panic!("abort path must skip restore")),
+            super::PointerLeaseOutcome::SkippedAbortOrError
+        );
+
+        // 7. Takeover during lease skips restoration and forces Reobserve
+        let lease_to = super::PointerLease::acquire(super::PointerLeasePolicy::SingleClick, Some((10, 20)));
+        let e1 = super::trigger_human_takeover("test_mouse");
+        let e2 = super::trigger_human_takeover("test_keyboard");
+        assert!(e2 > e1);
+        assert!(super::needs_reobserve());
+        assert_eq!(
+            lease_to.finish_with(|_, _| panic!("takeover must skip restore")),
+            super::PointerLeaseOutcome::SkippedTakeover
+        );
+        // Dispatch blocked until fresh context confirms Reobserve
+        assert!(super::check_takeover_and_reobserve(Some(e2)).is_err());
+        assert!(super::confirm_reobserved(base_ctx + 1));
+        assert!(!super::needs_reobserve());
+        assert!(super::check_takeover_and_reobserve(Some(e1)).is_err());
+        assert!(super::check_takeover_and_reobserve(Some(e2)).is_ok());
+
+        // 8. Restore failure transitions InputState to Unknown
+        super::set_input_state(super::InputState::Clean);
+        let lease_fail = super::PointerLease::acquire(super::PointerLeasePolicy::SingleClick, Some((30, 40)));
+        let out_fail = lease_fail.finish_with(|_, _| Err("simulated sendinput fail".into()));
+        assert!(matches!(out_fail, super::PointerLeaseOutcome::RestoreFailed(_)));
+        assert_eq!(super::current_input_state(), super::InputState::Unknown);
+        // Restore Clean for subsequent tests
+        super::set_input_state(super::InputState::Clean);
+    }
+
+    #[test]
+    fn takeover_core_filters_media_keys_altgr_and_injected_events() {
+        assert!(super::is_ignored_takeover_vk(0xAF, 0)); // Volume Up
+        assert!(super::is_ignored_takeover_vk(0xA2, 0x21D)); // AltGr synthetic LCtrl
+        assert!(!super::is_ignored_takeover_vk(0x41, 0x1E)); // 'A'
+
+        assert_eq!(
+            super::evaluate_physical_takeover(super::TakeoverTouch::Key, 0xAF, 0, false, false, true),
+            None
+        );
+        assert_eq!(
+            super::evaluate_physical_takeover(super::TakeoverTouch::Key, 0x41, 0x1E, true, false, true),
+            None
+        );
+        assert_eq!(
+            super::evaluate_physical_takeover(super::TakeoverTouch::Wheel, 0, 0, false, false, true),
+            Some(super::TakeoverTouch::Wheel)
+        );
+        assert_eq!(
+            super::evaluate_physical_takeover(super::TakeoverTouch::Button, 0, 0, false, true, true),
+            None
+        );
     }
 }

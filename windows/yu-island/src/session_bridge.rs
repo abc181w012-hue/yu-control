@@ -271,6 +271,7 @@ impl SessionBridge {
         };
         *self.latest_mapping.lock().unwrap_or_else(|e| e.into_inner()) = Some(mapping);
         self.latest_frame_seq.store(seq, Ordering::Release);
+        let _ = crate::win_input::confirm_reobserved(u64::from(seq));
         let mut hist = self.frame_history.lock().unwrap_or_else(|e| e.into_inner());
         if hist.len() >= 24 {
             hist.pop_front();
@@ -1642,6 +1643,20 @@ async fn handle_brain_event(
                                 "overlay://cursor",
                                 json!({ "nx": nx, "ny": ny, "verb": verb_head }),
                             );
+                            if (is_dry || bridge.current_snapshot().confirm_high_risk)
+                                && matches!(verb_head, "click" | "double" | "double_click" | "right_click")
+                            {
+                                let _ = app.emit_to(
+                                    "overlay",
+                                    "overlay://preview-click",
+                                    json!({
+                                        "nx": nx,
+                                        "ny": ny,
+                                        "verb": verb_head,
+                                        "preview_ms": 250
+                                    }),
+                                );
+                            }
                         }
                     }
                     if blocked_reason.is_none() && !is_dry && bridge.current_snapshot().confirm_high_risk {
@@ -1695,14 +1710,22 @@ async fn handle_brain_event(
                             || (low.starts_with("click ") && low.split_whitespace().nth(3) == Some("right"))
                     };
                     let req_rev = item.get("revision").and_then(Value::as_u64);
+                    let req_gen = item
+                        .get("intent_generation")
+                        .or_else(|| item.get("generation"))
+                        .and_then(Value::as_u64);
+                    let req_takeover_epoch = item.get("takeover_epoch").and_then(Value::as_u64);
                     if blocked_reason.is_none() && !is_dry {
-                        if let Some(rv) = req_rev {
-                            if !crate::rust_brain::global_revision_controller().is_revision_current(rv) {
-                                blocked_reason = Some(format!("RevisionStale: rejected late action rev={rv}"));
-                            }
-                        }
-                        if blocked_reason.is_none() && current_input_state() == InputState::Unknown {
-                            blocked_reason = Some("UnknownInputState: input state not verified Clean".into());
+                        if let Err(gate_err) = validate_dispatch_gates(
+                            req_rev,
+                            req_gen,
+                            req_takeover_epoch,
+                            crate::rust_brain::global_revision_controller(),
+                            crate::win_input::current_takeover_epoch(),
+                            crate::win_input::needs_reobserve(),
+                            current_input_state(),
+                        ) {
+                            blocked_reason = Some(gate_err);
                         }
                     }
 
@@ -1712,23 +1735,16 @@ async fn handle_brain_event(
                         // Single DesktopInputLock RAII guard with double-check inside lock
                         let _input_lease = bridge.desktop_input_lock.lock().await;
                         if !is_dry {
-                            if let Some(rv) = req_rev {
-                                if !crate::rust_brain::global_revision_controller().is_revision_current(rv) {
-                                    Err(format!("RevisionStale: rejected late action inside lock rev={rv}"))
-                                } else if current_input_state() == InputState::Unknown {
-                                    Err("UnknownInputState: input state not verified Clean inside lock".into())
-                                } else {
-                                    let r = tokio::task::spawn_blocking(move || {
-                                        let res = execute_wire_command(&line, active_mapping, false);
-                                        let _ = release_all_inputs_and_verify();
-                                        res
-                                    })
-                                    .await
-                                    .unwrap_or_else(|e| Err(format!("join error: {e}")));
-                                    r
-                                }
-                            } else if current_input_state() == InputState::Unknown {
-                                Err("UnknownInputState: input state not verified Clean inside lock".into())
+                            if let Err(gate_err) = validate_dispatch_gates(
+                                req_rev,
+                                req_gen,
+                                req_takeover_epoch,
+                                crate::rust_brain::global_revision_controller(),
+                                crate::win_input::current_takeover_epoch(),
+                                crate::win_input::needs_reobserve(),
+                                current_input_state(),
+                            ) {
+                                Err(format!("{gate_err} (inside lock)"))
                             } else {
                                 tokio::task::spawn_blocking(move || {
                                     let res = execute_wire_command(&line, active_mapping, false);
@@ -1799,6 +1815,43 @@ async fn handle_brain_event(
         }
         _ => {}
     }
+}
+
+pub fn validate_dispatch_gates(
+    req_rev: Option<u64>,
+    req_gen: Option<u64>,
+    req_takeover_epoch: Option<u64>,
+    ctrl: &crate::rust_brain::TaskRevisionController,
+    cur_takeover_epoch: u64,
+    needs_reobserve: bool,
+    input_state: InputState,
+) -> Result<(), String> {
+    if let Some(rv) = req_rev {
+        if !ctrl.is_revision_current(rv) {
+            return Err(format!("RevisionStale: rejected late action rev={rv}"));
+        }
+    }
+    if let Some(gen) = req_gen {
+        if !ctrl.is_generation_current(gen) {
+            return Err(format!("GenerationStale: rejected late action gen={gen}"));
+        }
+    }
+    if needs_reobserve {
+        return Err(format!(
+            "HumanTakeoverReobserveRequired: takeover_epoch={cur_takeover_epoch} requires Reobserve"
+        ));
+    }
+    if let Some(ep) = req_takeover_epoch {
+        if ep != cur_takeover_epoch {
+            return Err(format!(
+                "HumanTakeoverSuperseded: action takeover_epoch={ep} != current={cur_takeover_epoch}"
+            ));
+        }
+    }
+    if input_state == InputState::Unknown {
+        return Err("UnknownInputState: input state not verified Clean".into());
+    }
+    Ok(())
 }
 
 pub fn assess_command_risk(line: &str, fg_title: &str) -> Option<(&'static str, String)> {
@@ -2241,5 +2294,85 @@ mod tests {
         assert!(!should_refresh_ocr_on_frame(1001, 1001, 0.05, 500));
         assert!(should_refresh_ocr_on_frame(1001, 1001, 0.05, 1600));
         assert!(!should_refresh_ocr_on_frame(1001, 1001, 0.01, 3000));
+    }
+
+    #[test]
+    fn dispatch_gates_enforce_generation_takeover_reobserve_and_input_state() {
+        use super::validate_dispatch_gates;
+        use crate::win_input::InputState;
+
+        let ctrl = crate::rust_brain::TaskRevisionController::new();
+        let (_tid, rev, gen1) = ctrl.begin_new_task_with_generation();
+
+        assert!(validate_dispatch_gates(
+            Some(rev),
+            Some(gen1),
+            Some(2),
+            &ctrl,
+            2,
+            false,
+            InputState::Clean,
+        )
+        .is_ok());
+
+        // Stale intent_generation rejected
+        let gen2 = ctrl.advance_intent_generation();
+        assert!(gen2 > gen1);
+        let err_gen = validate_dispatch_gates(
+            Some(rev),
+            Some(gen1),
+            Some(2),
+            &ctrl,
+            2,
+            false,
+            InputState::Clean,
+        )
+        .unwrap_err();
+        assert!(err_gen.contains("GenerationStale"), "unexpected: {err_gen}");
+
+        // Pending Reobserve after human takeover rejected
+        let err_reobs = validate_dispatch_gates(
+            Some(rev),
+            Some(gen2),
+            Some(2),
+            &ctrl,
+            2,
+            true,
+            InputState::Clean,
+        )
+        .unwrap_err();
+        assert!(
+            err_reobs.contains("HumanTakeoverReobserveRequired"),
+            "unexpected: {err_reobs}"
+        );
+
+        // Superseded takeover_epoch rejected
+        let err_ep = validate_dispatch_gates(
+            Some(rev),
+            Some(gen2),
+            Some(2),
+            &ctrl,
+            3,
+            false,
+            InputState::Clean,
+        )
+        .unwrap_err();
+        assert!(
+            err_ep.contains("HumanTakeoverSuperseded"),
+            "unexpected: {err_ep}"
+        );
+
+        // Unknown input state still rejected
+        let err_unk = validate_dispatch_gates(
+            Some(rev),
+            Some(gen2),
+            Some(3),
+            &ctrl,
+            3,
+            false,
+            InputState::Unknown,
+        )
+        .unwrap_err();
+        assert!(err_unk.contains("UnknownInputState"), "unexpected: {err_unk}");
     }
 }
