@@ -112,9 +112,6 @@ pub fn apply_zero_think_params(
         || url_low.contains("lmstudio")
         || url_low.contains("lm-studio");
     let is_deepseek = url_low.contains("deepseek") || model_low.contains("deepseek");
-    let is_gemini = url_low.contains("generativelanguage.googleapis.com")
-        || url_low.contains("gemini")
-        || model_low.contains("gemini");
 
     if is_local {
         obj.insert(
@@ -123,8 +120,6 @@ pub fn apply_zero_think_params(
         );
     } else if is_deepseek {
         obj.insert("thinking".into(), json!({ "type": "disabled" }));
-    } else if is_gemini {
-        obj.insert("reasoning_effort".into(), json!("none"));
     } else {
         obj.insert("reasoning_effort".into(), json!("none"));
     }

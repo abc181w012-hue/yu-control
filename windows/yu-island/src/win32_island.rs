@@ -345,7 +345,7 @@ pub fn apply_non_rude_and_stealth_affinity(hwnd: isize, exclude_from_capture: bo
         let prop_ok = win32_ffi::SetPropW(
             raw_ptr,
             w!("NonRudeHWND").0,
-            1usize as *mut core::ffi::c_void,
+            std::ptr::dangling_mut::<core::ffi::c_void>(),
         ) != 0;
         let affinity = if exclude_from_capture {
             WDA_EXCLUDE_FROM_CAPTURE_RAW

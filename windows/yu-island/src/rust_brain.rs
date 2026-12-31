@@ -879,7 +879,7 @@ pub async fn run_standalone_rust_partial_goal(
 
     let mut parsed_actions: Vec<ParsedAction> = Vec::new();
     let _ = stream_vision_actions(
-        &http,
+        http,
         &cfg,
         STANDALONE_SYSTEM_PROMPT,
         &user_prompt,
@@ -1057,7 +1057,7 @@ pub async fn run_standalone_rust_goal_with_prior(
         let routed_cfg = if is_cloud_configured {
             cfg.clone()
         } else {
-            discover_local_specialist_config(&http, kind)
+            discover_local_specialist_config(http, kind)
                 .await
                 .unwrap_or_else(|| cfg.clone())
         };
@@ -1066,7 +1066,7 @@ pub async fn run_standalone_rust_goal_with_prior(
         let outcome = match kind {
             SpecialistKind::Cad => {
                 let raw = direct_specialist_completion(
-                    &http,
+                    http,
                     &routed_cfg,
                     CAD_SPECIALIST_PROMPT,
                     &format!("请为以下需求生成精确 CAD 毫米级 JSON 蓝图：{goal}"),
@@ -1098,7 +1098,7 @@ pub async fn run_standalone_rust_goal_with_prior(
                         format!("请为以下绘画主题重新生成 SVG 矢量线稿：{goal}\n上次草稿存在问题，请严格修正：{feedback}")
                     };
                     let raw = direct_specialist_completion(
-                        &http,
+                        http,
                         &routed_cfg,
                         SVG_SPECIALIST_PROMPT,
                         &prompt,
@@ -1118,7 +1118,7 @@ pub async fn run_standalone_rust_goal_with_prior(
                                             "这是你刚画的「{goal}」线稿渲染图。如果图形比例失真、不像主题或线条杂乱，请直接输出修正后的完整 <svg viewBox=\"0 0 256 256\">...</svg>；如果已经很好看，回复 OK。"
                                         );
                                         if let Ok(refined) = stream_vision_actions(
-                                            &http,
+                                            http,
                                             &cfg,
                                             SVG_SPECIALIST_PROMPT,
                                             &critique_prompt,
@@ -1184,7 +1184,7 @@ pub async fn run_standalone_rust_goal_with_prior(
                     _ => (EXCEL_SPECIALIST_PROMPT, "excel", "带公式与图表的 Excel 报表"),
                 };
                 let raw = direct_specialist_completion(
-                    &http,
+                    http,
                     &routed_cfg,
                     sys_p,
                     &format!("请为以下办公/写作需求生成完整高质量结构化内容：{goal}"),
@@ -1197,7 +1197,7 @@ pub async fn run_standalone_rust_goal_with_prior(
                             "你刚才输出的 JSON 存在语法错误（{first_err}）。请仅修复为严格合法的 JSON 对象，保留全部内容，字符串内部的英文双引号一律改为中文「」：\n{raw}"
                         );
                         let repaired = direct_specialist_completion(
-                            &http,
+                            http,
                             &routed_cfg,
                             "你是严格的 JSON 语法修复器，只输出合法 JSON 对象，不附带任何解释。",
                             &repair_prompt,
@@ -1735,7 +1735,7 @@ pub async fn run_standalone_rust_goal_with_prior(
                                     tc.record_or_heal_locate(
                                         &pre_fg_title,
                                         &goal,
-                                        &hit.role,
+                                        hit.role,
                                         &hit.name,
                                         rx,
                                         ry,
