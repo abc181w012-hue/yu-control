@@ -651,9 +651,252 @@ impl DuplexClockAligner {
     }
 }
 
+/// Per-frame evaluation verdict from [`AdaptiveSpeechGate`].
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpeechGateVerdict {
+    pub ambient_floor_rms: f32,
+    pub dynamic_threshold_rms: f32,
+    pub allow_speech_onset: bool,
+    pub noise_escape_cutoff: bool,
+}
+
+/// Stage 4 adaptive ambient noise tracker, mechanical-keyboard transient rejector,
+/// and steady fan-noise tail escape gate (`opensky` Room + `StarDive` `_SpeechOnset` + `Freefall` Noise Escape).
+#[allow(dead_code)]
+pub struct AdaptiveSpeechGate {
+    rms_ring: [f32; Self::ROOM_WINDOW_FRAMES],
+    ring_len: usize,
+    ring_cursor: usize,
+    consecutive_voiced_frames: usize,
+    utterance_peak_rms: f32,
+    escape_tail: std::collections::VecDeque<f32>,
+}
+
+impl Default for AdaptiveSpeechGate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[allow(dead_code)]
+impl AdaptiveSpeechGate {
+    /// Rolling ~3-4.8s room energy window (150 frames @ ~32ms).
+    pub const ROOM_WINDOW_FRAMES: usize = 150;
+    /// 0-based index of the 7th smallest value (~5th low percentile of 150 frames).
+    pub const PERCENTILE_5_INDEX: usize = 6;
+    /// Dynamic gate multiplier over tracked ambient floor.
+    pub const FLOOR_MULTIPLIER: f32 = 2.8;
+    pub const MIN_THRESHOLD_RMS: f32 = 0.008;
+    pub const MAX_THRESHOLD_RMS: f32 = 0.085;
+    /// Minimum consecutive frames (~96ms) above dynamic threshold required to confirm human speech onset.
+    pub const ONSET_MIN_CONSECUTIVE_FRAMES: usize = 3;
+    /// Minimum consecutive post-peak steady frames (~736ms) to trigger stationary fan-noise tail escape.
+    pub const NOISE_ESCAPE_FRAMES: usize = 23;
+    /// -10 dB linear amplitude ratio relative to `utterance_peak_rms` (`10^(-10/20) ≈ 0.316`).
+    pub const NOISE_ESCAPE_DROP_RATIO: f32 = 0.316;
+    /// 6 dB narrowband stability envelope (`max_rms / min_rms <= 2.0`).
+    pub const NOISE_ESCAPE_MAX_BAND_RATIO: f32 = 2.0;
+
+    pub fn new() -> Self {
+        Self {
+            rms_ring: [0.0; Self::ROOM_WINDOW_FRAMES],
+            ring_len: 0,
+            ring_cursor: 0,
+            consecutive_voiced_frames: 0,
+            utterance_peak_rms: 0.0,
+            escape_tail: std::collections::VecDeque::with_capacity(Self::NOISE_ESCAPE_FRAMES + 1),
+        }
+    }
+
+    /// Preserves the 150-frame ambient room noise window while clearing per-utterance state.
+    pub fn reset_utterance(&mut self) {
+        self.consecutive_voiced_frames = 0;
+        self.utterance_peak_rms = 0.0;
+        self.escape_tail.clear();
+    }
+
+    /// Computes `limitPeaks`-clamped frame RMS on normalized `f32` mono samples so sub-millisecond
+    /// mechanical switch transients within a 32ms frame cannot disproportionately inflate energy.
+    pub fn compute_limited_rms_f32(samples: &[f32]) -> f32 {
+        if samples.is_empty() {
+            return 0.0;
+        }
+        let inv_n = 1.0 / (samples.len() as f32);
+        let mean_abs = samples
+            .iter()
+            .map(|&s| if s.is_finite() { s.abs() } else { 0.0 })
+            .sum::<f32>()
+            * inv_n;
+        let peak_cap = (mean_abs * 3.5).clamp(0.015, 1.0);
+        let sum_sq = samples
+            .iter()
+            .map(|&s| {
+                let clean = if s.is_finite() { s } else { 0.0 };
+                let limited = clean.clamp(-peak_cap, peak_cap);
+                limited * limited
+            })
+            .sum::<f32>();
+        (sum_sq * inv_n).sqrt()
+    }
+
+    /// Computes `limitPeaks`-clamped frame RMS on 16-bit signed mono PCM samples.
+    pub fn compute_limited_rms_i16(samples: &[i16]) -> f32 {
+        if samples.is_empty() {
+            return 0.0;
+        }
+        let inv_n = 1.0 / (samples.len() as f32);
+        let mean_abs = samples
+            .iter()
+            .map(|&s| (s as f32 / 32768.0).abs())
+            .sum::<f32>()
+            * inv_n;
+        let peak_cap = (mean_abs * 3.5).clamp(0.015, 1.0);
+        let sum_sq = samples
+            .iter()
+            .map(|&s| {
+                let limited = (s as f32 / 32768.0).clamp(-peak_cap, peak_cap);
+                limited * limited
+            })
+            .sum::<f32>();
+        (sum_sq * inv_n).sqrt()
+    }
+
+    /// Computes `limitPeaks`-clamped frame RMS on little-endian PCM16 byte slices.
+    pub fn compute_limited_rms_pcm16_le(pcm16_le: &[u8]) -> f32 {
+        let (pairs, _) = pcm16_le.as_chunks::<2>();
+        if pairs.is_empty() {
+            return 0.0;
+        }
+        let inv_n = 1.0 / (pairs.len() as f32);
+        let mean_abs = pairs
+            .iter()
+            .map(|&b| (i16::from_le_bytes(b) as f32 / 32768.0).abs())
+            .sum::<f32>()
+            * inv_n;
+        let peak_cap = (mean_abs * 3.5).clamp(0.015, 1.0);
+        let sum_sq = pairs
+            .iter()
+            .map(|&b| {
+                let limited = (i16::from_le_bytes(b) as f32 / 32768.0).clamp(-peak_cap, peak_cap);
+                limited * limited
+            })
+            .sum::<f32>();
+        (sum_sq * inv_n).sqrt()
+    }
+
+    pub fn ambient_floor_rms(&self) -> f32 {
+        if self.ring_len == 0 {
+            return 0.0;
+        }
+        let mut sorted = [0.0f32; Self::ROOM_WINDOW_FRAMES];
+        sorted[..self.ring_len].copy_from_slice(&self.rms_ring[..self.ring_len]);
+        let rank = if self.ring_len >= Self::ROOM_WINDOW_FRAMES {
+            Self::PERCENTILE_5_INDEX
+        } else {
+            ((self.ring_len - 1) * Self::PERCENTILE_5_INDEX) / (Self::ROOM_WINDOW_FRAMES - 1)
+        };
+        let (_, &mut nth, _) =
+            sorted[..self.ring_len].select_nth_unstable_by(rank, |a, b| a.total_cmp(b));
+        nth
+    }
+
+    pub fn dynamic_threshold_rms(&self) -> f32 {
+        (self.ambient_floor_rms() * Self::FLOOR_MULTIPLIER)
+            .clamp(Self::MIN_THRESHOLD_RMS, Self::MAX_THRESHOLD_RMS)
+    }
+
+    pub fn utterance_peak_rms(&self) -> f32 {
+        self.utterance_peak_rms
+    }
+
+    pub fn consecutive_voiced_frames(&self) -> usize {
+        self.consecutive_voiced_frames
+    }
+
+    /// Evaluates a pre-computed frame RMS and updates room floor, onset counter, and fan-noise escape state.
+    pub fn evaluate_rms(&mut self, frame_rms: f32, in_speech: bool) -> SpeechGateVerdict {
+        let rms = if frame_rms.is_finite() {
+            frame_rms.max(0.0)
+        } else {
+            0.0
+        };
+
+        self.rms_ring[self.ring_cursor] = rms;
+        self.ring_cursor = (self.ring_cursor + 1) % Self::ROOM_WINDOW_FRAMES;
+        if self.ring_len < Self::ROOM_WINDOW_FRAMES {
+            self.ring_len += 1;
+        }
+
+        let ambient_floor_rms = self.ambient_floor_rms();
+        let dynamic_threshold_rms = (ambient_floor_rms * Self::FLOOR_MULTIPLIER)
+            .clamp(Self::MIN_THRESHOLD_RMS, Self::MAX_THRESHOLD_RMS);
+
+        if rms > dynamic_threshold_rms {
+            self.consecutive_voiced_frames = self.consecutive_voiced_frames.saturating_add(1);
+        } else {
+            self.consecutive_voiced_frames = 0;
+        }
+        let allow_speech_onset =
+            self.consecutive_voiced_frames >= Self::ONSET_MIN_CONSECUTIVE_FRAMES;
+
+        let noise_escape_cutoff = if in_speech {
+            if rms >= self.utterance_peak_rms && rms > 0.0 {
+                self.utterance_peak_rms = rms;
+                self.escape_tail.clear();
+            } else if self.utterance_peak_rms > 0.0
+                && rms < self.utterance_peak_rms * Self::NOISE_ESCAPE_DROP_RATIO
+            {
+                self.escape_tail.push_back(rms);
+                if self.escape_tail.len() > Self::NOISE_ESCAPE_FRAMES {
+                    self.escape_tail.pop_front();
+                }
+            } else {
+                self.escape_tail.clear();
+            }
+
+            self.escape_tail.len() >= Self::NOISE_ESCAPE_FRAMES && {
+                let mut min_r = f32::INFINITY;
+                let mut max_r = 0.0f32;
+                for &v in &self.escape_tail {
+                    min_r = min_r.min(v);
+                    max_r = max_r.max(v);
+                }
+                max_r <= min_r.max(1e-6) * Self::NOISE_ESCAPE_MAX_BAND_RATIO
+            }
+        } else {
+            self.utterance_peak_rms = 0.0;
+            self.escape_tail.clear();
+            false
+        };
+
+        SpeechGateVerdict {
+            ambient_floor_rms,
+            dynamic_threshold_rms,
+            allow_speech_onset,
+            noise_escape_cutoff,
+        }
+    }
+
+    pub fn evaluate_f32(&mut self, samples: &[f32], in_speech: bool) -> SpeechGateVerdict {
+        let rms = Self::compute_limited_rms_f32(samples);
+        self.evaluate_rms(rms, in_speech)
+    }
+
+    pub fn evaluate_i16(&mut self, samples: &[i16], in_speech: bool) -> SpeechGateVerdict {
+        let rms = Self::compute_limited_rms_i16(samples);
+        self.evaluate_rms(rms, in_speech)
+    }
+
+    pub fn evaluate_pcm16_le(&mut self, pcm16_le: &[u8], in_speech: bool) -> SpeechGateVerdict {
+        let rms = Self::compute_limited_rms_pcm16_le(pcm16_le);
+        self.evaluate_rms(rms, in_speech)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{resample_mono_f32_to_pcm16_24k, DuplexClockAligner};
+    use super::{resample_mono_f32_to_pcm16_24k, AdaptiveSpeechGate, DuplexClockAligner};
 
     #[test]
     fn resampler_converts_48khz_to_24khz_pcm16_bytes() {
@@ -690,5 +933,94 @@ mod tests {
         let _ = aligner.join_mic_pcm16(&vec![0i16; 640]);
         let delayed = aligner.join_mic_pcm16(&vec![0i16; 320]);
         assert!(delayed.iter().any(|&(near, _)| near == 1000));
+    }
+
+    #[test]
+    fn adaptive_gate_5th_percentile_floor_tracks_quiet_and_noisy_rooms() {
+        let mut gate = AdaptiveSpeechGate::new();
+
+        // Quiet room (~0.002 RMS): 2.8 * 0.002 = 0.0056 -> clamped to 0.008 floor
+        let mut quiet_verdict = gate.evaluate_rms(0.002, false);
+        for _ in 1..150 {
+            quiet_verdict = gate.evaluate_rms(0.002, false);
+        }
+        assert!((quiet_verdict.ambient_floor_rms - 0.002).abs() < 1e-5);
+        assert!((quiet_verdict.dynamic_threshold_rms - 0.008).abs() < 1e-5);
+
+        // Noisy office / AC room: 20 frames at 0.020 RMS + 130 loud frames at 0.060 RMS.
+        // 7th smallest value (index 6) must anchor on the 5% ambient floor (0.020), not the loud speech.
+        for i in 0..150 {
+            let sample_rms = if i < 20 { 0.020 } else { 0.060 };
+            quiet_verdict = gate.evaluate_rms(sample_rms, false);
+        }
+        assert!((quiet_verdict.ambient_floor_rms - 0.020).abs() < 1e-5);
+        assert!((quiet_verdict.dynamic_threshold_rms - 0.056).abs() < 1e-4);
+
+        // Extreme ambient noise clamps cleanly at MAX_THRESHOLD_RMS (0.085)
+        let mut loud_verdict = quiet_verdict;
+        for _ in 0..150 {
+            loud_verdict = gate.evaluate_rms(0.045, false);
+        }
+        assert!((loud_verdict.dynamic_threshold_rms - 0.085).abs() < 1e-5);
+    }
+
+    #[test]
+    fn adaptive_gate_suppresses_single_frame_keyboard_spike_and_allows_sustained_voice() {
+        let mut gate = AdaptiveSpeechGate::new();
+        for _ in 0..30 {
+            let v = gate.evaluate_rms(0.004, false);
+            assert!(!v.allow_speech_onset);
+        }
+
+        // Single 32ms high-energy mechanical keyboard strike -> rejected
+        let key_click_1 = gate.evaluate_rms(0.140, false);
+        assert!(!key_click_1.allow_speech_onset);
+
+        // Immediate decay back to room floor resets consecutive counter
+        let post_click = gate.evaluate_rms(0.004, false);
+        assert!(!post_click.allow_speech_onset);
+        assert_eq!(gate.consecutive_voiced_frames(), 0);
+
+        // Double-frame transient (2 frames = 64ms) -> still rejected (< 3 frames)
+        assert!(!gate.evaluate_rms(0.110, false).allow_speech_onset);
+        assert!(!gate.evaluate_rms(0.095, false).allow_speech_onset);
+        assert!(!gate.evaluate_rms(0.004, false).allow_speech_onset);
+
+        // Human voice onset (>= 3 consecutive frames = ~96ms above dynamic threshold) -> allowed on frame 3
+        assert!(!gate.evaluate_rms(0.065, false).allow_speech_onset);
+        assert!(!gate.evaluate_rms(0.072, false).allow_speech_onset);
+        let voice_frame_3 = gate.evaluate_rms(0.080, true);
+        assert!(voice_frame_3.allow_speech_onset);
+    }
+
+    #[test]
+    fn adaptive_gate_triggers_noise_escape_cutoff_on_steady_fan_tail() {
+        let mut gate = AdaptiveSpeechGate::new();
+        for _ in 0..40 {
+            let _ = gate.evaluate_rms(0.015, false);
+        }
+
+        // Active utterance reaches peak RMS = 0.200 (so -10 dB threshold = 0.0632)
+        for &speech_rms in &[0.090, 0.145, 0.200, 0.160] {
+            let v = gate.evaluate_rms(speech_rms, true);
+            assert!(!v.noise_escape_cutoff);
+        }
+
+        // User stops speaking, leaving a steady fan hum around 0.024..0.030 (< 0.0632, max/min = 1.25 <= 2.0).
+        // First 22 frames must NOT prematurely cut off; frame 23 (~736ms) triggers noise_escape_cutoff.
+        for idx in 0..22 {
+            let fan_rms = if idx % 2 == 0 { 0.024 } else { 0.030 };
+            let v = gate.evaluate_rms(fan_rms, true);
+            assert!(!v.noise_escape_cutoff, "unexpected early escape at frame {idx}");
+        }
+        let escape_verdict = gate.evaluate_rms(0.026, true);
+        assert!(escape_verdict.noise_escape_cutoff);
+
+        // reset_utterance clears peak/tail state while preserving the tracked ambient floor
+        let floor_before = gate.ambient_floor_rms();
+        gate.reset_utterance();
+        assert_eq!(gate.utterance_peak_rms(), 0.0);
+        assert_eq!(gate.consecutive_voiced_frames(), 0);
+        assert!((gate.ambient_floor_rms() - floor_before).abs() < 1e-6);
     }
 }

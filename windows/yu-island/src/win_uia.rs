@@ -1,12 +1,13 @@
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use windows::Win32::Foundation::RECT;
+use windows::Win32::Foundation::{CloseHandle, HWND, RECT};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement, UIA_ButtonControlTypeId,
     UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId, UIA_EditControlTypeId,
@@ -15,7 +16,7 @@ use windows::Win32::UI::Accessibility::{
     UIA_TreeItemControlTypeId, UIA_CONTROLTYPE_ID,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowRect, GetWindowTextW,
+    GetForegroundWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
 };
 
 use crate::win_input::FrameMapping;
@@ -127,13 +128,69 @@ pub fn capture_foreground_uia_anchors_cached(
     (capture_foreground_uia_anchors(mapping, max_elements, timeout_ms), false)
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct UiaElementAnchor {
     pub id: usize,
     pub role: &'static str,
     pub name: String,
     pub cx: i32,
     pub cy: i32,
+}
+
+#[allow(dead_code)]
+pub type UiaAnchor = UiaElementAnchor;
+
+/// Bounded UIA tree-walk budget (inspired by `CursorTouch/Windows-MCP`): caps element collection
+/// and wall-clock traversal time so huge virtual lists or deep Electron trees truncate cleanly.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy)]
+pub struct UiaTraversalBudget {
+    pub max_elements: usize,
+    pub deadline: Instant,
+}
+
+#[allow(dead_code)]
+impl UiaTraversalBudget {
+    pub const DEFAULT_MAX_ELEMENTS: usize = 240;
+    pub const DEFAULT_TIMEOUT_MS: u64 = 1200;
+
+    pub fn new(max_elements: usize, timeout_ms: u64) -> Self {
+        Self {
+            max_elements: max_elements.clamp(1, Self::DEFAULT_MAX_ELEMENTS),
+            deadline: Instant::now()
+                + Duration::from_millis(timeout_ms.clamp(20, Self::DEFAULT_TIMEOUT_MS)),
+        }
+    }
+}
+
+impl Default for UiaTraversalBudget {
+    fn default() -> Self {
+        Self {
+            max_elements: Self::DEFAULT_MAX_ELEMENTS,
+            deadline: Instant::now() + Duration::from_millis(Self::DEFAULT_TIMEOUT_MS),
+        }
+    }
+}
+
+/// Pure viewport intersection helper (`(left, top, right, bottom)`).
+/// Returns `None` when the intersection width or height is `<= 2`, preventing scrolled-out
+/// controls that degenerate to `(0, 0)` or 1px slivers from being clicked by mistake.
+#[allow(dead_code)]
+pub fn intersect_rect(
+    a: (i32, i32, i32, i32),
+    b: (i32, i32, i32, i32),
+) -> Option<(i32, i32, i32, i32)> {
+    let left = a.0.max(b.0);
+    let top = a.1.max(b.1);
+    let right = a.2.min(b.2);
+    let bottom = a.3.min(b.3);
+    let w = i64::from(right) - i64::from(left);
+    let h = i64::from(bottom) - i64::from(top);
+    if w <= 2 || h <= 2 {
+        None
+    } else {
+        Some((left, top, right, bottom))
+    }
 }
 
 #[allow(non_upper_case_globals)]
@@ -172,8 +229,24 @@ pub fn capture_foreground_uia_anchors(
     max_elements: usize,
     timeout_ms: u64,
 ) -> Vec<UiaElementAnchor> {
-    let deadline = Instant::now() + Duration::from_millis(timeout_ms.clamp(20, 400));
-    let limit = max_elements.clamp(1, 64);
+    capture_foreground_uia_anchors_with_budget(
+        mapping,
+        UiaTraversalBudget::new(max_elements, timeout_ms),
+    )
+}
+
+#[allow(dead_code)]
+pub fn capture_foreground_uia_anchors_with_budget(
+    mapping: FrameMapping,
+    budget: UiaTraversalBudget,
+) -> Vec<UiaElementAnchor> {
+    let deadline = budget.deadline;
+    let limit = budget
+        .max_elements
+        .clamp(1, UiaTraversalBudget::DEFAULT_MAX_ELEMENTS);
+    let max_visited = limit.saturating_mul(6).max(360);
+    let max_depth: u8 = if limit > 64 { 14 } else { 9 };
+    let max_siblings: usize = if limit > 64 { 120 } else { 40 };
 
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -181,6 +254,28 @@ pub fn capture_foreground_uia_anchors(
         if hwnd.0.is_null() {
             return Vec::new();
         }
+
+        let screen_rect = (
+            mapping.bounds_x,
+            mapping.bounds_y,
+            mapping.bounds_x.saturating_add(mapping.bounds_w.max(1)),
+            mapping.bounds_y.saturating_add(mapping.bounds_h.max(1)),
+        );
+        let mut win_rc = RECT::default();
+        let _ = GetWindowRect(hwnd, &mut win_rc);
+        let has_win_rect = win_rc.right > win_rc.left && win_rc.bottom > win_rc.top;
+        let viewport_rect = if has_win_rect {
+            match intersect_rect(
+                (win_rc.left, win_rc.top, win_rc.right, win_rc.bottom),
+                screen_rect,
+            ) {
+                Some(vp) => vp,
+                None => return Vec::new(),
+            }
+        } else {
+            screen_rect
+        };
+
         let Ok(uia): Result<IUIAutomation, _> =
             CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
         else {
@@ -199,7 +294,10 @@ pub fn capture_foreground_uia_anchors(
         let mut raw_items: Vec<(i32, i32, &'static str, String)> = Vec::new();
 
         while let Some((elem, depth)) = queue.pop_front() {
-            if visited >= 360 || raw_items.len() >= limit * 2 || Instant::now() >= deadline {
+            if visited >= max_visited
+                || raw_items.len() >= limit.saturating_mul(2)
+                || Instant::now() >= deadline
+            {
                 break;
             }
             visited += 1;
@@ -219,18 +317,30 @@ pub fn capture_foreground_uia_anchors(
                             if let Ok(rc) = elem.CurrentBoundingRectangle() {
                                 let w = rc.right - rc.left;
                                 let h = rc.bottom - rc.top;
+                                let clip_bounds = if role == "MenuItem" {
+                                    screen_rect
+                                } else {
+                                    viewport_rect
+                                };
                                 if w >= 8 && h >= 8 {
-                                    let cx_scr = (rc.left + rc.right) as f64 * 0.5;
-                                    let cy_scr = (rc.top + rc.bottom) as f64 * 0.5;
-                                    if let Some((fx, fy)) =
-                                        map_screen_point_to_frame(cx_scr, cy_scr, mapping)
-                                    {
-                                        let name = elem
-                                            .CurrentName()
-                                            .map(|b| b.to_string().trim().to_string())
-                                            .unwrap_or_default();
-                                        if !name.is_empty() || role == "Edit" {
-                                            raw_items.push((fy, fx, role, name));
+                                    if let Some(vis) = intersect_rect(
+                                        (rc.left, rc.top, rc.right, rc.bottom),
+                                        clip_bounds,
+                                    ) {
+                                        if (vis.2 - vis.0) >= 6 && (vis.3 - vis.1) >= 6 {
+                                            let cx_scr = (vis.0 + vis.2) as f64 * 0.5;
+                                            let cy_scr = (vis.1 + vis.3) as f64 * 0.5;
+                                            if let Some((fx, fy)) =
+                                                map_screen_point_to_frame(cx_scr, cy_scr, mapping)
+                                            {
+                                                let name = elem
+                                                    .CurrentName()
+                                                    .map(|b| b.to_string().trim().to_string())
+                                                    .unwrap_or_default();
+                                                if !name.is_empty() || role == "Edit" {
+                                                    raw_items.push((fy, fx, role, name));
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -240,10 +350,10 @@ pub fn capture_foreground_uia_anchors(
                 }
             }
 
-            if depth < 9 {
+            if depth < max_depth {
                 if let Ok(mut child) = walker.GetFirstChildElement(&elem) {
                     let mut siblings = 0usize;
-                    while siblings < 40 && Instant::now() < deadline {
+                    while siblings < max_siblings && Instant::now() < deadline {
                         siblings += 1;
                         let next_res = walker.GetNextSiblingElement(&child);
                         queue.push_back((child, depth + 1));
@@ -285,6 +395,119 @@ pub fn format_uia_context(anchors: &[UiaElementAnchor]) -> String {
         out.push_str(&format!("[U{}] {} \"{}\" @({},{})\n", a.id, a.role, clipped, a.cx, a.cy));
     }
     out
+}
+
+#[allow(dead_code)]
+pub fn uia_anchor_signature(anchor: &UiaAnchor) -> String {
+    format!("{}|{}", anchor.role, anchor.name.trim())
+}
+
+/// Cross-frame UIA diff serializer (inspired by `browser-use` `ax.py`):
+/// computes a stable `role|name` signature for each anchor, marks newly appeared controls with a
+/// leading `*` before their `@uN` handle (when `prev_sigs` is non-empty), and returns the
+/// formatted context alongside the current frame's signature set.
+#[allow(dead_code)]
+pub fn format_uia_context_with_diff(
+    anchors: &[UiaAnchor],
+    prev_sigs: &HashSet<String>,
+) -> (String, HashSet<String>) {
+    let mut curr_sigs = HashSet::with_capacity(anchors.len());
+    if anchors.is_empty() {
+        return (String::new(), curr_sigs);
+    }
+    let mut out = String::from(
+        "Windows Native Rust UIA controls (@uN handles, *=new since last frame; click @uN or @(X,Y)):\n",
+    );
+    let has_prev = !prev_sigs.is_empty();
+    for a in anchors {
+        let sig = uia_anchor_signature(a);
+        let is_new = has_prev && !prev_sigs.contains(&sig);
+        curr_sigs.insert(sig);
+
+        let marker = if is_new { "*" } else { "" };
+        let clean = a.name.replace('\n', " ").replace('"', "'");
+        let clipped: String = clean.chars().take(36).collect();
+        out.push_str(&format!(
+            "{marker}@u{} {} \"{}\" @({},{})\n",
+            a.id, a.role, clipped, a.cx, a.cy
+        ));
+    }
+    (out, curr_sigs)
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct RawFileTime {
+    low: u32,
+    high: u32,
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn IsWindow(hwnd: *mut core::ffi::c_void) -> i32;
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetProcessTimes(
+        h_process: *mut core::ffi::c_void,
+        lp_creation_time: *mut RawFileTime,
+        lp_exit_time: *mut RawFileTime,
+        lp_kernel_time: *mut RawFileTime,
+        lp_user_time: *mut RawFileTime,
+    ) -> i32;
+}
+
+/// Window Identity Sandwich capture (inspired by `vercel-labs/agent-desktop`):
+/// validates `IsWindow` + `GetWindowThreadProcessId` and folds in the target process creation
+/// timestamp when accessible, preventing stale inputs against closed or recycled HWNDs/PIDs.
+#[allow(dead_code)]
+pub fn capture_window_identity(hwnd: isize) -> Option<(isize, u64)> {
+    if hwnd == 0 {
+        return None;
+    }
+    unsafe {
+        if IsWindow(hwnd as *mut core::ffi::c_void) == 0 {
+            return None;
+        }
+        let w = HWND(hwnd as *mut core::ffi::c_void);
+        let mut pid: u32 = 0;
+        let tid = GetWindowThreadProcessId(w, Some(&mut pid));
+        if tid == 0 || pid == 0 {
+            return None;
+        }
+        let mut creation_tag: u64 = 0;
+        if let Ok(proc_h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            let mut created = RawFileTime::default();
+            let mut exited = RawFileTime::default();
+            let mut kernel = RawFileTime::default();
+            let mut user = RawFileTime::default();
+            if GetProcessTimes(
+                proc_h.0,
+                &mut created,
+                &mut exited,
+                &mut kernel,
+                &mut user,
+            ) != 0
+            {
+                let raw_64 = (u64::from(created.high) << 32) | u64::from(created.low);
+                creation_tag = (raw_64 ^ (raw_64 >> 32)) & 0xFFFF_FFFF;
+            }
+            let _ = CloseHandle(proc_h);
+        }
+        let fingerprint = (u64::from(pid) << 32) | creation_tag;
+        Some((hwnd, fingerprint))
+    }
+}
+
+/// Verify that a previously captured `(hwnd, fingerprint)` still refers to the exact same live
+/// window and owning process instance.
+#[allow(dead_code)]
+pub fn verify_window_identity(expected: (isize, u64)) -> bool {
+    if expected.0 == 0 || expected.1 == 0 {
+        return false;
+    }
+    capture_window_identity(expected.0) == Some(expected)
 }
 
 /// R3 (ported from BUADive `settle.rs`, MIT): returns true when UIA text is purely a ticking
@@ -619,5 +842,119 @@ mod tests {
         let mut real_change = base.clone();
         real_change[1].name = "Play".into();
         assert!(has_meaningful_uia_change("Player", &base, "Player", &real_change));
+    }
+
+    #[test]
+    fn intersect_rect_clips_viewport_and_rejects_degenerate_overlaps() {
+        use super::intersect_rect;
+
+        assert_eq!(
+            intersect_rect((0, 0, 100, 100), (40, 50, 160, 120)),
+            Some((40, 50, 100, 100))
+        );
+        // Scrolled-out / disjoint control degenerated near (0, 0) outside window rect
+        assert_eq!(intersect_rect((200, 150, 1200, 800), (0, 0, 80, 24)), None);
+        assert_eq!(intersect_rect((0, 0, 1920, 1080), (0, 0, 0, 0)), None);
+        // Width or height <= 2 is rejected to avoid border misclicks
+        assert_eq!(intersect_rect((0, 0, 100, 100), (98, 0, 200, 100)), None);
+        assert_eq!(intersect_rect((0, 0, 100, 100), (0, 99, 100, 200)), None);
+        assert_eq!(
+            intersect_rect((0, 0, 100, 100), (97, 0, 200, 100)),
+            Some((97, 0, 100, 100))
+        );
+    }
+
+    #[test]
+    fn format_uia_context_with_diff_marks_only_newly_appeared_controls() {
+        use super::{format_uia_context_with_diff, UiaAnchor};
+        use std::collections::HashSet;
+
+        let frame1 = vec![
+            UiaAnchor {
+                id: 1,
+                role: "Button",
+                name: "文件".into(),
+                cx: 40,
+                cy: 20,
+            },
+            UiaAnchor {
+                id: 2,
+                role: "Edit",
+                name: "搜索".into(),
+                cx: 300,
+                cy: 20,
+            },
+        ];
+        let empty = HashSet::new();
+        let (txt1, sigs1) = format_uia_context_with_diff(&frame1, &empty);
+        assert!(txt1.contains("@u1 Button \"文件\" @(40,20)"));
+        assert!(!txt1.contains("*@u1"));
+        assert_eq!(sigs1.len(), 2);
+
+        // Frame 2: popup menu appears and shifts Edit from @u2 to @u3
+        let frame2 = vec![
+            UiaAnchor {
+                id: 1,
+                role: "Button",
+                name: "文件".into(),
+                cx: 40,
+                cy: 20,
+            },
+            UiaAnchor {
+                id: 2,
+                role: "MenuItem",
+                name: "另存为".into(),
+                cx: 60,
+                cy: 85,
+            },
+            UiaAnchor {
+                id: 3,
+                role: "Edit",
+                name: "搜索".into(),
+                cx: 300,
+                cy: 20,
+            },
+        ];
+        let (txt2, sigs2) = format_uia_context_with_diff(&frame2, &sigs1);
+        assert!(txt2.contains("\n@u1 Button \"文件\" @(40,20)\n"));
+        assert!(txt2.contains("\n*@u2 MenuItem \"另存为\" @(60,85)\n"));
+        assert!(txt2.contains("\n@u3 Edit \"搜索\" @(300,20)\n"));
+        assert_eq!(sigs2.len(), 3);
+    }
+
+    #[test]
+    fn capture_and_verify_window_identity_guards_against_invalid_or_spoofed_hwnd() {
+        use super::{
+            capture_window_identity, verify_window_identity, GetForegroundWindow,
+            UiaTraversalBudget,
+        };
+
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetDesktopWindow() -> isize;
+        }
+
+        let default_budget = UiaTraversalBudget::default();
+        assert_eq!(default_budget.max_elements, 240);
+
+        assert_eq!(capture_window_identity(0), None);
+        assert!(!verify_window_identity((0, 12345)));
+
+        let live_hwnd = unsafe {
+            let fg = GetForegroundWindow().0 as isize;
+            if fg != 0 {
+                fg
+            } else {
+                GetDesktopWindow()
+            }
+        };
+        if live_hwnd != 0 {
+            let ident = capture_window_identity(live_hwnd).expect("live HWND identity");
+            assert_eq!(ident.0, live_hwnd);
+            assert!(ident.1 > 0);
+            assert!(verify_window_identity(ident));
+            // Tampered PID / creation fingerprint must fail sandwich check
+            assert!(!verify_window_identity((ident.0, ident.1 ^ (1_u64 << 32))));
+        }
     }
 }

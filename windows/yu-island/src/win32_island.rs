@@ -40,6 +40,23 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 static ORIG_WNDPROCS: OnceLock<Mutex<HashMap<isize, isize>>> = OnceLock::new();
 
+mod win32_ffi {
+    use core::ffi::c_void;
+
+    #[link(name = "user32")]
+    extern "system" {
+        pub fn IsWindow(hwnd: *mut c_void) -> i32;
+        pub fn SetPropW(hwnd: *mut c_void, lp_string: *const u16, h_data: *mut c_void) -> i32;
+        pub fn SetWindowDisplayAffinity(hwnd: *mut c_void, dw_affinity: u32) -> i32;
+        pub fn SystemParametersInfoW(
+            ui_action: u32,
+            ui_param: u32,
+            pv_param: *mut c_void,
+            f_win_ini: u32,
+        ) -> i32;
+    }
+}
+
 unsafe extern "system" fn frameless_wndproc(
     hwnd: HWND,
     msg: u32,
@@ -296,6 +313,7 @@ pub fn configure_floating_window(raw_hwnd: isize, permanent_click_through: bool,
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     }
     set_window_capture_stealth(raw_hwnd, stealth);
+    let _ = apply_non_rude_and_stealth_affinity(raw_hwnd, stealth);
 }
 
 pub fn set_window_capture_stealth(raw_hwnd: isize, stealth: bool) {
@@ -307,6 +325,45 @@ pub fn set_window_capture_stealth(raw_hwnd: isize, stealth: bool) {
             WDA_NONE
         };
         let _ = SetWindowDisplayAffinity(hwnd, affinity);
+    }
+}
+
+/// Idempotently tag an overlay/Dynamic Island window with `NonRudeHWND = HANDLE(1)` (preventing
+/// Windows Explorer from treating a topmost popup as fullscreen and suppressing the taskbar/toasts,
+/// inspired by `trycua/cua` `overlay/layered.rs`) and apply `WDA_EXCLUDEFROMCAPTURE` (`0x00000011`)
+/// so agent screen captures never observe the island's own UI bubble.
+pub fn apply_non_rude_and_stealth_affinity(hwnd: isize, exclude_from_capture: bool) -> bool {
+    const WDA_EXCLUDE_FROM_CAPTURE_RAW: u32 = 0x0000_0011;
+    if hwnd == 0 {
+        return false;
+    }
+    let raw_ptr = hwnd as *mut core::ffi::c_void;
+    unsafe {
+        if win32_ffi::IsWindow(raw_ptr) == 0 {
+            return false;
+        }
+        let prop_ok = win32_ffi::SetPropW(
+            raw_ptr,
+            w!("NonRudeHWND").0,
+            1usize as *mut core::ffi::c_void,
+        ) != 0;
+        let affinity = if exclude_from_capture {
+            WDA_EXCLUDE_FROM_CAPTURE_RAW
+        } else {
+            0
+        };
+        let affinity_ok = win32_ffi::SetWindowDisplayAffinity(raw_ptr, affinity) != 0;
+        prop_ok && affinity_ok
+    }
+}
+
+/// Force Windows to reload default system cursors (`SPI_SETCURSORS = 0x0057`),
+/// recovering from hidden or custom cursor states on exit/crash (inspired by `divemakeup` `cursor_guardian_windows.go`).
+#[allow(dead_code)]
+pub fn restore_system_cursors_watchdog() -> bool {
+    const SPI_SETCURSORS: u32 = 0x0057;
+    unsafe {
+        win32_ffi::SystemParametersInfoW(SPI_SETCURSORS, 0, core::ptr::null_mut(), 0) != 0
     }
 }
 
@@ -546,4 +603,15 @@ pub fn spawn_hit_test_and_hotkey_workers(
             let _ = UnregisterHotKey(None, hotkey_id);
         })
         .expect("failed to spawn hotkey thread");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::apply_non_rude_and_stealth_affinity;
+
+    #[test]
+    fn non_rude_and_stealth_affinity_rejects_invalid_zero_hwnd_safely() {
+        assert!(!apply_non_rude_and_stealth_affinity(0, true));
+        assert!(!apply_non_rude_and_stealth_affinity(0, false));
+    }
 }

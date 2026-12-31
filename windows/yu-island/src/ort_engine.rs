@@ -21,6 +21,45 @@ pub fn models_dir() -> PathBuf {
     PathBuf::from(home).join(".yu-control").join("models")
 }
 
+pub fn model_search_dirs() -> Vec<PathBuf> {
+    let mut dirs = vec![models_dir()];
+    if let Ok(local) = env::var("LOCALAPPDATA") {
+        let trimmed = local.trim();
+        if !trimmed.is_empty() {
+            dirs.push(PathBuf::from(trimmed).join("MiniSkydive").join("models"));
+        }
+    }
+    dirs
+}
+
+pub fn resolve_silero_vad_path() -> Option<PathBuf> {
+    for dir in model_search_dirs() {
+        let p = dir.join("silero_vad.onnx");
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+pub fn resolve_sensevoice_model_paths() -> Option<(PathBuf, PathBuf)> {
+    let pairs = [
+        ("sensevoice_int8.onnx", "sensevoice_tokens.txt"),
+        ("sensevoice/model.int8.onnx", "sensevoice/tokens.txt"),
+        ("sensevoice/model.onnx", "sensevoice/tokens.txt"),
+    ];
+    for dir in model_search_dirs() {
+        for (m_rel, t_rel) in pairs {
+            let mp = dir.join(m_rel);
+            let tp = dir.join(t_rel);
+            if mp.is_file() && tp.is_file() {
+                return Some((mp, tp));
+            }
+        }
+    }
+    None
+}
+
 pub fn locate_ort_dylib() -> Option<PathBuf> {
     if let Ok(p) = env::var("ORT_DYLIB_PATH") {
         let pb = PathBuf::from(p.trim());
@@ -273,44 +312,57 @@ impl RustDinov2Verifier {
 pub struct RustSileroVad {
     session: Option<Session>,
     state: Vec<f32>,
+    context: [f32; 64],
     threshold: f32,
 }
 
 impl RustSileroVad {
     pub fn new(model_path: Option<PathBuf>, threshold: f32) -> Self {
-        let resolved = model_path.unwrap_or_else(|| models_dir().join("silero_vad.onnx"));
+        let resolved = model_path
+            .or_else(resolve_silero_vad_path)
+            .unwrap_or_else(|| models_dir().join("silero_vad.onnx"));
         let session = if resolved.is_file() {
-            ensure_ort_env()
-                .ok()
-                .and_then(|env| Session::builder(env).ok())
-                .and_then(|b| b.with_intra_threads(1).ok())
-                .and_then(|mut b| b.commit_from_file(&resolved).ok())
+            match ensure_ort_env()
+                .and_then(|env| Session::builder(env).map_err(|e| format!("builder: {e}")))
+                .and_then(|b| b.with_intra_threads(1).map_err(|e| format!("threads: {e}")))
+                .and_then(|mut b| b.commit_from_file(&resolved).map_err(|e| format!("load vad: {e}")))
+            {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    eprintln!("[RustSileroVad] init failed for {}: {e}", resolved.display());
+                    None
+                }
+            }
         } else {
             None
         };
         Self {
             session,
             state: vec![0.0f32; 2 * 128],
+            context: [0.0f32; 64],
             threshold: threshold.clamp(0.1, 0.95),
         }
     }
 
     pub fn reset(&mut self) {
         self.state.fill(0.0);
+        self.context.fill(0.0);
     }
 
-    /// Evaluate a 16kHz PCM16 chunk (512 samples for Silero ONNX; energy fallback if model absent).
+    /// Evaluate a 16kHz PCM16 chunk (512 samples + 64-sample Silero v5 context = 576 samples).
     pub fn speech_probability(&mut self, pcm16: &[i16]) -> f32 {
         if pcm16.is_empty() {
             return 0.0;
         }
         if let Some(sess) = self.session.as_mut() {
-            let mut input_f32 = vec![0.0f32; 512];
+            let mut input_f32 = vec![0.0f32; 64 + 512];
+            input_f32[..64].copy_from_slice(&self.context);
             for (i, &s) in pcm16.iter().take(512).enumerate() {
-                input_f32[i] = (s as f32) / 32768.0;
+                input_f32[64 + i] = (s as f32) / 32768.0;
             }
+            self.context.copy_from_slice(&input_f32[512..576]);
             if let (Ok(t_in), Ok(t_state), Ok(t_sr)) = (
-                Tensor::from_array(([1usize, 512], input_f32)),
+                Tensor::from_array(([1usize, 576], input_f32)),
                 Tensor::from_array(([2usize, 1, 128], self.state.clone())),
                 Tensor::from_array(([0usize; 0], vec![16000i64])),
             ) {
@@ -496,16 +548,35 @@ pub struct RustSenseVoiceAsr {
 
 impl RustSenseVoiceAsr {
     pub fn new(model_path: Option<PathBuf>, tokens_path: Option<PathBuf>) -> Self {
-        let mp = model_path.unwrap_or_else(|| models_dir().join("sensevoice_int8.onnx"));
-        let tp = tokens_path.unwrap_or_else(|| models_dir().join("sensevoice_tokens.txt"));
+        let (default_mp, default_tp) = resolve_sensevoice_model_paths().unwrap_or_else(|| {
+            (
+                models_dir().join("sensevoice_int8.onnx"),
+                models_dir().join("sensevoice_tokens.txt"),
+            )
+        });
+        let mp = model_path.unwrap_or(default_mp);
+        let tp = tokens_path.unwrap_or(default_tp);
         let tokens = load_token_table(&tp);
         let session = if mp.is_file() && !tokens.is_empty() {
-            ensure_ort_env()
-                .ok()
-                .and_then(|env| Session::builder(env).ok())
-                .and_then(|b| b.with_intra_threads(4).ok())
-                .and_then(|mut b| b.commit_from_file(&mp).ok())
+            match ensure_ort_env()
+                .and_then(|env| Session::builder(env).map_err(|e| format!("builder: {e}")))
+                .and_then(|b| b.with_intra_threads(4).map_err(|e| format!("threads: {e}")))
+                .and_then(|mut b| b.commit_from_file(&mp).map_err(|e| format!("load asr: {e}")))
+            {
+                Ok(s) => Some(s),
+                Err(e) => {
+                    eprintln!("[RustSenseVoiceAsr] init failed for {}: {e}", mp.display());
+                    None
+                }
+            }
         } else {
+            eprintln!(
+                "[RustSenseVoiceAsr] missing files: mp={} exists={}, tp={} tokens={}",
+                mp.display(),
+                mp.is_file(),
+                tp.display(),
+                tokens.len()
+            );
             None
         };
         let mut neg_mean = vec![0.0f32; 560];
@@ -1055,5 +1126,22 @@ mod tests {
         assert_eq!(img.backend, "jepa_v3_safetensors");
         assert!(img.expected_delta.is_finite());
         let _ = std::fs::remove_file(&tmp_path);
+    }
+
+    #[test]
+    fn resolve_sensevoice_and_probe_if_installed() {
+        let vad_p = super::resolve_silero_vad_path();
+        let sv_p = super::resolve_sensevoice_model_paths();
+        eprintln!("[DIAG] vad_path={:?} sv_paths={:?}", vad_p, sv_p);
+        if sv_p.is_some() {
+            let mut vad = super::RustSileroVad::new(None, 0.45);
+            let prob = vad.speech_probability(&[0i16; 512]);
+            let mut asr = super::RustSenseVoiceAsr::new(None, None);
+            eprintln!("[DIAG] vad_prob={} asr_ready={}", prob, asr.is_ready());
+            if asr.is_ready() {
+                let res = asr.transcribe_pcm16(&[0i16; 8000]);
+                eprintln!("[DIAG] asr_silence_res={:?}", res);
+            }
+        }
     }
 }

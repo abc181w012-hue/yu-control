@@ -115,6 +115,9 @@ class UnifiedDualModeLLM:
         self._dedup_enabled: bool = False
         self._uploaded_img_keys: set[str] = set()
         self._fallback_active: bool = False
+        self._no_reasoning_switch_keys: set[str] = set()
+        self._deepseek_anthropic_leaked_thinking: bool = False
+        self._deepseek_openai_compat_failed: bool = False
 
     def _build_http_client(self) -> httpx.AsyncClient:
         sys_proxy = _resolve_system_proxy(self.cfg.base_url)
@@ -152,6 +155,9 @@ class UnifiedDualModeLLM:
         child._dedup_checked = self._dedup_checked
         child._dedup_enabled = self._dedup_enabled
         child._fallback_active = self._fallback_active
+        child._no_reasoning_switch_keys = self._no_reasoning_switch_keys
+        child._deepseek_anthropic_leaked_thinking = self._deepseek_anthropic_leaked_thinking
+        child._deepseek_openai_compat_failed = self._deepseek_openai_compat_failed
         return child
 
     def _can_fallback(self) -> bool:
@@ -173,6 +179,8 @@ class UnifiedDualModeLLM:
         self._fallback_active = True
         self._dedup_checked = True
         self._dedup_enabled = False
+        self._deepseek_anthropic_leaked_thinking = False
+        self._deepseek_openai_compat_failed = False
         self._uploaded_img_keys.clear()
         print(
             f"[LLM FALLBACK] Primary unreachable ({reason}) -> switched to {self.cfg.base_url} ({self.cfg.model})",
@@ -203,6 +211,88 @@ class UnifiedDualModeLLM:
         u = (self.cfg.base_url or "").strip().lower()
         d = (self.cfg.dialect or "").strip().lower()
         return "deepseek" in u or d in ("deepseek", "deepseek_anthropic")
+
+    def _deepseek_openai_compat_endpoint(self) -> str | None:
+        if not self._anthropic_deepseek():
+            return None
+        base = sanitize_ascii_field(self.cfg.base_url).rstrip("/")
+        idx = base.lower().find("/anthropic")
+        if idx < 0:
+            return None
+        root = base[:idx].rstrip("/")
+        if not root:
+            return None
+        return f"{root}/v1/chat/completions"
+
+    def _openai_compat_headers(self) -> dict[str, str]:
+        safe_sid = sanitize_ascii_field(self.session_id) or "default"
+        headers = {
+            "Content-Type": "application/json",
+            "X-SkyDive-Session-Id": safe_sid,
+        }
+        if key := sanitize_api_token(self.cfg.api_key()):
+            headers["Authorization"] = f"Bearer {key}"
+        return headers
+
+    def _build_deepseek_openai_fast_payload(
+        self,
+        messages: list[dict[str, Any]],
+        compat_endpoint: str,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "model": self._effective_model(),
+            "messages": messages,
+            "stream": True,
+            "stream_options": {"include_usage": True},
+            "max_tokens": max(512, int(self.cfg.action_max_tokens)),
+            "temperature": 0.1,
+        }
+        cache_key = f"{compat_endpoint.lower()}|{self._effective_model().strip().lower()}"
+        if cache_key not in self._no_reasoning_switch_keys:
+            payload["thinking"] = {"type": "disabled"}
+            payload["chat_template_kwargs"] = {
+                "enable_thinking": False,
+                "thinking_mode": "chat",
+            }
+        return payload
+
+    def _reasoning_switch_cache_key(self) -> str:
+        base = (self.cfg.base_url or "").strip().lower().rstrip("/")
+        model = self._effective_model().strip().lower()
+        return f"{base}|{model}"
+
+    @staticmethod
+    def _has_reasoning_switch_fields(payload: dict[str, Any]) -> bool:
+        return any(k in payload for k in ("thinking", "reasoning_effort", "chat_template_kwargs"))
+
+    @staticmethod
+    def _is_reasoning_switch_400(body: str) -> bool:
+        low = (body or "").lower()
+        switch_terms = (
+            "thinking",
+            "reasoning_effort",
+            "chat_template_kwargs",
+            "enable_thinking",
+            "thinking_mode",
+            "budget_tokens",
+        )
+        return any(term in low for term in switch_terms)
+
+    @staticmethod
+    def _extract_reasoning_tokens(raw_usage: dict[str, Any]) -> int:
+        if not isinstance(raw_usage, dict):
+            return 0
+        for key in ("reasoning_tokens", "thinking_tokens"):
+            val = raw_usage.get(key)
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
+                return int(val)
+        for details_key in ("output_tokens_details", "completion_tokens_details"):
+            details = raw_usage.get(details_key)
+            if isinstance(details, dict):
+                val = details.get("reasoning_tokens")
+                if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
+                    return int(val)
+        return 0
 
     @staticmethod
     def _anthropic_content_parts(content: Any) -> list[dict[str, Any]]:
@@ -332,16 +422,20 @@ class UnifiedDualModeLLM:
     def _build_anthropic_fast_payload(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
         system, wire = self._anthropic_wire(messages)
         sys_field, wire = self._apply_anthropic_cache_control(system, wire)
+        max_tokens = int(self.cfg.action_max_tokens)
+        if self._anthropic_deepseek() and self._deepseek_anthropic_leaked_thinking:
+            max_tokens = max(512, max_tokens)
         payload: dict[str, Any] = {
             "model": self._effective_model(),
-            "max_tokens": self.cfg.action_max_tokens,
+            "max_tokens": max_tokens,
             "temperature": 0.1,
             "stream": True,
             "messages": wire,
         }
         if sys_field:
             payload["system"] = sys_field
-        if self._anthropic_deepseek():
+        cache_key = self._reasoning_switch_cache_key()
+        if self._anthropic_deepseek() and cache_key not in self._no_reasoning_switch_keys:
             payload["thinking"] = {"type": "disabled"}
         return payload
 
@@ -470,11 +564,34 @@ class UnifiedDualModeLLM:
             "max_tokens": self.cfg.action_max_tokens,
             "temperature": 0.1,
         }
+        cache_key = self._reasoning_switch_cache_key()
+        if cache_key in self._no_reasoning_switch_keys:
+            return payload
         if self._supports_template_kwargs():
             template_kwargs: dict[str, Any] = {"enable_thinking": False}
             if self.cfg.dialect.lower() == "deepseek":
                 template_kwargs["thinking_mode"] = "chat"
             payload["chat_template_kwargs"] = template_kwargs
+        else:
+            model_low = self._effective_model().strip().lower()
+            base_low = (self.cfg.base_url or "").strip().lower()
+            dialect_low = (self.cfg.dialect or "").strip().lower()
+            if (
+                ("api.openai.com" in base_low or dialect_low == "openai")
+                and (
+                    model_low.startswith(("o1", "o3", "o4", "gpt-5"))
+                    or "/o1" in model_low
+                    or "/o3" in model_low
+                    or "/o4" in model_low
+                    or "/gpt-5" in model_low
+                )
+            ):
+                payload["reasoning_effort"] = "minimal"
+            elif (
+                ("generativelanguage.googleapis.com" in base_low or dialect_low == "gemini")
+                and ("gemini-2.5" in model_low or "gemini-3" in model_low)
+            ):
+                payload["reasoning_effort"] = "none"
         return payload
 
     def build_low_reflect_payload(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
@@ -514,6 +631,21 @@ class UnifiedDualModeLLM:
 
     async def stream_fast_action(self, messages: list[dict[str, Any]]) -> AsyncIterator[str]:
         if self._is_anthropic_endpoint():
+            if (
+                self._anthropic_deepseek()
+                and self._deepseek_anthropic_leaked_thinking
+                and not self._deepseek_openai_compat_failed
+            ):
+                compat_endpoint = self._deepseek_openai_compat_endpoint()
+                if compat_endpoint:
+                    fallback_to_anthropic = False
+                    async for delta in self._stream_fast_action_deepseek_openai_compat(messages, compat_endpoint):
+                        if delta is None:
+                            fallback_to_anthropic = True
+                            break
+                        yield delta
+                    if not fallback_to_anthropic:
+                        return
             async for delta in self._stream_fast_action_anthropic(messages):
                 yield delta
             return
@@ -562,6 +694,20 @@ class UnifiedDualModeLLM:
                             continue
                     if resp.status_code >= 400:
                         body = (await resp.aread()).decode("utf-8", errors="replace")[:300]
+                        cache_key = self._reasoning_switch_cache_key()
+                        if (
+                            resp.status_code == 400
+                            and self._has_reasoning_switch_fields(payload)
+                            and self._is_reasoning_switch_400(body)
+                            and cache_key not in self._no_reasoning_switch_keys
+                        ):
+                            self._no_reasoning_switch_keys.add(cache_key)
+                            print(
+                                f"[LLM COMPAT] HTTP 400 on reasoning switch ({cache_key}); "
+                                "caching downgrade and retrying without thinking/reasoning fields",
+                                flush=True,
+                            )
+                            continue
                         raise RuntimeError(f"Fast action LLM HTTP {resp.status_code}: {body}")
                     self._uploaded_img_keys.update(newly_sent)
                     async for line in resp.aiter_lines():
@@ -603,6 +749,97 @@ class UnifiedDualModeLLM:
                         continue
                 raise
 
+    async def _stream_fast_action_deepseek_openai_compat(
+        self,
+        messages: list[dict[str, Any]],
+        compat_endpoint: str,
+    ) -> AsyncIterator[str | None]:
+        """Downgraded DeepSeek OpenAI-compatible fast stream after `/anthropic` leaked thinking."""
+        self.last_usage = {}
+        self.last_ttft_ms = None
+        t0 = time.perf_counter()
+        cache_key = f"{compat_endpoint.lower()}|{self._effective_model().strip().lower()}"
+        for attempt in range(2):
+            payload = self._build_deepseek_openai_fast_payload(messages, compat_endpoint)
+            yielded_any = False
+            try:
+                async with self._client.stream(
+                    "POST",
+                    compat_endpoint,
+                    headers=self._openai_compat_headers(),
+                    json=payload,
+                ) as resp:
+                    if resp.status_code == 400:
+                        body = (await resp.aread()).decode("utf-8", errors="replace")[:300]
+                        if (
+                            self._has_reasoning_switch_fields(payload)
+                            and self._is_reasoning_switch_400(body)
+                            and cache_key not in self._no_reasoning_switch_keys
+                        ):
+                            self._no_reasoning_switch_keys.add(cache_key)
+                            print(
+                                f"[LLM COMPAT] HTTP 400 on DeepSeek OpenAI-compat reasoning switch ({cache_key}); "
+                                "retrying without thinking/chat_template_kwargs",
+                                flush=True,
+                            )
+                            continue
+                        self._deepseek_openai_compat_failed = True
+                        print(
+                            f"[LLM COMPAT] DeepSeek OpenAI-compat fallback {compat_endpoint} returned HTTP 400 ({body}); "
+                            f"reverting to /anthropic with max_tokens>={max(512, int(self.cfg.action_max_tokens))}",
+                            flush=True,
+                        )
+                        yield None
+                        return
+                    if resp.status_code >= 400:
+                        body = (await resp.aread()).decode("utf-8", errors="replace")[:200]
+                        self._deepseek_openai_compat_failed = True
+                        print(
+                            f"[LLM COMPAT] DeepSeek OpenAI-compat fallback {compat_endpoint} returned HTTP {resp.status_code} ({body}); "
+                            f"reverting to /anthropic with max_tokens>={max(512, int(self.cfg.action_max_tokens))}",
+                            flush=True,
+                        )
+                        yield None
+                        return
+                    async for line in resp.aiter_lines():
+                        if not line or not line.startswith("data:"):
+                            continue
+                        data_str = line[5:].strip()
+                        if not data_str or data_str == "[DONE]":
+                            if data_str == "[DONE]":
+                                break
+                            continue
+                        try:
+                            ev = json.loads(data_str)
+                        except json.JSONDecodeError:
+                            continue
+                        if ev.get("error") is not None:
+                            raise RuntimeError("Fast action LLM stream error")
+                        if isinstance(ev.get("usage"), dict):
+                            self.last_usage = ev["usage"]
+                        choices = ev.get("choices") or []
+                        if not choices:
+                            continue
+                        delta = choices[0].get("delta") or {}
+                        content = delta.get("content")
+                        if content:
+                            if self.last_ttft_ms is None:
+                                self.last_ttft_ms = (time.perf_counter() - t0) * 1000.0
+                            yielded_any = True
+                            yield content
+                    return
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError, httpx.ReadTimeout) as exc:
+                if not yielded_any:
+                    self._deepseek_openai_compat_failed = True
+                    print(
+                        f"[LLM COMPAT] DeepSeek OpenAI-compat fallback {compat_endpoint} failed ({type(exc).__name__}); "
+                        f"reverting to /anthropic with max_tokens>={max(512, int(self.cfg.action_max_tokens))}",
+                        flush=True,
+                    )
+                    yield None
+                    return
+                raise
+
     async def _stream_fast_action_anthropic(self, messages: list[dict[str, Any]]) -> AsyncIterator[str]:
         self.last_usage = {}
         self.last_ttft_ms = None
@@ -629,8 +866,25 @@ class UnifiedDualModeLLM:
                             continue
                     if resp.status_code >= 400:
                         body = (await resp.aread()).decode("utf-8", errors="replace")[:300]
+                        cache_key = self._reasoning_switch_cache_key()
+                        if (
+                            resp.status_code == 400
+                            and self._has_reasoning_switch_fields(payload)
+                            and self._is_reasoning_switch_400(body)
+                            and cache_key not in self._no_reasoning_switch_keys
+                        ):
+                            self._no_reasoning_switch_keys.add(cache_key)
+                            print(
+                                f"[LLM COMPAT] HTTP 400 on reasoning switch ({cache_key}); "
+                                "caching downgrade and retrying without thinking/reasoning fields",
+                                flush=True,
+                            )
+                            continue
                         raise RuntimeError(f"Fast action LLM HTTP {resp.status_code}: {body}")
                     raw_usage: dict[str, Any] = {}
+                    thinking_chars = 0
+                    thinking_t0: float | None = None
+                    thinking_end_t: float | None = None
                     async for line in resp.aiter_lines():
                         if not line or not line.startswith("data:"):
                             continue
@@ -655,7 +909,16 @@ class UnifiedDualModeLLM:
                                 self.last_usage = self._anthropic_usage(raw_usage)
                         elif etype == "content_block_delta":
                             delta = ev.get("delta") or {}
-                            if delta.get("type") == "text_delta":
+                            dtype = delta.get("type")
+                            if dtype == "thinking_delta":
+                                t_chunk = delta.get("thinking") or ""
+                                if t_chunk:
+                                    now = time.perf_counter()
+                                    if thinking_t0 is None:
+                                        thinking_t0 = now
+                                    thinking_end_t = now
+                                    thinking_chars += len(t_chunk)
+                            elif dtype == "text_delta":
                                 content = delta.get("text") or ""
                                 if content:
                                     if self.last_ttft_ms is None:
@@ -666,6 +929,44 @@ class UnifiedDualModeLLM:
                             break
                     if raw_usage:
                         self.last_usage = self._anthropic_usage(raw_usage)
+                    reasoning_tokens = self._extract_reasoning_tokens(raw_usage)
+                    if thinking_chars > 0 or reasoning_tokens > 0:
+                        stall_ms = (
+                            (thinking_end_t - thinking_t0) * 1000.0
+                            if (thinking_t0 is not None and thinking_end_t is not None)
+                            else 0.0
+                        )
+                        if self._anthropic_deepseek():
+                            self._deepseek_anthropic_leaked_thinking = True
+                        compat_endpoint = self._deepseek_openai_compat_endpoint() if self._anthropic_deepseek() else None
+                        next_floor = max(512, int(self.cfg.action_max_tokens))
+                        route_hint = (
+                            f"next_route=openai_compat({compat_endpoint})"
+                            if (compat_endpoint and not self._deepseek_openai_compat_failed)
+                            else f"next_max_tokens_floor={next_floor}"
+                        )
+                        print(
+                            f"[Thinking-Stall] {self._effective_model()} leaked thinking on fast action "
+                            f"(reasoning_tokens={reasoning_tokens}, thinking_chars={thinking_chars}, "
+                            f"stall_ms={stall_ms:.0f}, empty_text={not yielded_any}, {route_hint})",
+                            flush=True,
+                        )
+                        if (
+                            not yielded_any
+                            and self._anthropic_deepseek()
+                            and compat_endpoint
+                            and not self._deepseek_openai_compat_failed
+                        ):
+                            print(
+                                f"[Thinking-Stall] Empty text body after leaked thinking; "
+                                f"retrying turn via DeepSeek OpenAI-compat endpoint {compat_endpoint}",
+                                flush=True,
+                            )
+                            async for delta in self._stream_fast_action_deepseek_openai_compat(messages, compat_endpoint):
+                                if delta is None:
+                                    break
+                                yielded_any = True
+                                yield delta
                     break
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError, httpx.ReadTimeout) as exc:
                 if not yielded_any:

@@ -162,8 +162,27 @@ fn unquote(s: &str) -> String {
     }
 }
 
+fn strip_list_and_code_decorations(raw: &str) -> &str {
+    let mut s = raw.trim();
+    for prefix in ["- ", "* ", "• "] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.trim();
+            break;
+        }
+    }
+    if let Some(dot_pos) = s.find(". ") {
+        if dot_pos > 0 && dot_pos <= 3 && s[..dot_pos].chars().all(|c| c.is_ascii_digit()) {
+            s = s[dot_pos + 2..].trim();
+        }
+    }
+    if s.len() >= 2 && s.starts_with('`') && s.ends_with('`') {
+        s = s[1..s.len() - 1].trim();
+    }
+    s
+}
+
 pub fn parse_action_line(raw: &str) -> Option<ParsedAction> {
-    let line = raw.trim();
+    let line = strip_list_and_code_decorations(raw);
     if line.is_empty() || line.starts_with("```") || line.starts_with('#') {
         return None;
     }
@@ -244,5 +263,21 @@ mod tests {
             "double_click 910 540"
         );
         assert_eq!(resolve_anchor_command("click 100 200", &reg), "click 100 200");
+    }
+
+    #[test]
+    fn parser_strips_markdown_bullets_numbering_and_inline_backticks() {
+        assert_eq!(
+            parse_action_line("- click @u3"),
+            Some(ParsedAction::Wire("click @u3".into()))
+        );
+        assert_eq!(
+            parse_action_line("1. `hotkey ctrl+c`"),
+            Some(ParsedAction::Wire("hotkey ctrl+c".into()))
+        );
+        assert_eq!(
+            parse_action_line("* say \"你好\""),
+            Some(ParsedAction::Say("你好".into()))
+        );
     }
 }

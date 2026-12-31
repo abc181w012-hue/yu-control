@@ -12,8 +12,8 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 use crate::audio_io::{
-    spawn_speaker_peak_monitor, spawn_wasapi_loopback_worker, spawn_wasapi_mic_worker, MicChunk,
-    TtsSpeaker,
+    spawn_speaker_peak_monitor, spawn_wasapi_loopback_worker, spawn_wasapi_mic_worker,
+    AdaptiveSpeechGate, MicChunk, TtsSpeaker,
 };
 use crate::brain_supervisor::BrainSupervisor;
 use crate::dpapi_store::{load_local_settings, save_local_settings};
@@ -26,8 +26,8 @@ use crate::ort_engine::{
     resample_pcm24k_bytes_to_16k_i16, RustSenseVoiceAsr, RustSileroVad,
 };
 use crate::rust_brain::{
-    is_revoke_utterance, run_standalone_rust_goal_with_prior, run_standalone_rust_partial_goal,
-    stable_common_prefix,
+    is_noise_transcript, is_revoke_utterance, run_standalone_rust_goal_with_prior,
+    run_standalone_rust_partial_goal, should_delegate_to_python_sidecar, stable_common_prefix,
 };
 use crate::win32_island::{foreground_window_hwnd, foreground_window_title};
 use crate::win_input::{
@@ -46,6 +46,28 @@ pub const OCR_SNAP_MAX_DIST_PX: f64 = 22.0;
 pub const LOCAL_REGION_HALF_W_PX: f64 = 60.0;
 pub const LOCAL_REGION_HALF_H_PX: f64 = 40.0;
 pub const LOCAL_REGION_CHANGED_THRESHOLD: f64 = 0.15;
+
+pub fn log_rust_brain_event(data_dir: &std::path::Path, msg: &str) {
+    append_rust_voice_log(data_dir, msg);
+}
+
+fn append_rust_voice_log(data_dir: &std::path::Path, msg: &str) {
+    use std::io::Write;
+    let log_dir = data_dir.join("logs");
+    let _ = std::fs::create_dir_all(&log_dir);
+    let path = log_dir.join("rust_voice.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = writeln!(f, "[{ts}] {msg}");
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct FrameSnapshotMeta {
@@ -580,7 +602,7 @@ pub fn spawn_session_worker(app: AppHandle, bridge: Arc<SessionBridge>, dry_run:
                                 continue;
                             };
                             let clean = raw_text.trim().to_string();
-                            if clean.is_empty() {
+                            if clean.is_empty() || is_noise_transcript(&clean) {
                                 continue;
                             }
                             {
@@ -614,6 +636,15 @@ pub fn spawn_session_worker(app: AppHandle, bridge: Arc<SessionBridge>, dry_run:
                             }
 
                             let settings = load_local_settings(&bridge_asr.supervisor.data_dir);
+                            let engine_mode = settings
+                                .get("execution_engine")
+                                .and_then(Value::as_str)
+                                .unwrap_or("rust_first");
+                            if engine_mode == "hybrid_legacy"
+                                || should_delegate_to_python_sidecar(&stable)
+                            {
+                                continue;
+                            }
                             let Some(llm_cfg) = DirectLlmConfig::from_settings(&settings) else {
                                 continue;
                             };
@@ -682,11 +713,30 @@ pub fn spawn_session_worker(app: AppHandle, bridge: Arc<SessionBridge>, dry_run:
                                 }
                             }
 
-                            let Ok(raw_text) = engine.transcribe_pcm16(&pcm) else {
-                                continue;
+                            let asr_t0 = Instant::now();
+                            let raw_text = match engine.transcribe_pcm16(&pcm) {
+                                Ok(t) => t,
+                                Err(e) => {
+                                    append_rust_voice_log(
+                                        &bridge_asr.supervisor.data_dir,
+                                        &format!("ASR_ERR samples={} err={e}", pcm.len()),
+                                    );
+                                    continue;
+                                }
                             };
+                            let asr_ms = asr_t0.elapsed().as_millis();
                             let clean = raw_text.trim().to_string();
-                            if clean.is_empty() {
+                            append_rust_voice_log(
+                                &bridge_asr.supervisor.data_dir,
+                                &format!("ASR_FINAL asr_ms={asr_ms} utt_ms={utterance_ms} text={clean:?}"),
+                            );
+                            if clean.is_empty() || is_noise_transcript(&clean) {
+                                if !clean.is_empty() {
+                                    append_rust_voice_log(
+                                        &bridge_asr.supervisor.data_dir,
+                                        &format!("IGNORED_NOISE text={clean:?}"),
+                                    );
+                                }
                                 continue;
                             }
                             {
@@ -702,15 +752,86 @@ pub fn spawn_session_worker(app: AppHandle, bridge: Arc<SessionBridge>, dry_run:
                             }
 
                             let settings = load_local_settings(&bridge_asr.supervisor.data_dir);
-                            if let Some(llm_cfg) = DirectLlmConfig::from_settings(&settings) {
-                                let app_run = app_asr.clone();
-                                let br_run = bridge_asr.clone();
-                                tauri::async_runtime::spawn(async move {
-                                    let _ = run_standalone_rust_goal_with_prior(
-                                        app_run, br_run, llm_cfg, clean, prior,
-                                    )
-                                    .await;
-                                });
+                            let engine_mode = settings
+                                .get("execution_engine")
+                                .and_then(Value::as_str)
+                                .unwrap_or("rust_first");
+                            let use_rust_first = engine_mode != "hybrid_legacy"
+                                && !should_delegate_to_python_sidecar(&clean);
+                            if use_rust_first {
+                                if let Some(llm_cfg) = DirectLlmConfig::from_settings(&settings) {
+                                    let app_run = app_asr.clone();
+                                    let br_run = bridge_asr.clone();
+                                    let clean_log = clean.clone();
+                                    append_rust_voice_log(
+                                        &bridge_asr.supervisor.data_dir,
+                                        &format!("DISPATCH_RUST url={} model={} text={clean_log:?}", llm_cfg.base_url, llm_cfg.model),
+                                    );
+                                    tauri::async_runtime::spawn(async move {
+                                        let t0 = Instant::now();
+                                        let res = run_standalone_rust_goal_with_prior(
+                                            app_run.clone(),
+                                            br_run.clone(),
+                                            llm_cfg,
+                                            clean.clone(),
+                                            prior,
+                                        )
+                                        .await;
+                                        match res {
+                                            Ok(()) => {
+                                                append_rust_voice_log(
+                                                    &br_run.supervisor.data_dir,
+                                                    &format!("RUST_DONE elapsed_ms={} text={clean_log:?}", t0.elapsed().as_millis()),
+                                                );
+                                            }
+                                            Err(err) => {
+                                                append_rust_voice_log(
+                                                    &br_run.supervisor.data_dir,
+                                                    &format!("RUST_ERR elapsed_ms={} err={err}", t0.elapsed().as_millis()),
+                                                );
+                                                if br_run.submit_text(&clean).is_err() {
+                                                    let _ = app_run.emit_to(
+                                                        "island",
+                                                        "island://bubble",
+                                                        json!({ "text": format!("Rust 引擎报错：{err}"), "kind": "error" }),
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    });
+                                    continue;
+                                }
+                            }
+                            append_rust_voice_log(
+                                &bridge_asr.supervisor.data_dir,
+                                &format!("DISPATCH_PYTHON text={clean:?}"),
+                            );
+                            if bridge_asr.submit_text(&clean).is_err() {
+                                if let Some(llm_cfg) = DirectLlmConfig::from_settings(&settings) {
+                                    let app_run = app_asr.clone();
+                                    let br_run = bridge_asr.clone();
+                                    tauri::async_runtime::spawn(async move {
+                                        if let Err(err) = run_standalone_rust_goal_with_prior(
+                                            app_run.clone(),
+                                            br_run.clone(),
+                                            llm_cfg,
+                                            clean,
+                                            prior,
+                                        )
+                                        .await
+                                        {
+                                            append_rust_voice_log(
+                                                &br_run.supervisor.data_dir,
+                                                &format!("RUST_FALLBACK_ERR err={err}"),
+                                            );
+                                            let _ = app_run.emit_to(
+                                                "island",
+                                                "island://bubble",
+                                                json!({ "text": format!("Rust 引擎报错：{err}"), "kind": "error" }),
+                                            );
+                                        }
+                                    });
+                                }
                             }
                         }
                     }
@@ -727,31 +848,67 @@ pub fn spawn_session_worker(app: AppHandle, bridge: Arc<SessionBridge>, dry_run:
         thread::Builder::new()
             .name("yu-rust-voice".into())
             .spawn(move || {
-                let mut vad = RustSileroVad::new(None, 0.45);
+                let mut vad = RustSileroVad::new(None, 0.38);
+                let mut speech_gate = AdaptiveSpeechGate::new();
+                let mut pre_roll: VecDeque<Vec<i16>> = VecDeque::with_capacity(4);
+                let mut onset_streak: usize = 0;
                 let mut pending_16k: Vec<i16> = Vec::new();
                 let mut utterance: Vec<i16> = Vec::new();
                 let mut in_speech = false;
                 let mut silence_frames = 0usize;
                 let mut utt_gen: u64 = 0;
                 let mut last_partial_tick = Instant::now();
+                let mut logged_first_pcm = false;
                 const PARTIAL_WINDOW_SAMPLES: usize = 16000 * 8;
 
                 while let Ok(pcm24k) = offline_aud_rx.recv() {
                     if bridge_v.stop_workers.load(Ordering::Relaxed) {
                         break;
                     }
+                    if !logged_first_pcm {
+                        logged_first_pcm = true;
+                        append_rust_voice_log(
+                            &bridge_v.supervisor.data_dir,
+                            &format!("VOICE_WORKER_FIRST_PCM bytes={}", pcm24k.len()),
+                        );
+                    }
                     let samples = resample_pcm24k_bytes_to_16k_i16(&pcm24k);
                     pending_16k.extend_from_slice(&samples);
 
                     while pending_16k.len() >= 512 {
                         let frame: Vec<i16> = pending_16k.drain(..512).collect();
-                        let speech = vad.is_speech(&frame);
+                        let frame_rms = AdaptiveSpeechGate::compute_limited_rms_i16(&frame);
+                        let gate_verdict = speech_gate.evaluate_rms(frame_rms, in_speech);
+                        let vad_speech = vad.is_speech(&frame);
+                        let speech = if in_speech {
+                            vad_speech && !gate_verdict.noise_escape_cutoff
+                        } else {
+                            if vad_speech {
+                                onset_streak += 1;
+                            } else {
+                                onset_streak = 0;
+                            }
+                            // 2 consecutive Silero neural VAD frames (~64ms) rejects single-frame keyboard clicks
+                            // without blocking quiet/distant speech on low-gain desktop microphones.
+                            onset_streak >= 2
+                        };
+                        if !in_speech && !speech {
+                            pre_roll.push_back(frame);
+                            while pre_roll.len() > 3 {
+                                pre_roll.pop_front();
+                            }
+                            continue;
+                        }
                         if speech {
                             if !in_speech {
                                 in_speech = true;
+                                onset_streak = 0;
                                 silence_frames = 0;
                                 utt_gen += 1;
                                 utterance.clear();
+                                while let Some(pr) = pre_roll.pop_front() {
+                                    utterance.extend_from_slice(&pr);
+                                }
                                 last_partial_tick = Instant::now();
                                 {
                                     let mut snap = bridge_v.snapshot.lock().unwrap_or_else(|e| e.into_inner());
@@ -775,10 +932,17 @@ pub fn spawn_session_worker(app: AppHandle, bridge: Arc<SessionBridge>, dry_run:
                         } else if in_speech {
                             utterance.extend_from_slice(&frame);
                             silence_frames += 1;
-                            if silence_frames >= 20 || utterance.len() >= 16000 * 12 {
+                            // Dynamic VAD silence cutoff: 480ms (15 frames) for short commands, 576ms (18 frames) for longer speech, or immediate Noise Escape
+                            let silence_limit = if utterance.len() <= 16000 * 3 { 15 } else { 18 };
+                            if gate_verdict.noise_escape_cutoff
+                                || silence_frames >= silence_limit
+                                || utterance.len() >= 16000 * 12
+                            {
                                 in_speech = false;
                                 silence_frames = 0;
                                 vad.reset();
+                                speech_gate.reset_utterance();
+                                pre_roll.clear();
                                 let audio = std::mem::take(&mut utterance);
                                 if audio.len() >= 4800 {
                                     let utt_ms = (audio.len() as u64 * 1000) / 16000;
@@ -821,17 +985,30 @@ pub fn spawn_session_worker(app: AppHandle, bridge: Arc<SessionBridge>, dry_run:
     let bridge_mic = bridge.clone();
     tauri::async_runtime::spawn(async move {
         let aud_seq = AtomicU32::new(0);
+        let mut last_cfg_check = Instant::now() - Duration::from_secs(10);
+        let mut rust_first_voice = false;
         while let Some(chunk) = mic_rx.recv().await {
             if !bridge_mic.live_mic_atomic.load(Ordering::Relaxed) {
                 echo_offload.store(false, Ordering::Relaxed);
                 continue;
             }
+            if last_cfg_check.elapsed() >= Duration::from_secs(2) {
+                last_cfg_check = Instant::now();
+                let settings = load_local_settings(&bridge_mic.supervisor.data_dir);
+                let engine_mode = settings
+                    .get("execution_engine")
+                    .and_then(Value::as_str)
+                    .unwrap_or("rust_first");
+                rust_first_voice = engine_mode != "hybrid_legacy"
+                    && DirectLlmConfig::from_settings(&settings).is_some()
+                    && crate::ort_engine::resolve_sensevoice_model_paths().is_some();
+            }
             let conn = bridge_mic.current_snapshot().connected;
             echo_offload.store(
-                conn && loopback_active.load(Ordering::Relaxed),
+                conn && !rust_first_voice && loopback_active.load(Ordering::Relaxed),
                 Ordering::Relaxed,
             );
-            if conn {
+            if conn && !rust_first_voice {
                 let seq = aud_seq.fetch_add(1, Ordering::Relaxed) + 1;
                 let pkt = pack_media_packet(2, bridge_mic.elapsed_session_secs(), seq, &chunk.pcm24k);
                 let _ = bridge_mic.send_ws_binary(pkt);
@@ -1200,10 +1377,20 @@ fn spawn_async_perception_refresh(
     // so thread-local WinRT OcrEngine stays warm across frames without panicking!
     tauri::async_runtime::spawn_blocking(move || {
         let t_p = Instant::now();
-        let uia_anchors = capture_foreground_uia_anchors(frame_map, 28, 120);
+        let (uia_anchors, markers) = std::thread::scope(|s| {
+            let h_uia = s.spawn(|| capture_foreground_uia_anchors(frame_map, 28, 120));
+            let h_ocr = s.spawn(|| {
+                extract_som_markers_from_bgra(&bgra, frame_map.frame_w, frame_map.frame_h, 42)
+            });
+            (
+                h_uia.join().unwrap_or_default(),
+                h_ocr.join().unwrap_or_default(),
+            )
+        });
         let uia_len = uia_anchors.len();
         let uia_text = format_uia_context(&uia_anchors);
-        let markers = extract_som_markers_from_bgra(&bgra, frame_map.frame_w, frame_map.frame_h, 42);
+        crate::fast_engine::global_session_preparer()
+            .store_snapshot(foreground_window_title(), uia_anchors);
         let ocr_len = markers.len();
         let som_text = format_som_context(&markers);
         {

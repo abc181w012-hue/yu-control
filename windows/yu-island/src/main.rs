@@ -9,6 +9,7 @@ mod cad_draw_engine;
 mod dpapi_store;
 mod draft_stream;
 mod dxgi_capture;
+mod fast_engine;
 mod image_vectorizer;
 mod llm_client;
 mod macro_engine;
@@ -16,9 +17,11 @@ mod mcp_server;
 mod memory_store;
 mod office_engine;
 mod ort_engine;
+mod realtime_voice;
 mod rust_brain;
 mod session_bridge;
 mod smart_crops;
+mod task_cache;
 mod win32_island;
 mod win_input;
 mod win_uia;
@@ -42,16 +45,16 @@ use llm_client::DirectLlmConfig;
 use macro_engine::{default_macros_path, match_local_macro, record_macro_failure};
 use rust_brain::{
     authorize_action_envelope, classify_courtesy_utterance, global_revision_controller,
-    route_typed_local_fast_path, run_standalone_rust_goal, run_watch_sentinel, ActionEnvelope,
-    TypedLocalOp, UtteranceCourtesyClass,
+    route_typed_local_fast_path, run_standalone_rust_goal, run_watch_sentinel,
+    should_delegate_to_python_sidecar, ActionEnvelope, TypedLocalOp, UtteranceCourtesyClass,
 };
 use session_bridge::{assess_command_risk, spawn_session_worker, IslandSnapshot, SessionBridge};
 use win32_island::{
     acquire_single_instance, configure_floating_window, focus_island_window,
     foreground_window_title, is_elevated_admin, primary_screen_physical_size,
-    relaunch_self_as_admin, set_window_capture_stealth, spawn_hit_test_and_hotkey_workers,
-    virtual_screen_physical_bounds, window_dpi_scale, IslandHitBox, ISLAND_STAGE_HEIGHT,
-    ISLAND_STAGE_WIDTH,
+    relaunch_self_as_admin, restore_system_cursors_watchdog, set_window_capture_stealth,
+    spawn_hit_test_and_hotkey_workers, virtual_screen_physical_bounds, window_dpi_scale,
+    IslandHitBox, ISLAND_STAGE_HEIGHT, ISLAND_STAGE_WIDTH,
 };
 use win_input::execute_wire_command;
 
@@ -217,8 +220,13 @@ async fn send_user_text(
                 let mapping = *state.bridge.latest_mapping.lock().unwrap_or_else(|e| e.into_inner());
                 let actions = entry.actions.clone();
                 let replay_ok = tokio::task::spawn_blocking(move || {
+                    if win_input::current_input_state() == win_input::InputState::Unknown {
+                        let _ = win_input::safe_initialize_input_state();
+                    }
                     for line in actions {
-                        if execute_wire_command(&line, mapping, false).is_err() {
+                        let r = execute_wire_command(&line, mapping, false);
+                        let _ = win_input::release_all_inputs_and_verify();
+                        if r.is_err() {
                             return false;
                         }
                     }
@@ -244,19 +252,49 @@ async fn send_user_text(
         }
     }
 
-    // 2. 常规 Brain WebSocket 路径；若 Brain 离线且已配置 API Key 则走 Rust 直连 LLM 兜底
+    // 2. 双脑智能路由：默认 rust_first（日常桌面指令走纯 Rust 快引擎，CAD/PPT/Office/代码/MCP 委派 Python Sidecar）；
+    //    若本地设置 execution_engine = "hybrid_legacy"，则保持原样先走 Python Brain WebSocket。
+    let settings = load_local_settings(&state.bridge.supervisor.data_dir);
+    let execution_engine = settings
+        .get("execution_engine")
+        .and_then(Value::as_str)
+        .unwrap_or("rust_first");
+    let use_rust_first =
+        execution_engine != "hybrid_legacy" && !should_delegate_to_python_sidecar(&clean);
+
+    if use_rust_first {
+        if let Some(llm_cfg) = DirectLlmConfig::from_settings(&settings) {
+            let app_bg = app.clone();
+            let bridge_bg = state.bridge.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(err) =
+                    run_standalone_rust_goal(app_bg.clone(), bridge_bg, llm_cfg, clean).await
+                {
+                    let _ = app_bg.emit_to(
+                        "island",
+                        "island://bubble",
+                        json!({ "text": err, "kind": "error" }),
+                    );
+                }
+            });
+            let _ = app.emit_to("island", "island://state", state.bridge.current_snapshot());
+            return Ok(());
+        }
+    }
+
     match state.bridge.submit_text(&clean) {
         Ok(()) => {
             let _ = app.emit_to("island", "island://state", state.bridge.current_snapshot());
             Ok(())
         }
         Err(ws_err) => {
-            let settings = load_local_settings(&state.bridge.supervisor.data_dir);
             if let Some(llm_cfg) = DirectLlmConfig::from_settings(&settings) {
                 let app_bg = app.clone();
                 let bridge_bg = state.bridge.clone();
                 tauri::async_runtime::spawn(async move {
-                    if let Err(err) = run_standalone_rust_goal(app_bg.clone(), bridge_bg, llm_cfg, clean).await {
+                    if let Err(err) =
+                        run_standalone_rust_goal(app_bg.clone(), bridge_bg, llm_cfg, clean).await
+                    {
                         let _ = app_bg.emit_to(
                             "island",
                             "island://bubble",
@@ -277,10 +315,7 @@ async fn probe_llm_endpoint(base_url: String, api_key: String, model: String) ->
     if candidates.is_empty() {
         return Err("empty base_url".into());
     }
-    let http = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(6))
-        .build()
-        .map_err(|e| format!("probe http client error: {e}"))?;
+    let http = fast_engine::shared_llm_http_client();
 
     for cand in candidates {
         let req = match cand.protocol {
@@ -513,9 +548,34 @@ fn restart_as_admin(app: AppHandle, state: tauri::State<'_, AppContext>) -> Resu
 }
 
 #[tauri::command]
+async fn probe_realtime_endpoint(
+    provider: String,
+    ws_url: Option<String>,
+    api_key: String,
+    model: String,
+) -> Result<Value, String> {
+    let kind = realtime_voice::RealtimeProviderKind::from_label(&provider)
+        .ok_or_else(|| format!("Unsupported realtime provider: {provider}"))?;
+    let cfg = realtime_voice::RealtimeSessionConfig {
+        provider: kind,
+        ws_url: ws_url.unwrap_or_default(),
+        api_key,
+        model,
+        system_prompt: "鱼control realtime handshake probe".into(),
+        silence_duration_ms: 270,
+    };
+    realtime_voice::probe_realtime_handshake(&cfg).await?;
+    Ok(json!({
+        "ok": true,
+        "provider": kind.as_label(),
+    }))
+}
+
+#[tauri::command]
 async fn quit_island(app: AppHandle, state: tauri::State<'_, AppContext>) -> Result<(), String> {
     state.bridge.stop_workers.store(true, Ordering::Relaxed);
     state.bridge.tts.stop();
+    let _ = restore_system_cursors_watchdog();
     let sid = state.bridge.current_snapshot().session_id;
     state
         .bridge
@@ -528,6 +588,7 @@ async fn quit_island(app: AppHandle, state: tauri::State<'_, AppContext>) -> Res
 
 fn install_panic_logger() {
     std::panic::set_hook(Box::new(|info| {
+        let _ = restore_system_cursors_watchdog();
         let base = env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into());
         let dir = std::path::PathBuf::from(base).join("MiniSkydive");
         let _ = std::fs::create_dir_all(&dir);
@@ -602,6 +663,7 @@ fn main() {
         .and_then(|s| s.parse().ok())
         .unwrap_or(8790);
 
+    let _ = win_input::safe_initialize_input_state();
     let supervisor = Arc::new(BrainSupervisor::new(port, adopt_requested));
     let (screen_w, screen_h) = primary_screen_physical_size();
     let bridge = Arc::new(SessionBridge::new(
@@ -724,6 +786,7 @@ fn main() {
             fetch_brain_config,
             save_brain_config,
             probe_llm_endpoint,
+            probe_realtime_endpoint,
             unload_aispeech_vram,
             restart_as_admin,
             quit_island,
@@ -767,6 +830,7 @@ fn setup_system_tray(
             "quit" => {
                 bridge.stop_workers.store(true, Ordering::Relaxed);
                 bridge.tts.stop();
+                let _ = restore_system_cursors_watchdog();
                 let b = bridge.clone();
                 let ah = app_handle.clone();
                 tauri::async_runtime::spawn(async move {

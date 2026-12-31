@@ -1240,12 +1240,23 @@ pub fn execute_wire_command(line: &str, mapping: Option<FrameMapping>, dry_run: 
             let _ = lease.finish();
             res
         }
-        "scroll" if parts.len() >= 4 => {
-            let fx: f64 = parts[0].parse().map_err(|_| "invalid x")?;
-            let fy: f64 = parts[1].parse().map_err(|_| "invalid y")?;
-            let dx: i32 = parts[2].parse::<f64>().unwrap_or(0.0).round() as i32;
-            let dy: i32 = parts[3].parse::<f64>().unwrap_or(0.0).round() as i32;
-            let (px, py) = map.map_to_screen(fx, fy);
+        "scroll" if parts.len() >= 2 => {
+            let (px, py, dx, dy) = if parts.len() >= 4 {
+                let fx: f64 = parts[0].parse().map_err(|_| "invalid x")?;
+                let fy: f64 = parts[1].parse().map_err(|_| "invalid y")?;
+                let dx_v: i32 = parts[2].parse::<f64>().unwrap_or(0.0).round() as i32;
+                let dy_v: i32 = parts[3].parse::<f64>().unwrap_or(0.0).round() as i32;
+                let (sx, sy) = map.map_to_screen(fx, fy);
+                (sx, sy, dx_v, dy_v)
+            } else {
+                let dx_v: i32 = parts[0].parse::<f64>().unwrap_or(0.0).round() as i32;
+                let dy_v: i32 = parts[1].parse::<f64>().unwrap_or(0.0).round() as i32;
+                let (cx, cy) = map.map_to_screen(
+                    (map.frame_w as f64) * 0.5,
+                    (map.frame_h as f64) * 0.5,
+                );
+                (cx, cy, dx_v, dy_v)
+            };
             guard_uipi_target(Some((px, py)))?;
             wait_for_user_pointer_pause();
             let _guard = InjectGuard::enter();

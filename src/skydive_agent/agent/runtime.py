@@ -1912,7 +1912,7 @@ class SkyDiveRuntime:
                     and not ephemeral_probe
                 ):
                     new_img_count = (1 if attach_frame is not None else 0) + len(attach_extra_frames or [])
-                    keep_prior = max(0, 2 - new_img_count)
+                    keep_prior = min(1, max(0, 2 - new_img_count))
                     if self.memory.stats()["attached_images"] > keep_prior:
                         self.memory.prune_old_images(keep_recent_frames=keep_prior)
 
@@ -2675,7 +2675,8 @@ class SkyDiveRuntime:
                     break
                 active_plan = decision.next_action_plan
 
-            # Always keep inline WAN images capped at <=2 even when a task was interrupted (`stopped`).
+            # Always keep inline WAN images capped at <=1 after task completion/interruption so the next
+            # turn appends 1 fresh frame (<=2 total) without invalidating the KV-cache prefix via pruning.
             llm_url = getattr(getattr(self.llm, "cfg", None), "base_url", "") or ""
             is_public_wan = bool(llm_url) and not llm_url.startswith(("http://127.0.0.1", "http://localhost", "http://[::1]"))
             if (
@@ -2683,9 +2684,9 @@ class SkyDiveRuntime:
                 and not getattr(self.llm, "_dedup_enabled", False)
                 and not early_partial
                 and not proactive_watch
-                and self.memory.stats()["attached_images"] > 2
+                and self.memory.stats()["attached_images"] > 1
             ):
-                self.memory.prune_old_images(keep_recent_frames=2)
+                self.memory.prune_old_images(keep_recent_frames=1)
             # Once model output stops cleanly, proactively rollover if >= idle watermark & warm-prefill KV cache!
             if final_status != "stopped":
                 if self.memory.should_idle_rollover():
