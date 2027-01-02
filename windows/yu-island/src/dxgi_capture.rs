@@ -138,7 +138,6 @@ pub struct CapturedFrame {
 }
 
 #[allow(dead_code)]
-
 pub fn pack_media_packet(kind: u8, elapsed_s: f64, seq: u32, payload: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(13 + payload.len());
     out.push(kind);
@@ -694,6 +693,7 @@ pub fn align_to_patch_grid(w: u32, h: u32, max_edge: u32, factor: u32) -> (u32, 
     (snap(scaled_w), snap(scaled_h))
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn encode_strided_bgra_to_frame(
     src_base: *const u8,
     pitch: usize,

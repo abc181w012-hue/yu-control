@@ -1139,7 +1139,7 @@ pub fn resolve_unambiguous_uia_direct_wires(
         }
     }
 
-    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    scored.sort_by_key(|a| std::cmp::Reverse(a.0));
     let &(best_score, best_idx) = scored.first()?;
     if best_score < 88 {
         return None;
