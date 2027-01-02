@@ -186,64 +186,12 @@ impl DirectLlmConfig {
     }
 }
 
-#[allow(dead_code)]
-pub async fn direct_chat_reply(
-    http: &reqwest::Client,
-    cfg: &DirectLlmConfig,
-    user_text: &str,
-) -> Result<String, String> {
-    let url = cfg.endpoint_url();
-    if cfg.is_anthropic_protocol() {
-        let body = json!({
-            "model": cfg.model,
-            "max_tokens": 512,
-            "system": "你是 鱼control 桌面伴侣的直连模式助手，请用简洁中文直接回答用户问题。",
-            "messages": [{ "role": "user", "content": user_text }]
-        });
-        let resp = http
-            .post(&url)
-            .header("x-api-key", &cfg.api_key)
-            .header("anthropic-version", "2023-06-01")
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| format!("Direct Anthropic request failed: {e}"))?;
-        let val: Value = resp
-            .json()
-            .await
-            .map_err(|e| format!("Invalid Anthropic JSON: {e}"))?;
-        return extract_anthropic_text(&val)
-            .ok_or_else(|| format!("Unexpected Anthropic response: {val}"));
-    }
-
-    let body = json!({
-        "model": cfg.model,
-        "max_tokens": 512,
-        "messages": [
-            { "role": "system", "content": "你是 鱼control 桌面伴侣的直连模式助手，请用简洁中文直接回答用户问题。" },
-            { "role": "user", "content": user_text }
-        ]
-    });
-    let resp = http
-        .post(&url)
-        .bearer_auth(&cfg.api_key)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("Direct OpenAI request failed: {e}"))?;
-    let val: Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("Invalid OpenAI JSON: {e}"))?;
-    extract_openai_text(&val).ok_or_else(|| format!("Unexpected OpenAI response: {val}"))
-}
-
-/// Fast text-only streaming action planner (0 image upload -> ~250-350ms TTFT on Flash models).
-pub async fn stream_text_only_actions<F>(
+async fn stream_llm_actions<F>(
     http: &reqwest::Client,
     cfg: &DirectLlmConfig,
     system_prompt: &str,
     user_text: &str,
+    jpeg_bytes: Option<&[u8]>,
     mut on_line: F,
 ) -> Result<String, String>
 where
@@ -251,7 +199,8 @@ where
 {
     let mut url = cfg.endpoint_url();
     let mut is_anthropic = cfg.is_anthropic_protocol();
-    let mut max_tokens: u32 = 180;
+    let mut max_tokens: u32 = if jpeg_bytes.is_some() { 256 } else { 180 };
+    let b64_img = jpeg_bytes.map(|b| B64.encode(b));
     let mut skip_think = should_skip_think_override(cfg);
 
     if is_deepseek_anthropic_endpoint(cfg) && has_leaked_thinking(cfg) {
@@ -264,108 +213,8 @@ where
 
     let mut thinking_retried = false;
     loop {
-        let mut body = if is_anthropic {
-            json!({
-                "model": cfg.model,
-                "max_tokens": max_tokens,
-                "stream": true,
-                "system": system_prompt,
-                "messages": [{ "role": "user", "content": user_text }]
-            })
-        } else {
-            json!({
-                "model": cfg.model,
-                "max_tokens": max_tokens,
-                "stream": true,
-                "messages": [
-                    { "role": "system", "content": system_prompt },
-                    { "role": "user", "content": user_text }
-                ]
-            })
-        };
-        apply_zero_think_params(cfg, &mut body, is_anthropic, skip_think);
-
-        let req = if is_anthropic {
-            http.post(&url)
-                .header("x-api-key", &cfg.api_key)
-                .header("anthropic-version", "2023-06-01")
-                .json(&body)
-        } else {
-            http.post(&url).bearer_auth(&cfg.api_key).json(&body)
-        };
-
-        match consume_action_sse_stream(req, is_anthropic, &mut on_line).await {
-            Ok(text) => return Ok(text),
-            Err(SseStreamError::Http400(_)) if !skip_think => {
-                mark_skip_think_override(cfg);
-                eprintln!(
-                    "[ZeroThink-Fallback] HTTP 400 on {} ({}), caching downgrade and retrying once",
-                    url, cfg.model
-                );
-                skip_think = true;
-            }
-            Err(SseStreamError::ThinkingSwallowedContent { thinking_chars }) if !thinking_retried => {
-                thinking_retried = true;
-                mark_leaked_thinking(cfg);
-                if is_anthropic && is_deepseek_anthropic_endpoint(cfg) {
-                    if let Some(oa_url) = deepseek_anthropic_to_openai_endpoint(&cfg.base_url) {
-                        eprintln!(
-                            "[DeepSeek-ThinkingLeak] {} emitted {thinking_chars} thinking chars with empty content; switching to OpenAI endpoint {}",
-                            url, oa_url
-                        );
-                        url = oa_url;
-                        is_anthropic = false;
-                        max_tokens = 1024;
-                        continue;
-                    }
-                }
-                eprintln!(
-                    "[ThinkingLeak-Retry] {} emitted {thinking_chars} thinking chars with empty content; bumping max_tokens to 1024",
-                    url
-                );
-                max_tokens = 1024;
-            }
-            Err(SseStreamError::ThinkingSwallowedContent { thinking_chars }) => {
-                return Err(format!(
-                    "LLM emitted {thinking_chars} thinking chars without action content"
-                ));
-            }
-            Err(SseStreamError::Http400(msg)) | Err(SseStreamError::Other(msg)) => {
-                return Err(msg);
-            }
-        }
-    }
-}
-
-pub async fn stream_vision_actions<F>(
-    http: &reqwest::Client,
-    cfg: &DirectLlmConfig,
-    system_prompt: &str,
-    user_text: &str,
-    jpeg_bytes: &[u8],
-    mut on_line: F,
-) -> Result<String, String>
-where
-    F: FnMut(String),
-{
-    let mut url = cfg.endpoint_url();
-    let mut is_anthropic = cfg.is_anthropic_protocol();
-    let mut max_tokens: u32 = 256;
-    let b64_img = B64.encode(jpeg_bytes);
-    let mut skip_think = should_skip_think_override(cfg);
-
-    if is_deepseek_anthropic_endpoint(cfg) && has_leaked_thinking(cfg) {
-        if let Some(oa_url) = deepseek_anthropic_to_openai_endpoint(&cfg.base_url) {
-            url = oa_url;
-            is_anthropic = false;
-            max_tokens = 1024;
-        }
-    }
-
-    let mut thinking_retried = false;
-    loop {
-        let mut body = if is_anthropic {
-            json!({
+        let mut body = match (is_anthropic, b64_img.as_deref()) {
+            (true, Some(b64)) => json!({
                 "model": cfg.model,
                 "max_tokens": max_tokens,
                 "stream": true,
@@ -373,20 +222,19 @@ where
                 "messages": [{
                     "role": "user",
                     "content": [
-                        {
-                            "type": "image",
-                            "source": {
-                                "type": "base64",
-                                "media_type": "image/jpeg",
-                                "data": b64_img
-                            }
-                        },
+                        { "type": "image", "source": { "type": "base64", "media_type": "image/jpeg", "data": b64 } },
                         { "type": "text", "text": user_text }
                     ]
                 }]
-            })
-        } else {
-            json!({
+            }),
+            (true, None) => json!({
+                "model": cfg.model,
+                "max_tokens": max_tokens,
+                "stream": true,
+                "system": system_prompt,
+                "messages": [{ "role": "user", "content": user_text }]
+            }),
+            (false, Some(b64)) => json!({
                 "model": cfg.model,
                 "max_tokens": max_tokens,
                 "stream": true,
@@ -396,14 +244,20 @@ where
                         "role": "user",
                         "content": [
                             { "type": "text", "text": user_text },
-                            {
-                                "type": "image_url",
-                                "image_url": { "url": format!("data:image/jpeg;base64,{b64_img}") }
-                            }
+                            { "type": "image_url", "image_url": { "url": format!("data:image/jpeg;base64,{b64}") } }
                         ]
                     }
                 ]
-            })
+            }),
+            (false, None) => json!({
+                "model": cfg.model,
+                "max_tokens": max_tokens,
+                "stream": true,
+                "messages": [
+                    { "role": "system", "content": system_prompt },
+                    { "role": "user", "content": user_text }
+                ]
+            }),
         };
         apply_zero_think_params(cfg, &mut body, is_anthropic, skip_think);
 
@@ -420,10 +274,6 @@ where
             Ok(text) => return Ok(text),
             Err(SseStreamError::Http400(_)) if !skip_think => {
                 mark_skip_think_override(cfg);
-                eprintln!(
-                    "[ZeroThink-Fallback] HTTP 400 on {} ({}), caching downgrade and retrying once",
-                    url, cfg.model
-                );
                 skip_think = true;
             }
             Err(SseStreamError::ThinkingSwallowedContent { thinking_chars }) if !thinking_retried => {
@@ -431,20 +281,13 @@ where
                 mark_leaked_thinking(cfg);
                 if is_anthropic && is_deepseek_anthropic_endpoint(cfg) {
                     if let Some(oa_url) = deepseek_anthropic_to_openai_endpoint(&cfg.base_url) {
-                        eprintln!(
-                            "[DeepSeek-ThinkingLeak] {} emitted {thinking_chars} thinking chars with empty content; switching to OpenAI endpoint {}",
-                            url, oa_url
-                        );
                         url = oa_url;
                         is_anthropic = false;
                         max_tokens = 1024;
                         continue;
                     }
                 }
-                eprintln!(
-                    "[ThinkingLeak-Retry] {} emitted {thinking_chars} thinking chars with empty content; bumping max_tokens to 1024",
-                    url
-                );
+                let _ = thinking_chars;
                 max_tokens = 1024;
             }
             Err(SseStreamError::ThinkingSwallowedContent { thinking_chars }) => {
@@ -457,6 +300,33 @@ where
             }
         }
     }
+}
+
+pub async fn stream_text_only_actions<F>(
+    http: &reqwest::Client,
+    cfg: &DirectLlmConfig,
+    system_prompt: &str,
+    user_text: &str,
+    on_line: F,
+) -> Result<String, String>
+where
+    F: FnMut(String),
+{
+    stream_llm_actions(http, cfg, system_prompt, user_text, None, on_line).await
+}
+
+pub async fn stream_vision_actions<F>(
+    http: &reqwest::Client,
+    cfg: &DirectLlmConfig,
+    system_prompt: &str,
+    user_text: &str,
+    jpeg_bytes: &[u8],
+    on_line: F,
+) -> Result<String, String>
+where
+    F: FnMut(String),
+{
+    stream_llm_actions(http, cfg, system_prompt, user_text, Some(jpeg_bytes), on_line).await
 }
 
 enum SseStreamError {
@@ -494,6 +364,21 @@ pub fn extract_sse_deltas(val: &Value, is_anthropic: bool) -> (Option<&str>, Opt
     }
 }
 
+fn drain_complete_sse_lines(raw_buf: &mut Vec<u8>) -> Vec<String> {
+    let mut lines = Vec::new();
+    while let Some(nl_idx) = raw_buf.iter().position(|&b| b == b'\n') {
+        let end = if nl_idx > 0 && raw_buf[nl_idx - 1] == b'\r' {
+            nl_idx - 1
+        } else {
+            nl_idx
+        };
+        let decoded = String::from_utf8_lossy(&raw_buf[..end]).trim().to_string();
+        raw_buf.drain(..=nl_idx);
+        lines.push(decoded);
+    }
+    lines
+}
+
 async fn consume_action_sse_stream<F>(
     req: reqwest::RequestBuilder,
     is_anthropic: bool,
@@ -517,7 +402,7 @@ where
     }
 
     let mut stream = resp.bytes_stream();
-    let mut sse_buf = String::new();
+    let mut sse_raw_buf: Vec<u8> = Vec::with_capacity(4096);
     let mut line_buf = String::new();
     let mut full_text = String::new();
     let stream_started = Instant::now();
@@ -525,51 +410,59 @@ where
     let mut first_content_seen = false;
     let mut stall_logged = false;
 
+    let mut process_sse_line = |raw_line: &str| {
+        let Some(data_str) = raw_line.strip_prefix("data:") else {
+            return;
+        };
+        let data = data_str.trim();
+        if data.is_empty() || data == "[DONE]" {
+            return;
+        }
+        let Ok(val) = serde_json::from_str::<Value>(data) else {
+            return;
+        };
+        let (content_delta, thinking_delta) = extract_sse_deltas(&val, is_anthropic);
+        if let Some(think_piece) = thinking_delta {
+            if !think_piece.is_empty() {
+                thinking_chars += think_piece.chars().count();
+                let elapsed_ms = stream_started.elapsed().as_millis();
+                if !first_content_seen && !stall_logged && elapsed_ms >= 1500 {
+                    stall_logged = true;
+                    eprintln!(
+                        "[Thinking-Stall] elapsed_ms={elapsed_ms} thinking_chars={thinking_chars} first_content_seen=false"
+                    );
+                }
+            }
+        }
+        if let Some(piece) = content_delta {
+            if !piece.is_empty() && !first_content_seen {
+                first_content_seen = true;
+            }
+            full_text.push_str(piece);
+            line_buf.push_str(piece);
+            while let Some(pos) = line_buf.find('\n') {
+                let complete = line_buf[..pos].trim().to_string();
+                line_buf.drain(..=pos);
+                if !complete.is_empty() {
+                    on_line(complete);
+                }
+            }
+        }
+    };
+
     while let Some(chunk_res) = stream.next().await {
         let chunk =
             chunk_res.map_err(|e| SseStreamError::Other(format!("SSE chunk error: {e}")))?;
-        sse_buf.push_str(&String::from_utf8_lossy(&chunk));
-
-        while let Some(nl_idx) = sse_buf.find('\n') {
-            let raw_line = sse_buf[..nl_idx].trim().to_string();
-            sse_buf.drain(..=nl_idx);
-            let Some(data_str) = raw_line.strip_prefix("data:") else {
-                continue;
-            };
-            let data = data_str.trim();
-            if data.is_empty() || data == "[DONE]" {
-                continue;
-            }
-            let Ok(val) = serde_json::from_str::<Value>(data) else {
-                continue;
-            };
-            let (content_delta, thinking_delta) = extract_sse_deltas(&val, is_anthropic);
-            if let Some(think_piece) = thinking_delta {
-                if !think_piece.is_empty() {
-                    thinking_chars += think_piece.chars().count();
-                    let elapsed_ms = stream_started.elapsed().as_millis();
-                    if !first_content_seen && !stall_logged && elapsed_ms >= 1500 {
-                        stall_logged = true;
-                        eprintln!(
-                            "[Thinking-Stall] elapsed_ms={elapsed_ms} thinking_chars={thinking_chars} first_content_seen=false"
-                        );
-                    }
-                }
-            }
-            if let Some(piece) = content_delta {
-                if !piece.is_empty() && !first_content_seen {
-                    first_content_seen = true;
-                }
-                full_text.push_str(piece);
-                line_buf.push_str(piece);
-                while let Some(pos) = line_buf.find('\n') {
-                    let complete = line_buf[..pos].trim().to_string();
-                    line_buf.drain(..=pos);
-                    if !complete.is_empty() {
-                        on_line(complete);
-                    }
-                }
-            }
+        sse_raw_buf.extend_from_slice(&chunk);
+        for raw_line in drain_complete_sse_lines(&mut sse_raw_buf) {
+            process_sse_line(&raw_line);
+        }
+    }
+    if !sse_raw_buf.is_empty() {
+        let trailing = String::from_utf8_lossy(&sse_raw_buf).trim().to_string();
+        sse_raw_buf.clear();
+        if !trailing.is_empty() {
+            process_sse_line(&trailing);
         }
     }
 
@@ -1073,5 +966,42 @@ mod tests {
             api_key: "sk-ds".into(),
         };
         assert!(is_deepseek_anthropic_endpoint(&ds_an));
+    }
+
+    #[test]
+    fn sse_byte_line_framer_reassembles_split_multibyte_utf8_across_tcp_chunks() {
+        use super::{drain_complete_sse_lines, extract_sse_deltas};
+
+        let sse_event = "data: {\"choices\":[{\"delta\":{\"content\":\"type \\\"圣诞树确定按钮\\\"\\n\"}}]}\r\n";
+        let raw_bytes = sse_event.as_bytes();
+        // 找到中文“圣”(E5 9C A3) 和“定”(E5 AE 9A) 内部字节位置做故意跨包切断
+        let pos_sheng = raw_bytes
+            .windows(3)
+            .position(|w| w == "圣".as_bytes())
+            .expect("find UTF-8 sequence 1");
+        let pos_ding = raw_bytes
+            .windows(3)
+            .position(|w| w == "定".as_bytes())
+            .expect("find UTF-8 sequence 2");
+
+        let chunks = [
+            &raw_bytes[..pos_sheng + 1],
+            &raw_bytes[pos_sheng + 1..pos_ding + 2],
+            &raw_bytes[pos_ding + 2..],
+        ];
+
+        let mut buf = Vec::new();
+        let mut lines = Vec::new();
+        for c in chunks {
+            buf.extend_from_slice(c);
+            lines.extend(drain_complete_sse_lines(&mut buf));
+        }
+        assert!(buf.is_empty());
+        assert_eq!(lines.len(), 1);
+        let data = lines[0].strip_prefix("data:").expect("sse prefix").trim();
+        let parsed: serde_json::Value =
+            serde_json::from_str(data).expect("valid reassembled JSON");
+        let (content, _) = extract_sse_deltas(&parsed, false);
+        assert_eq!(content, Some("type \"圣诞树确定按钮\"\n"));
     }
 }

@@ -149,316 +149,203 @@ impl McpState {
     }
 }
 
+fn mcp_tool(
+    name: &str,
+    title: &str,
+    description: &str,
+    hints: (bool, bool, bool, bool),
+    properties: Value,
+    required: &[&str],
+) -> Value {
+    let mut schema = json!({ "type": "object", "properties": properties });
+    if !required.is_empty() {
+        schema["required"] = json!(required);
+    }
+    json!({
+        "name": name,
+        "title": title,
+        "description": description,
+        "annotations": {
+            "readOnlyHint": hints.0,
+            "destructiveHint": hints.1,
+            "idempotentHint": hints.2,
+            "openWorldHint": hints.3
+        },
+        "inputSchema": schema
+    })
+}
+
+fn mcp_err(msg: impl Into<String>) -> Value {
+    json!({ "isError": true, "content": [{ "type": "text", "text": msg.into() }] })
+}
+
+fn mcp_ok_pretty(val: &Value) -> Value {
+    json!({ "content": [{ "type": "text", "text": serde_json::to_string_pretty(val).unwrap_or_default() }] })
+}
+
 fn tool_definitions() -> Value {
-    json!([
-        {
-            "name": "desktop_observe",
-            "title": "Observe desktop (UIA + OCR anchors)",
-            "description": "Capture the current Windows desktop via DXGI/GDI and extract structured IUIAutomation controls (@u1..) and zero-VRAM WinRT OCR text anchors (@t1..).",
-            "annotations": {
-                "readOnlyHint": true,
-                "destructiveHint": false,
-                "idempotentHint": true,
-                "openWorldHint": false
-            },
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "include_image": {
-                        "type": "boolean",
-                        "description": "Include base64-encoded JPEG screenshot in the response (default: false to save tokens)."
-                    },
-                    "capture_mode": {
-                        "type": "string",
-                        "enum": ["primary", "active_window", "display"],
-                        "description": "Screen capture scope (default: primary)."
-                    },
-                    "max_edge": {
-                        "type": "integer",
-                        "description": "Max image edge in pixels (default: 1280)."
-                    }
-                }
-            }
-        },
-        {
-            "name": "desktop_act",
-            "title": "Act on desktop",
-            "description": "Execute a Windows desktop action (supports @uN / @tN handles from desktop_observe, e.g. 'click @u3', or raw wire commands like 'click 640 360', 'type \"hello\"', 'hotkey ctrl+s', 'press enter'). Enforces Rust high-risk safety gate by default.",
-            "annotations": {
-                "readOnlyHint": false,
-                "destructiveHint": true,
-                "idempotentHint": false,
-                "openWorldHint": true
-            },
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "command": {
-                        "type": "string",
-                        "description": "Action command to execute."
-                    },
-                    "dry_run": {
-                        "type": "boolean",
-                        "description": "Validate and resolve handles without injecting real input (default: false)."
-                    },
-                    "allow_high_risk": {
-                        "type": "boolean",
-                        "description": "Explicitly bypass the Rust high-risk gate (default: false)."
-                    }
-                },
-                "required": ["command"]
-            }
-        },
-        {
-            "name": "desktop_act_and_verify",
-            "title": "Act on desktop and verify result atomically",
-            "description": "Atomic execute-then-verify primitive (inspired by UFO2 / Agent S2): resolves @uN/@tN handles, enforces Rust high-risk gate, executes the action, waits settle_ms, captures a post-action frame, and runs DINOv2 local 3x3 patch + Mini-JEPA surprise verification with cross-layout OOD guard in a single MCP round-trip.",
-            "annotations": {
-                "readOnlyHint": false,
-                "destructiveHint": true,
-                "idempotentHint": false,
-                "openWorldHint": true
-            },
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "command": {
-                        "type": "string",
-                        "description": "Action command to execute (supports @uN / @tN handles)."
-                    },
-                    "settle_ms": {
-                        "type": "integer",
-                        "description": "Milliseconds to wait for UI settle before post-action capture (default: 180, range: 50..2000)."
-                    },
-                    "dry_run": {
-                        "type": "boolean",
-                        "description": "Resolve and validate without injecting input (default: false)."
-                    },
-                    "allow_high_risk": {
-                        "type": "boolean",
-                        "description": "Explicitly bypass the Rust high-risk gate (default: false)."
-                    }
-                },
-                "required": ["command"]
-            }
-        },
-        {
-            "name": "desktop_verify_latent",
-            "title": "Verify latent state",
-            "description": "Capture a post-action frame and compute zero-VRAM DINOv2-small semantic drift (and Mini-JEPA surprise when latent_predictor.onnx is installed) against the last observed frame.",
-            "annotations": {
-                "readOnlyHint": true,
-                "destructiveHint": false,
-                "idempotentHint": true,
-                "openWorldHint": false
-            },
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "action": {
-                        "type": "string",
-                        "description": "Optional action command just executed (used for local focus patch and Mini-JEPA surprise)."
-                    }
-                }
-            }
-        },
-        {
-            "name": "desktop_macro",
-            "title": "Match or run local macro",
-            "description": "Match or execute a zero-VLM local macro recorded by yu-control.",
-            "annotations": {
-                "readOnlyHint": false,
-                "destructiveHint": true,
-                "idempotentHint": false,
-                "openWorldHint": false
-            },
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "goal": {
-                        "type": "string",
-                        "description": "Natural language task description to match against local macros."
-                    },
-                    "execute": {
-                        "type": "boolean",
-                        "description": "Execute matched macro immediately (default: false, inspect only)."
-                    }
-                },
-                "required": ["goal"]
-            }
-        },
-        {
-            "name": "desktop_watch_check",
-            "title": "Watch screen keywords",
-            "description": "Zero-token visual sentinel check: inspect foreground window title and WinRT OCR text for any target keywords.",
-            "annotations": {
-                "readOnlyHint": true,
-                "destructiveHint": false,
-                "idempotentHint": true,
-                "openWorldHint": false
-            },
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "keywords": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Keywords to search for on screen (case-insensitive)."
-                    }
-                },
-                "required": ["keywords"]
-            }
-        },
-        {
-            "name": "cad_generate_dxf",
-            "title": "Generate DXF CAD drawing",
-            "description": "Generate a millimeter-accurate AC1009 DXF CAD drawing natively in Rust (zero Python dependency) from structured layers and geometric entities (line, rect, circle, arc, polyline, text).",
-            "annotations": {
-                "readOnlyHint": false,
-                "destructiveHint": false,
-                "idempotentHint": false,
-                "openWorldHint": false
-            },
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "blueprint": {
-                        "type": "object",
-                        "description": "CadBlueprint JSON object with title, units, layers, and entities."
-                    },
-                    "out_path": {
-                        "type": "string",
-                        "description": "Optional output .dxf file path."
-                    }
-                },
-                "required": ["blueprint"]
-            }
-        },
-        {
-            "name": "canvas_draw_svg",
-            "title": "Draw SVG on screen",
-            "description": "Parse standard <svg> markup (Bezier C/Q paths, circles, rects, polygons) and smoothly draw it onto a screen canvas rectangle via Win32 SendInput, also saving the .svg file.",
-            "annotations": {
-                "readOnlyHint": false,
-                "destructiveHint": true,
-                "idempotentHint": false,
-                "openWorldHint": false
-            },
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "svg": { "type": "string", "description": "Valid <svg>...</svg> markup." },
-                    "canvas_x": { "type": "integer", "description": "Target canvas left X in screen pixels." },
-                    "canvas_y": { "type": "integer", "description": "Target canvas top Y in screen pixels." },
-                    "canvas_w": { "type": "integer", "description": "Target canvas width in pixels." },
-                    "canvas_h": { "type": "integer", "description": "Target canvas height in pixels." },
-                    "dry_run": { "type": "boolean", "description": "Parse and save SVG without real mouse drawing (default: false)." }
-                },
-                "required": ["svg"]
-            }
-        },
-        {
-            "name": "canvas_trace_image",
-            "title": "Vectorize image into strokes",
-            "description": "Pure-Rust image-to-strokes vectorizer (Canny + Zhang-Suen skeleton thinning + Douglas-Peucker + Chaikin smooth). Converts any illustration/photo into ordered vector strokes, saves .svg/.jpg, and optionally traces onto a screen canvas.",
-            "annotations": {
-                "readOnlyHint": false,
-                "destructiveHint": true,
-                "idempotentHint": false,
-                "openWorldHint": false
-            },
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "image_path": { "type": "string", "description": "Absolute path to source PNG/JPG/WEBP image." },
-                    "max_edge": { "type": "integer", "description": "Working resolution max edge (default: 320)." },
-                    "max_strokes": { "type": "integer", "description": "Maximum strokes to retain (default: 180)." },
-                    "draw_on_canvas": { "type": "boolean", "description": "Whether to execute real mouse strokes on screen (default: false)." },
-                    "canvas_x": { "type": "integer" },
-                    "canvas_y": { "type": "integer" },
-                    "canvas_w": { "type": "integer" },
-                    "canvas_h": { "type": "integer" }
-                },
-                "required": ["image_path"]
-            }
-        },
-        {
-            "name": "desktop_memory_search",
-            "title": "Search desktop memory",
-            "description": "Search local pure-Rust desktop long-horizon memory (window titles, OCR snippets, and DINOv2 visual vectors) with zero cloud API cost.",
-            "annotations": {
-                "readOnlyHint": true,
-                "destructiveHint": false,
-                "idempotentHint": true,
-                "openWorldHint": false
-            },
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "query": { "type": "string", "description": "Keywords to search across past screens and windows." },
-                    "since_minutes": { "type": "integer", "description": "Optional lookback window in minutes." },
-                    "limit": { "type": "integer", "description": "Maximum results (default: 8)." }
-                },
-                "required": ["query"]
-            }
-        },
-        {
-            "name": "office_create_ppt",
-            "title": "Create PowerPoint deck",
-            "description": "Generate a styled 16:9 PowerPoint (.pptx) + interactive HTML deck supporting 6 commercial layouts (cover, metrics, two_column, timeline, table, bullets) and 3 themes (obsidian, executive, editorial).",
-            "annotations": {
-                "readOnlyHint": false,
-                "destructiveHint": false,
-                "idempotentHint": false,
-                "openWorldHint": false
-            },
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "spec": { "type": "object", "description": "Presentation JSON spec with title, theme, and slides array." },
-                    "out_path": { "type": "string", "description": "Optional output .pptx path." }
-                },
-                "required": ["spec"]
-            }
-        },
-        {
-            "name": "office_create_doc",
-            "title": "Create Word document",
-            "description": "Generate a structured Word (.docx) + Markdown (.md) report/article with executive summary, headings, paragraphs, bullets, and tables.",
-            "annotations": {
-                "readOnlyHint": false,
-                "destructiveHint": false,
-                "idempotentHint": false,
-                "openWorldHint": false
-            },
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "spec": { "type": "object", "description": "Document JSON spec with title, summary, and sections array." },
-                    "out_path": { "type": "string", "description": "Optional output .docx path." }
-                },
-                "required": ["spec"]
-            }
-        },
-        {
-            "name": "office_create_excel",
-            "title": "Create Excel workbook",
-            "description": "Generate a styled Excel (.xlsx) workbook with frozen headers, zebra rows, auto-widths, native formulas, and embedded charts.",
-            "annotations": {
-                "readOnlyHint": false,
-                "destructiveHint": false,
-                "idempotentHint": false,
-                "openWorldHint": false
-            },
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "spec": { "type": "object", "description": "Workbook JSON spec with title and sheets array." },
-                    "out_path": { "type": "string", "description": "Optional output .xlsx path." }
-                },
-                "required": ["spec"]
-            }
-        }
+    const RO: (bool, bool, bool, bool) = (true, false, true, false);
+    const ACT_OPEN: (bool, bool, bool, bool) = (false, true, false, true);
+    const ACT_LOCAL: (bool, bool, bool, bool) = (false, true, false, false);
+    const GEN: (bool, bool, bool, bool) = (false, false, false, false);
+
+    Value::Array(vec![
+        mcp_tool(
+            "desktop_observe",
+            "Observe desktop (UIA + OCR anchors)",
+            "Capture the current Windows desktop via DXGI/GDI and extract structured IUIAutomation controls (@u1..) and zero-VRAM WinRT OCR text anchors (@t1..).",
+            RO,
+            json!({
+                "include_image": { "type": "boolean", "description": "Include base64-encoded JPEG screenshot in the response (default: false to save tokens)." },
+                "capture_mode": { "type": "string", "enum": ["primary", "active_window", "display"], "description": "Screen capture scope (default: primary)." },
+                "max_edge": { "type": "integer", "description": "Max image edge in pixels (default: 1280)." }
+            }),
+            &[],
+        ),
+        mcp_tool(
+            "desktop_act",
+            "Act on desktop",
+            "Execute a Windows desktop action (supports @uN / @tN handles from desktop_observe, e.g. 'click @u3', or raw wire commands like 'click 640 360', 'type \"hello\"', 'hotkey ctrl+s', 'press enter'). Enforces Rust high-risk safety gate by default.",
+            ACT_OPEN,
+            json!({
+                "command": { "type": "string", "description": "Action command to execute." },
+                "dry_run": { "type": "boolean", "description": "Validate and resolve handles without injecting real input (default: false)." },
+                "allow_high_risk": { "type": "boolean", "description": "Explicitly bypass the Rust high-risk gate (default: false)." }
+            }),
+            &["command"],
+        ),
+        mcp_tool(
+            "desktop_act_and_verify",
+            "Act on desktop and verify result atomically",
+            "Atomic execute-then-verify primitive (inspired by UFO2 / Agent S2): resolves @uN/@tN handles, enforces Rust high-risk gate, executes the action, waits settle_ms, captures a post-action frame, and runs DINOv2 local 3x3 patch + Mini-JEPA surprise verification with cross-layout OOD guard in a single MCP round-trip.",
+            ACT_OPEN,
+            json!({
+                "command": { "type": "string", "description": "Action command to execute (supports @uN / @tN handles)." },
+                "settle_ms": { "type": "integer", "description": "Milliseconds to wait for UI settle before post-action capture (default: 180, range: 50..2000)." },
+                "dry_run": { "type": "boolean", "description": "Resolve and validate without injecting input (default: false)." },
+                "allow_high_risk": { "type": "boolean", "description": "Explicitly bypass the Rust high-risk gate (default: false)." }
+            }),
+            &["command"],
+        ),
+        mcp_tool(
+            "desktop_verify_latent",
+            "Verify latent state",
+            "Capture a post-action frame and compute zero-VRAM DINOv2-small semantic drift (and Mini-JEPA surprise when latent_predictor.onnx is installed) against the last observed frame.",
+            RO,
+            json!({
+                "action": { "type": "string", "description": "Optional action command just executed (used for local focus patch and Mini-JEPA surprise)." }
+            }),
+            &[],
+        ),
+        mcp_tool(
+            "desktop_macro",
+            "Match or run local macro",
+            "Match or execute a zero-VLM local macro recorded by yu-control.",
+            ACT_LOCAL,
+            json!({
+                "goal": { "type": "string", "description": "Natural language task description to match against local macros." },
+                "execute": { "type": "boolean", "description": "Execute matched macro immediately (default: false, inspect only)." }
+            }),
+            &["goal"],
+        ),
+        mcp_tool(
+            "desktop_watch_check",
+            "Watch screen keywords",
+            "Zero-token visual sentinel check: inspect foreground window title and WinRT OCR text for any target keywords.",
+            RO,
+            json!({
+                "keywords": { "type": "array", "items": { "type": "string" }, "description": "Keywords to search for on screen (case-insensitive)." }
+            }),
+            &["keywords"],
+        ),
+        mcp_tool(
+            "cad_generate_dxf",
+            "Generate DXF CAD drawing",
+            "Generate a millimeter-accurate AC1009 DXF CAD drawing natively in Rust (zero Python dependency) from structured layers and geometric entities (line, rect, circle, arc, polyline, text).",
+            GEN,
+            json!({
+                "blueprint": { "type": "object", "description": "CadBlueprint JSON object with title, units, layers, and entities." },
+                "out_path": { "type": "string", "description": "Optional output .dxf file path." }
+            }),
+            &["blueprint"],
+        ),
+        mcp_tool(
+            "canvas_draw_svg",
+            "Draw SVG on screen",
+            "Parse standard <svg> markup (Bezier C/Q paths, circles, rects, polygons) and smoothly draw it onto a screen canvas rectangle via Win32 SendInput, also saving the .svg file.",
+            ACT_LOCAL,
+            json!({
+                "svg": { "type": "string", "description": "Valid <svg>...</svg> markup." },
+                "canvas_x": { "type": "integer", "description": "Target canvas left X in screen pixels." },
+                "canvas_y": { "type": "integer", "description": "Target canvas top Y in screen pixels." },
+                "canvas_w": { "type": "integer", "description": "Target canvas width in pixels." },
+                "canvas_h": { "type": "integer", "description": "Target canvas height in pixels." },
+                "dry_run": { "type": "boolean", "description": "Parse and save SVG without real mouse drawing (default: false)." }
+            }),
+            &["svg"],
+        ),
+        mcp_tool(
+            "canvas_trace_image",
+            "Vectorize image into strokes",
+            "Pure-Rust image-to-strokes vectorizer (Canny + Zhang-Suen skeleton thinning + Douglas-Peucker + Chaikin smooth). Converts any illustration/photo into ordered vector strokes, saves .svg/.jpg, and optionally traces onto a screen canvas.",
+            ACT_LOCAL,
+            json!({
+                "image_path": { "type": "string", "description": "Absolute path to source PNG/JPG/WEBP image." },
+                "max_edge": { "type": "integer", "description": "Working resolution max edge (default: 320)." },
+                "max_strokes": { "type": "integer", "description": "Maximum strokes to retain (default: 180)." },
+                "draw_on_canvas": { "type": "boolean", "description": "Whether to execute real mouse strokes on screen (default: false)." },
+                "canvas_x": { "type": "integer" },
+                "canvas_y": { "type": "integer" },
+                "canvas_w": { "type": "integer" },
+                "canvas_h": { "type": "integer" }
+            }),
+            &["image_path"],
+        ),
+        mcp_tool(
+            "desktop_memory_search",
+            "Search desktop memory",
+            "Search local pure-Rust desktop long-horizon memory (window titles, OCR snippets, and DINOv2 visual vectors) with zero cloud API cost.",
+            RO,
+            json!({
+                "query": { "type": "string", "description": "Keywords to search across past screens and windows." },
+                "since_minutes": { "type": "integer", "description": "Optional lookback window in minutes." },
+                "limit": { "type": "integer", "description": "Maximum results (default: 8)." }
+            }),
+            &["query"],
+        ),
+        mcp_tool(
+            "office_create_ppt",
+            "Create PowerPoint deck",
+            "Generate a styled 16:9 PowerPoint (.pptx) + interactive HTML deck supporting 6 commercial layouts (cover, metrics, two_column, timeline, table, bullets) and 3 themes (obsidian, executive, editorial).",
+            GEN,
+            json!({
+                "spec": { "type": "object", "description": "Presentation JSON spec with title, theme, and slides array." },
+                "out_path": { "type": "string", "description": "Optional output .pptx path." }
+            }),
+            &["spec"],
+        ),
+        mcp_tool(
+            "office_create_doc",
+            "Create Word document",
+            "Generate a structured Word (.docx) + Markdown (.md) report/article with executive summary, headings, paragraphs, bullets, and tables.",
+            GEN,
+            json!({
+                "spec": { "type": "object", "description": "Document JSON spec with title, summary, and sections array." },
+                "out_path": { "type": "string", "description": "Optional output .docx path." }
+            }),
+            &["spec"],
+        ),
+        mcp_tool(
+            "office_create_excel",
+            "Create Excel workbook",
+            "Generate a styled Excel (.xlsx) workbook with frozen headers, zebra rows, auto-widths, native formulas, and embedded charts.",
+            GEN,
+            json!({
+                "spec": { "type": "object", "description": "Workbook JSON spec with title and sheets array." },
+                "out_path": { "type": "string", "description": "Optional output .xlsx path." }
+            }),
+            &["spec"],
+        ),
     ])
 }
 
@@ -842,20 +729,12 @@ fn handle_tool_call(name: &str, args: &Value, state: &mut McpState) -> Value {
 
         "desktop_verify_latent" => {
             let Some(pre_jpg) = state.last_frame_jpg.clone() else {
-                return json!({
-                    "isError": true,
-                    "content": [{ "type": "text", "text": "No baseline frame cached. Call desktop_observe first." }]
-                });
+                return mcp_err("No baseline frame cached. Call desktop_observe first.");
             };
             let action = args.get("action").and_then(Value::as_str).unwrap_or("");
             let post_frame = match capture_screen_with_fallback(&mut state.dxgi_slot, "primary", 0, 1280, 64) {
                 Ok(f) => f,
-                Err(e) => {
-                    return json!({
-                        "isError": true,
-                        "content": [{ "type": "text", "text": format!("Post-action capture failed: {e}") }]
-                    });
-                }
+                Err(e) => return mcp_err(format!("Post-action capture failed: {e}")),
             };
 
             let focus_xy = extract_focus_norm_xy(action, state.last_mapping);
@@ -864,12 +743,7 @@ fn handle_tool_call(name: &str, args: &Value, state: &mut McpState) -> Value {
                 .compare_frames(&pre_jpg, &post_frame.jpeg_bytes, focus_xy)
             {
                 Ok(d) => d,
-                Err(e) => {
-                    return json!({
-                        "isError": true,
-                        "content": [{ "type": "text", "text": format!("DINOv2 verification unavailable: {e}") }]
-                    });
-                }
+                Err(e) => return mcp_err(format!("DINOv2 verification unavailable: {e}")),
             };
 
             let surprise = if !action.is_empty() && state.predictor.is_model_present() {
@@ -891,7 +765,7 @@ fn handle_tool_call(name: &str, args: &Value, state: &mut McpState) -> Value {
             state.last_frame_jpg = Some(post_frame.jpeg_bytes);
             state.last_mapping = Some(post_frame.mapping);
 
-            let out = json!({
+            mcp_ok_pretty(&json!({
                 "global_distance": delta.global_distance,
                 "local_distance": delta.local_distance,
                 "effective_distance": delta.effective_distance,
@@ -900,13 +774,7 @@ fn handle_tool_call(name: &str, args: &Value, state: &mut McpState) -> Value {
                 "jepa_surprise": surprise.as_ref().map(|s| s.surprise),
                 "jepa_anomalous": surprise.as_ref().map(|s| s.anomalous),
                 "vram_mb": 0
-            });
-            json!({
-                "content": [{
-                    "type": "text",
-                    "text": serde_json::to_string_pretty(&out).unwrap_or_default()
-                }]
-            })
+            }))
         }
 
         "desktop_macro" => {
@@ -922,30 +790,19 @@ fn handle_tool_call(name: &str, args: &Value, state: &mut McpState) -> Value {
                 let fg_title = foreground_window_title();
                 for cmd in &entry.actions {
                     if let Some((risk_title, _)) = assess_command_risk(cmd, &fg_title) {
-                        return json!({
-                            "isError": true,
-                            "content": [{ "type": "text", "text": format!("Macro blocked by high-risk gate ({risk_title}): {cmd}") }]
-                        });
+                        return mcp_err(format!("Macro blocked by high-risk gate ({risk_title}): {cmd}"));
                     }
                     if let Err(e) = execute_mcp_desktop_action(cmd, state.last_mapping, false) {
-                        return json!({
-                            "isError": true,
-                            "content": [{ "type": "text", "text": format!("Macro step `{cmd}` failed: {e}") }]
-                        });
+                        return mcp_err(format!("Macro step `{cmd}` failed: {e}"));
                     }
                 }
             }
-            json!({
-                "content": [{
-                    "type": "text",
-                    "text": serde_json::to_string_pretty(&json!({
-                        "matched": true,
-                        "executed": execute,
-                        "goal": entry.raw_goal,
-                        "actions": entry.actions
-                    })).unwrap_or_default()
-                }]
-            })
+            mcp_ok_pretty(&json!({
+                "matched": true,
+                "executed": execute,
+                "goal": entry.raw_goal,
+                "actions": entry.actions
+            }))
         }
 
         "desktop_watch_check" => {
@@ -962,12 +819,7 @@ fn handle_tool_call(name: &str, args: &Value, state: &mut McpState) -> Value {
                 .unwrap_or_default();
             let frame = match capture_screen_with_fallback(&mut state.dxgi_slot, "primary", 0, 1280, 62) {
                 Ok(f) => f,
-                Err(e) => {
-                    return json!({
-                        "isError": true,
-                        "content": [{ "type": "text", "text": format!("Watch capture failed: {e}") }]
-                    });
-                }
+                Err(e) => return mcp_err(format!("Watch capture failed: {e}")),
             };
             let fg_title = foreground_window_title();
             let ocr = extract_som_markers_from_jpeg(&frame.jpeg_bytes, 60);
@@ -983,59 +835,35 @@ fn handle_tool_call(name: &str, args: &Value, state: &mut McpState) -> Value {
                     }
                 }
             }
-            json!({
-                "content": [{
-                    "type": "text",
-                    "text": serde_json::to_string_pretty(&json!({
-                        "triggered": !hits.is_empty(),
-                        "foreground_window": fg_title,
-                        "hits": hits
-                    })).unwrap_or_default()
-                }]
-            })
+            mcp_ok_pretty(&json!({
+                "triggered": !hits.is_empty(),
+                "foreground_window": fg_title,
+                "hits": hits
+            }))
         }
 
         "cad_generate_dxf" => {
             let Some(bp_val) = args.get("blueprint").cloned() else {
-                return json!({
-                    "isError": true,
-                    "content": [{ "type": "text", "text": "Missing required parameter: blueprint" }]
-                });
+                return mcp_err("Missing required parameter: blueprint");
             };
             let bp: CadBlueprint = match serde_json::from_value(bp_val) {
                 Ok(v) => v,
-                Err(e) => {
-                    return json!({
-                        "isError": true,
-                        "content": [{ "type": "text", "text": format!("Invalid CAD blueprint: {e}") }]
-                    });
-                }
+                Err(e) => return mcp_err(format!("Invalid CAD blueprint: {e}")),
             };
             let out_path = args
                 .get("out_path")
                 .and_then(Value::as_str)
                 .map(std::path::PathBuf::from);
             match write_blueprint_to_dxf(&bp, out_path.as_deref()) {
-                Ok(rep) => json!({
-                    "content": [{
-                        "type": "text",
-                        "text": serde_json::to_string_pretty(&rep).unwrap_or_default()
-                    }]
-                }),
-                Err(e) => json!({
-                    "isError": true,
-                    "content": [{ "type": "text", "text": format!("DXF generation failed: {e}") }]
-                }),
+                Ok(rep) => mcp_ok_pretty(&serde_json::to_value(&rep).unwrap_or_default()),
+                Err(e) => mcp_err(format!("DXF generation failed: {e}")),
             }
         }
 
         "canvas_draw_svg" => {
             let svg = args.get("svg").and_then(Value::as_str).unwrap_or("");
             if svg.trim().is_empty() {
-                return json!({
-                    "isError": true,
-                    "content": [{ "type": "text", "text": "Missing required parameter: svg" }]
-                });
+                return mcp_err("Missing required parameter: svg");
             }
             let cx = args.get("canvas_x").and_then(Value::as_i64).unwrap_or(400) as i32;
             let cy = args.get("canvas_y").and_then(Value::as_i64).unwrap_or(200) as i32;
@@ -1044,32 +872,21 @@ fn handle_tool_call(name: &str, args: &Value, state: &mut McpState) -> Value {
             let dry_run = args.get("dry_run").and_then(Value::as_bool).unwrap_or(false);
             let svg_path = save_svg_artifact(svg, "mcp_sketch").unwrap_or_default();
             match draw_svg_on_screen_rect(svg, cx, cy, cw, ch, dry_run) {
-                Ok((strokes, points)) => json!({
-                    "content": [{
-                        "type": "text",
-                        "text": serde_json::to_string_pretty(&json!({
-                            "ok": true,
-                            "dry_run": dry_run,
-                            "strokes": strokes,
-                            "points": points,
-                            "svg_path": svg_path
-                        })).unwrap_or_default()
-                    }]
-                }),
-                Err(e) => json!({
-                    "isError": true,
-                    "content": [{ "type": "text", "text": format!("SVG draw failed: {e}") }]
-                }),
+                Ok((strokes, points)) => mcp_ok_pretty(&json!({
+                    "ok": true,
+                    "dry_run": dry_run,
+                    "strokes": strokes,
+                    "points": points,
+                    "svg_path": svg_path
+                })),
+                Err(e) => mcp_err(format!("SVG draw failed: {e}")),
             }
         }
 
         "canvas_trace_image" => {
             let img_path = args.get("image_path").and_then(Value::as_str).unwrap_or("").trim();
             if img_path.is_empty() {
-                return json!({
-                    "isError": true,
-                    "content": [{ "type": "text", "text": "Missing required parameter: image_path" }]
-                });
+                return mcp_err("Missing required parameter: image_path");
             }
             let max_edge = args.get("max_edge").and_then(Value::as_u64).unwrap_or(320) as u32;
             let max_strokes = args.get("max_strokes").and_then(Value::as_u64).unwrap_or(180) as usize;
@@ -1085,16 +902,8 @@ fn handle_tool_call(name: &str, args: &Value, state: &mut McpState) -> Value {
                 None
             };
             match vectorize_image_file(std::path::Path::new(img_path), max_edge, max_strokes, rect, !draw) {
-                Ok(rep) => json!({
-                    "content": [{
-                        "type": "text",
-                        "text": serde_json::to_string_pretty(&rep).unwrap_or_default()
-                    }]
-                }),
-                Err(e) => json!({
-                    "isError": true,
-                    "content": [{ "type": "text", "text": format!("Image trace failed: {e}") }]
-                }),
+                Ok(rep) => mcp_ok_pretty(&serde_json::to_value(&rep).unwrap_or_default()),
+                Err(e) => mcp_err(format!("Image trace failed: {e}")),
             }
         }
 
@@ -1103,16 +912,7 @@ fn handle_tool_call(name: &str, args: &Value, state: &mut McpState) -> Value {
             let since = args.get("since_minutes").and_then(Value::as_u64);
             let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(8) as usize;
             let hits = search_memory(&default_memory_path(), query, None, since, limit);
-            json!({
-                "content": [{
-                    "type": "text",
-                    "text": serde_json::to_string_pretty(&json!({
-                        "query": query,
-                        "count": hits.len(),
-                        "hits": hits
-                    })).unwrap_or_default()
-                }]
-            })
+            mcp_ok_pretty(&json!({ "query": query, "count": hits.len(), "hits": hits }))
         }
 
         "office_create_ppt" | "office_create_doc" | "office_create_excel" => {
@@ -1122,30 +922,16 @@ fn handle_tool_call(name: &str, args: &Value, state: &mut McpState) -> Value {
                 _ => "excel",
             };
             let Some(spec) = args.get("spec") else {
-                return json!({
-                    "isError": true,
-                    "content": [{ "type": "text", "text": "Missing required parameter: spec" }]
-                });
+                return mcp_err("Missing required parameter: spec");
             };
             let out_path = args.get("out_path").and_then(Value::as_str);
             match generate_office_artifact(kind, spec, out_path) {
-                Ok(val) => json!({
-                    "content": [{
-                        "type": "text",
-                        "text": serde_json::to_string_pretty(&val).unwrap_or_default()
-                    }]
-                }),
-                Err(e) => json!({
-                    "isError": true,
-                    "content": [{ "type": "text", "text": format!("Office {kind} generation failed: {e}") }]
-                }),
+                Ok(val) => mcp_ok_pretty(&val),
+                Err(e) => mcp_err(format!("Office {kind} generation failed: {e}")),
             }
         }
 
-        _ => json!({
-            "isError": true,
-            "content": [{ "type": "text", "text": format!("Unknown tool: {name}") }]
-        }),
+        _ => mcp_err(format!("Unknown tool: {name}")),
     }
 }
 

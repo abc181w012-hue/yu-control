@@ -4,7 +4,6 @@ use serde::Serialize;
 use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::OcrEngine;
 use windows::Storage::Streams::DataWriter;
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
 thread_local! {
     static CACHED_OCR_ENGINE: RefCell<Option<OcrEngine>> = const { RefCell::new(None) };
@@ -72,9 +71,7 @@ fn extract_som_markers_from_pixels(
     if width == 0 || height == 0 || pixels.len() < expected_len {
         return Vec::new();
     }
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-    }
+    let _com = crate::win_uia::ComGuard::init_mta();
 
     let Ok(writer) = DataWriter::new() else {
         return Vec::new();

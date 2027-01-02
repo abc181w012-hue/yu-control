@@ -9,11 +9,19 @@ use image::{codecs::jpeg::JpegEncoder, ColorType, RgbImage};
 use serde_json::{json, Value};
 use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 
-use crate::dxgi_capture::{capture_screen_with_fallback, compute_grid_diff, DxgiScreenCapturer, GRID_H, GRID_W};
+use crate::dxgi_capture::{
+    capture_screen_shared, capture_screen_with_fallback, compute_grid_diff, DxgiScreenCapturer,
+    GRID_H, GRID_W,
+};
 use crate::macro_engine::{match_local_macro, record_macro_success};
+use crate::memory_store::{append_memory_entry, search_memory};
 use crate::ort_engine::{RustDinov2Verifier, RustSenseVoiceAsr, RustSileroVad};
+use crate::rust_brain::{parse_direct_uia_intent, resolve_unambiguous_uia_direct_wires};
 use crate::session_bridge::{OCR_SNAP_MAX_DIST_PX, STALE_CLICK_MAX_AGE_MS};
-use crate::win_uia::capture_foreground_uia_anchors;
+use crate::win_uia::{
+    capture_foreground_uia_anchors, capture_foreground_uia_anchors_cached, invalidate_uia_cache,
+    UiaElementAnchor,
+};
 use crate::winrt_ocr::{
     extract_som_markers_from_jpeg, find_marker_by_text, snap_point_to_marker, OcrMarker,
 };
@@ -50,38 +58,89 @@ pub fn run_cli_benchmark(out_file: Option<&Path>) {
         "| --- | --- | --- |".to_string(),
     ];
 
-    // 1. DXGI / GDI Screen Capture
-    let mut slot: Option<DxgiScreenCapturer> = None;
-    let _ = capture_screen_with_fallback(&mut slot, "primary", 0, 1280, 62);
-    let t0 = Instant::now();
-    let cap_res = capture_screen_with_fallback(&mut slot, "primary", 0, 1280, 62);
-    let cap_ms = t0.elapsed().as_secs_f64() * 1000.0;
-    let (frame_jpg, frame_map) = match cap_res {
-        Ok(fr) => {
+    // 1. DXGI Screen Capture: Cold Per-Step D3D11 Init (Legacy) vs Warm Shared Zero-Copy Arc
+    let t_cold = Instant::now();
+    let mut cold_slot: Option<DxgiScreenCapturer> = None;
+    let cold_res = capture_screen_with_fallback(&mut cold_slot, "primary", 0, 1280, 62);
+    let cold_cap_ms = t_cold.elapsed().as_secs_f64() * 1000.0;
+    drop(cold_slot);
+
+    let _ = capture_screen_shared("primary", 0, 1280, 62);
+    let t_warm = Instant::now();
+    let mut warm_last = None;
+    for _ in 0..20 {
+        warm_last = capture_screen_shared("primary", 0, 1280, 62).ok();
+    }
+    let warm_cap_ms = (t_warm.elapsed().as_secs_f64() * 1000.0) / 20.0;
+
+    let (frame_jpg, frame_map) = match (cold_res, warm_last) {
+        (_, Some(fr)) => {
+            let speedup = cold_cap_ms / warm_cap_ms.max(0.0001);
             lines.push(format!(
-                "| Screen Capture ({}) | {:.2} ms | {}x{}, JPEG {:.1} KB |",
+                "| Screen Capture ({}) | {:.4} ms (warm) vs {:.2} ms (cold) | {:.0}x faster, {}x{}, JPEG {:.1} KB |",
                 fr.backend.to_uppercase(),
-                cap_ms,
+                warm_cap_ms,
+                cold_cap_ms,
+                speedup,
                 fr.mapping.frame_w,
                 fr.mapping.frame_h,
                 fr.jpeg_bytes.len() as f64 / 1024.0
             ));
-            (fr.jpeg_bytes, fr.mapping)
+            (fr.jpeg_bytes.clone(), fr.mapping)
         }
-        Err(e) => {
+        (Ok(fr), None) => (fr.jpeg_bytes, fr.mapping),
+        (Err(e), None) => {
             lines.push(format!("| Screen Capture | ERR | {e} |"));
             return;
         }
     };
 
-    // 2. Native Rust IUIAutomation
+    // 2. Native Rust UIA BuildCache Batch IPC & Metadata Cache Probe
+    invalidate_uia_cache();
     let t_uia = Instant::now();
-    let uia = capture_foreground_uia_anchors(frame_map, 32, 120);
+    let uia = capture_foreground_uia_anchors(frame_map, 48, 120);
     let uia_ms = t_uia.elapsed().as_secs_f64() * 1000.0;
+    let _ = capture_foreground_uia_anchors_cached(frame_map, 48, 120);
+    let t_uia_cached = Instant::now();
+    for _ in 0..20 {
+        let _ = capture_foreground_uia_anchors_cached(frame_map, 48, 120);
+    }
+    let uia_cached_ms = (t_uia_cached.elapsed().as_secs_f64() * 1000.0) / 20.0;
     lines.push(format!(
-        "| Rust IUIAutomation Tree | {:.2} ms | {} interactive controls extracted |",
+        "| Rust UIA BuildCache Batch IPC | {:.2} ms (fresh) / {:.3} ms (cached) | {} controls extracted via single-pass BuildCache |",
         uia_ms,
+        uia_cached_ms,
         uia.len()
+    ));
+
+    // 2b. UIA Semantic Zero-VLM Direct Dispatch Resolution
+    let synth_anchors: Vec<UiaElementAnchor> = (1..=64)
+        .map(|i| UiaElementAnchor {
+            id: i,
+            role: if i == 37 { "Button" } else { "ListItem" },
+            name: if i == 37 {
+                "保存(&S)".into()
+            } else {
+                format!("项目条目 {i}")
+            },
+            cx: (i as i32) * 18,
+            cy: 320,
+        })
+        .collect();
+    let t_direct = Instant::now();
+    let mut direct_ok = false;
+    for _ in 0..200 {
+        if let Some(intent) = parse_direct_uia_intent("好的，点击“保存”按钮") {
+            direct_ok = resolve_unambiguous_uia_direct_wires(&intent, &synth_anchors).is_some();
+        }
+    }
+    let direct_ms = (t_direct.elapsed().as_secs_f64() * 1000.0) / 200.0;
+    lines.push(format!(
+        "| UIA Semantic Zero-VLM Direct Engine | {:.4} ms (+ UIA = {:.2} ms E2E) | {:.0}x faster than ~800ms cloud VLM, matched={} |",
+        direct_ms,
+        direct_ms + uia_ms,
+        800.0 / (direct_ms + uia_ms).max(0.1),
+        direct_ok
     ));
 
     // 3. Native Windows WinRT OCR SoM
@@ -157,17 +216,45 @@ pub fn run_cli_benchmark(out_file: Option<&Path>) {
         lines.push("| Rust ort SenseVoice int8 ONNX | N/A | sensevoice_int8.onnx not installed |".to_string());
     }
 
-    // 7. Local Macro Zero-VLM Lookup
+    // 7. In-Memory Hybrid Timeline Search (500 entries) & O(1) Local Macro Lookup
+    let tmp_mem = std::env::temp_dir().join("yu_bench_memory_500.jsonl");
+    let _ = fs::remove_file(&tmp_mem);
+    for i in 0..500 {
+        let _ = append_memory_entry(
+            &tmp_mem,
+            &format!("Window-{i}"),
+            &format!("顺丰快递单号 SF100{i} 状态更新"),
+            "历史记录",
+            vec![0.5, 0.5, 0.0],
+        );
+    }
+    let _ = search_memory(&tmp_mem, "查一下顺丰快递单号 SF100420", None, Some(120), 5);
+    let t_mem = Instant::now();
+    let mut mem_hits = 0usize;
+    for _ in 0..100 {
+        mem_hits = search_memory(&tmp_mem, "查一下顺丰快递单号 SF100420", None, Some(120), 5).len();
+    }
+    let mem_ms = (t_mem.elapsed().as_secs_f64() * 1000.0) / 100.0;
+    let _ = fs::remove_file(&tmp_mem);
+    lines.push(format!(
+        "| In-Memory Timeline Search (500 rows) | {:.4} ms | hits={}, zero disk I/O & zero JSON parse |",
+        mem_ms, mem_hits
+    ));
+
     let tmp_macro = std::env::temp_dir().join("yu_bench_macros.json");
     let acts = vec!["click 640 360".to_string()];
     record_macro_success(&tmp_macro, "bench_macro", &acts);
     record_macro_success(&tmp_macro, "bench_macro", &acts);
+    let _ = match_local_macro(&tmp_macro, "bench_macro", 2);
     let t_mac = Instant::now();
-    let hit = match_local_macro(&tmp_macro, "bench_macro", 2);
-    let mac_ms = t_mac.elapsed().as_secs_f64() * 1000.0;
+    let mut hit = None;
+    for _ in 0..200 {
+        hit = match_local_macro(&tmp_macro, "bench_macro", 2);
+    }
+    let mac_ms = (t_mac.elapsed().as_secs_f64() * 1000.0) / 200.0;
     let _ = fs::remove_file(&tmp_macro);
     lines.push(format!(
-        "| Local Macro Zero-VLM Match | {:.3} ms | matched={} |",
+        "| In-Memory O(1) Macro Match | {:.4} ms | matched={} |",
         mac_ms,
         hit.is_some()
     ));

@@ -1,6 +1,8 @@
+use std::collections::{HashMap, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{OnceLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -49,6 +51,29 @@ fn cosine_sim(a: &[f32], b: &[f32]) -> f32 {
     dot.clamp(-1.0, 1.0)
 }
 
+struct IndexedMemoryItem {
+    entry: MemoryEntry,
+    hay_lower: String,
+}
+
+struct CachedMemoryTimeline {
+    file_len: u64,
+    items: VecDeque<IndexedMemoryItem>,
+}
+
+static MEMORY_TIMELINE_CACHE: OnceLock<RwLock<HashMap<PathBuf, CachedMemoryTimeline>>> =
+    OnceLock::new();
+
+fn memory_cache() -> &'static RwLock<HashMap<PathBuf, CachedMemoryTimeline>> {
+    MEMORY_TIMELINE_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn build_indexed_item(entry: MemoryEntry) -> IndexedMemoryItem {
+    let hay_lower = format!("{} {} {}", entry.window_title, entry.ocr_text, entry.note)
+        .to_ascii_lowercase();
+    IndexedMemoryItem { entry, hay_lower }
+}
+
 /// Append a semantic desktop observation snapshot to the local JSONL timeline (with rolling retention).
 pub fn append_memory_entry(
     path: &Path,
@@ -78,13 +103,66 @@ pub fn append_memory_entry(
         .map_err(|e| format!("open memory log failed: {e}"))?;
     writeln!(file, "{line}").map_err(|e| format!("write memory failed: {e}"))?;
 
-    // Compact rolling window when file grows large
+    let mut compacted = false;
     if let Ok(meta) = fs::metadata(path) {
         if meta.len() > 8 * 1024 * 1024 {
-            let _ = compact_memory_log(path, MAX_MEMORY_ENTRIES);
+            compacted = compact_memory_log(path, MAX_MEMORY_ENTRIES).is_ok();
+        }
+    }
+    let new_len = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    if let Ok(mut map) = memory_cache().write() {
+        if compacted {
+            map.remove(path);
+        } else if let Some(tl) = map.get_mut(path) {
+            if tl.items.len() >= MAX_MEMORY_ENTRIES * 2 {
+                tl.items.pop_front();
+            }
+            tl.items.push_back(build_indexed_item(entry));
+            tl.file_len = new_len;
         }
     }
     Ok(())
+}
+
+fn tokenize_hybrid_query(text: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut ascii_buf = String::new();
+    let mut cjk_run: Vec<char> = Vec::new();
+
+    let flush_ascii = |buf: &mut String, out: &mut Vec<String>| {
+        if !buf.is_empty() {
+            out.push(std::mem::take(buf));
+        }
+    };
+    let flush_cjk = |run: &mut Vec<char>, out: &mut Vec<String>| {
+        if run.len() == 1 {
+            out.push(run[0].to_string());
+        } else if run.len() >= 2 {
+            for pair in run.windows(2) {
+                let mut s = String::with_capacity(6);
+                s.push(pair[0]);
+                s.push(pair[1]);
+                out.push(s);
+            }
+        }
+        run.clear();
+    };
+
+    for ch in text.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '#') {
+            flush_cjk(&mut cjk_run, &mut tokens);
+            ascii_buf.push(ch.to_ascii_lowercase());
+        } else if ('\u{4E00}'..='\u{9FFF}').contains(&ch) {
+            flush_ascii(&mut ascii_buf, &mut tokens);
+            cjk_run.push(ch);
+        } else {
+            flush_ascii(&mut ascii_buf, &mut tokens);
+            flush_cjk(&mut cjk_run, &mut tokens);
+        }
+    }
+    flush_ascii(&mut ascii_buf, &mut tokens);
+    flush_cjk(&mut cjk_run, &mut tokens);
+    tokens
 }
 
 fn compact_memory_log(path: &Path, keep_last: usize) -> Result<(), String> {
@@ -94,51 +172,34 @@ fn compact_memory_log(path: &Path, keep_last: usize) -> Result<(), String> {
         return Ok(());
     }
     let trimmed = lines[lines.len() - keep_last..].join("\n") + "\n";
-    fs::write(path, trimmed).map_err(|e| format!("compact memory log failed: {e}"))
+    let tmp_path = path.with_extension("jsonl.tmp");
+    fs::write(&tmp_path, &trimmed).map_err(|e| format!("write temp memory log failed: {e}"))?;
+    if fs::rename(&tmp_path, path).is_err() {
+        fs::write(path, trimmed).map_err(|e| format!("compact memory log failed: {e}"))?;
+        let _ = fs::remove_file(&tmp_path);
+    }
+    Ok(())
 }
 
-/// Hybrid local desktop memory search: keyword matching + optional DINOv2 visual vector similarity + recency boost.
-pub fn search_memory(
-    path: &Path,
-    query: &str,
+fn score_indexed_items(
+    items: &VecDeque<IndexedMemoryItem>,
+    tokens: &[String],
     query_vec: Option<&[f32]>,
-    since_minutes: Option<u64>,
+    cutoff_ms: u64,
     limit: usize,
 ) -> Vec<MemoryHit> {
-    let Ok(raw) = fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    let cutoff_ms = since_minutes
-        .map(|mins| now_ms().saturating_sub(mins.saturating_mul(60_000)))
-        .unwrap_or(0);
-    let tokens: Vec<String> = query
-        .split_whitespace()
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty())
-        .collect();
-
     let mut scored: Vec<MemoryHit> = Vec::new();
-    for line in raw.lines() {
-        let Ok(ent) = serde_json::from_str::<MemoryEntry>(line) else {
-            continue;
-        };
+    for item in items {
+        let ent = &item.entry;
         if ent.ts_ms < cutoff_ms {
             continue;
         }
-        let hay = format!(
-            "{} {} {}",
-            ent.window_title, ent.ocr_text, ent.note
-        )
-        .to_ascii_lowercase();
-
         let mut text_score = 0.0f32;
         if !tokens.is_empty() {
-            let mut matched = 0usize;
-            for tok in &tokens {
-                if hay.contains(tok) {
-                    matched += 1;
-                }
-            }
+            let matched = tokens
+                .iter()
+                .filter(|tok| item.hay_lower.contains(tok.as_str()))
+                .count();
             text_score = (matched as f32) / (tokens.len() as f32);
         }
         let vec_score = query_vec
@@ -162,7 +223,7 @@ pub fn search_memory(
             let snippet: String = snippet_src.chars().take(180).collect();
             scored.push(MemoryHit {
                 ts_ms: ent.ts_ms,
-                window_title: ent.window_title,
+                window_title: ent.window_title.clone(),
                 snippet,
                 score: total,
             });
@@ -177,6 +238,53 @@ pub fn search_memory(
     });
     scored.truncate(limit.clamp(1, 20));
     scored
+}
+
+/// Hybrid local desktop memory search backed by an in-memory pre-tokenized timeline cache.
+pub fn search_memory(
+    path: &Path,
+    query: &str,
+    query_vec: Option<&[f32]>,
+    since_minutes: Option<u64>,
+    limit: usize,
+) -> Vec<MemoryHit> {
+    let Ok(meta) = fs::metadata(path) else {
+        return Vec::new();
+    };
+    let disk_len = meta.len();
+    let cutoff_ms = since_minutes
+        .map(|mins| now_ms().saturating_sub(mins.saturating_mul(60_000)))
+        .unwrap_or(0);
+    let tokens = tokenize_hybrid_query(query);
+
+    if let Ok(map) = memory_cache().read() {
+        if let Some(tl) = map.get(path) {
+            if tl.file_len == disk_len {
+                return score_indexed_items(&tl.items, &tokens, query_vec, cutoff_ms, limit);
+            }
+        }
+    }
+
+    let Ok(raw) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut items = VecDeque::new();
+    for line in raw.lines() {
+        if let Ok(ent) = serde_json::from_str::<MemoryEntry>(line) {
+            items.push_back(build_indexed_item(ent));
+        }
+    }
+    let out = score_indexed_items(&items, &tokens, query_vec, cutoff_ms, limit);
+    if let Ok(mut map) = memory_cache().write() {
+        map.insert(
+            path.to_path_buf(),
+            CachedMemoryTimeline {
+                file_len: disk_len,
+                items,
+            },
+        );
+    }
+    out
 }
 
 #[cfg(test)]
@@ -211,6 +319,25 @@ mod tests {
         let v_hits = search_memory(&tmp, "", Some(&[0.99, 0.01, 0.0]), Some(60), 1);
         assert_eq!(v_hits.len(), 1);
         assert!(v_hits[0].window_title.contains("AutoCAD"));
+        let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn memory_store_matches_cjk_unspaced_sentences() {
+        let tmp = std::env::temp_dir().join("yu_memory_test_cjk.jsonl");
+        let _ = fs::remove_file(&tmp);
+        append_memory_entry(
+            &tmp,
+            "微信",
+            "顺丰快递单号 SF1029384 今日已签收",
+            "物流通知",
+            Vec::new(),
+        )
+        .expect("append cjk entry");
+
+        let hits = search_memory(&tmp, "帮我查一下顺丰快递单号", None, Some(60), 3);
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].snippet.contains("SF1029384"));
         let _ = fs::remove_file(&tmp);
     }
 }

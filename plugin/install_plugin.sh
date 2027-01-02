@@ -3,13 +3,13 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BUNDLE_SRC="$ROOT/plugin/skydive-computer-use"
-MCP_BIN="$ROOT/.venv/bin/skydive-agent-mcp"
+MCP_BIN="$ROOT/windows/yu-island/target/release/yu-island.exe"
 
 if [ ! -x "$MCP_BIN" ]; then
-  if command -v skydive-agent-mcp >/dev/null 2>&1; then
-    MCP_BIN="$(command -v skydive-agent-mcp)"
+  if command -v yu-island.exe >/dev/null 2>&1; then
+    MCP_BIN="$(command -v yu-island.exe)"
   else
-    echo "[ERR] skydive-agent-mcp not found. Run ./install.sh first." >&2
+    echo "[ERR] yu-island.exe not found. Build first: cargo build --release --manifest-path windows/yu-island/Cargo.toml" >&2
     exit 1
   fi
 fi
@@ -24,13 +24,13 @@ install_antigravity() {
   "mcpServers": {
     "skydive-computer-use": {
       "command": "$MCP_BIN",
-      "args": []
+      "args": ["--mcp"]
     }
   }
 }
 EOF
   echo "[OK] Installed Antigravity plugin -> $dst"
-  echo "     MCP command: $MCP_BIN"
+  echo "     MCP command: $MCP_BIN --mcp"
 }
 
 install_codex() {
@@ -43,7 +43,7 @@ install_codex() {
 
 [mcp_servers.skydive-computer-use]
 command = "$MCP_BIN"
-args = []
+args = ["--mcp"]
 EOF
 }
 
@@ -58,7 +58,7 @@ install_claude() {
   "mcpServers": {
     "skydive-computer-use": {
       "command": "$MCP_BIN",
-      "args": []
+      "args": ["--mcp"]
     }
   }
 }

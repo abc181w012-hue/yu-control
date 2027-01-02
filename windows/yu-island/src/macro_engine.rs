@@ -1,6 +1,8 @@
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -35,23 +37,70 @@ pub fn normalize_goal_key(goal: &str) -> String {
         .to_ascii_lowercase()
 }
 
+struct CachedMacroTable {
+    file_len: u64,
+    by_key: HashMap<String, LocalMacroEntry>,
+}
+
+static MACRO_TABLE_CACHE: OnceLock<RwLock<HashMap<PathBuf, CachedMacroTable>>> = OnceLock::new();
+
+fn macro_cache() -> &'static RwLock<HashMap<PathBuf, CachedMacroTable>> {
+    MACRO_TABLE_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
 pub fn match_local_macro(
     path: &Path,
     goal: &str,
     min_success_count: u32,
 ) -> Option<LocalMacroEntry> {
     let key = normalize_goal_key(goal);
-    if key.is_empty() || !path.is_file() {
+    if key.is_empty() {
         return None;
     }
+    let meta = fs::metadata(path).ok()?;
+    let disk_len = meta.len();
+    let min_req = min_success_count.max(1);
+
+    if let Ok(map) = macro_cache().read() {
+        if let Some(tbl) = map.get(path) {
+            if tbl.file_len == disk_len {
+                return tbl
+                    .by_key
+                    .get(&key)
+                    .filter(|e| {
+                        !e.actions.is_empty()
+                            && e.success_count >= min_req
+                            && e.fail_count <= e.success_count
+                    })
+                    .cloned();
+            }
+        }
+    }
+
     let raw = fs::read_to_string(path).ok()?;
     let entries: Vec<LocalMacroEntry> = serde_json::from_str(&raw).ok()?;
-    entries.into_iter().find(|e| {
-        e.goal_key == key
-            && !e.actions.is_empty()
-            && e.success_count >= min_success_count.max(1)
-            && e.fail_count <= e.success_count
-    })
+    let mut by_key = HashMap::with_capacity(entries.len());
+    for ent in entries {
+        by_key.insert(ent.goal_key.clone(), ent);
+    }
+    let hit = by_key
+        .get(&key)
+        .filter(|e| {
+            !e.actions.is_empty()
+                && e.success_count >= min_req
+                && e.fail_count <= e.success_count
+        })
+        .cloned();
+    if let Ok(mut map) = macro_cache().write() {
+        map.insert(
+            path.to_path_buf(),
+            CachedMacroTable {
+                file_len: disk_len,
+                by_key,
+            },
+        );
+    }
+    hit
 }
 
 pub fn record_macro_success(path: &Path, goal: &str, wire_actions: &[String]) {
@@ -87,7 +136,22 @@ pub fn record_macro_success(path: &Path, goal: &str, wire_actions: &[String]) {
         let _ = fs::create_dir_all(parent);
     }
     if let Ok(serialized) = serde_json::to_string_pretty(&entries) {
-        let _ = fs::write(path, serialized);
+        if fs::write(path, &serialized).is_ok() {
+            let disk_len = serialized.len() as u64;
+            let mut by_key = HashMap::with_capacity(entries.len());
+            for ent in entries {
+                by_key.insert(ent.goal_key.clone(), ent);
+            }
+            if let Ok(mut map) = macro_cache().write() {
+                map.insert(
+                    path.to_path_buf(),
+                    CachedMacroTable {
+                        file_len: disk_len,
+                        by_key,
+                    },
+                );
+            }
+        }
     }
 }
 
@@ -107,7 +171,11 @@ pub fn record_macro_failure(path: &Path, goal_key: &str) {
     }
     if changed {
         if let Ok(serialized) = serde_json::to_string_pretty(&entries) {
-            let _ = fs::write(path, serialized);
+            if fs::write(path, &serialized).is_ok() {
+                if let Ok(mut map) = macro_cache().write() {
+                    map.remove(path);
+                }
+            }
         }
     }
 }

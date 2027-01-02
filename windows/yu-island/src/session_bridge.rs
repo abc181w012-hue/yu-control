@@ -4,47 +4,46 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::{mpsc, oneshot};
-use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 use crate::audio_io::{
-    spawn_speaker_peak_monitor, spawn_wasapi_loopback_worker, spawn_wasapi_mic_worker,
-    AdaptiveSpeechGate, MicChunk, TtsSpeaker,
+    spawn_speaker_peak_monitor, spawn_wasapi_mic_worker, AdaptiveSpeechGate, MicChunk, TtsSpeaker,
 };
 use crate::brain_supervisor::BrainSupervisor;
 use crate::dpapi_store::{load_local_settings, save_local_settings};
 use crate::dxgi_capture::{
-    capture_screen_with_fallback, compute_grid_diff, compute_local_region_diff, pack_media_packet,
-    DxgiScreenCapturer, GRID_H, GRID_W,
+    capture_screen_shared, compute_grid_diff, compute_local_region_diff, GRID_H, GRID_W,
 };
 use crate::llm_client::DirectLlmConfig;
 use crate::ort_engine::{
     resample_pcm24k_bytes_to_16k_i16, RustSenseVoiceAsr, RustSileroVad,
 };
 use crate::rust_brain::{
-    is_noise_transcript, is_revoke_utterance, run_standalone_rust_goal_with_prior,
-    run_standalone_rust_partial_goal, should_delegate_to_python_sidecar, stable_common_prefix,
+    is_noise_transcript, is_revoke_utterance, run_standalone_rust_partial_goal,
+    stable_common_prefix,
 };
 use crate::win32_island::{foreground_window_hwnd, foreground_window_title};
 use crate::win_input::{
-    current_input_state, execute_wire_command, release_all_inputs_and_verify,
-    safe_initialize_input_state, FrameMapping, InputState,
+    current_input_state, release_all_inputs_and_verify, safe_initialize_input_state, FrameMapping,
+    InputState,
 };
-use crate::win_uia::{capture_foreground_uia_anchors, format_uia_context};
+use crate::win_uia::capture_foreground_uia_anchors;
 use crate::winrt_ocr::{
-    extract_som_markers_from_bgra, extract_som_markers_from_jpeg, find_marker_by_text,
-    format_som_context, snap_point_to_marker, OcrMarker,
+    extract_som_markers_from_bgra, find_marker_by_text, snap_point_to_marker, OcrMarker,
 };
 
+#[allow(dead_code)]
 pub const STALE_CLICK_MAX_AGE_MS: u64 = 4500;
-pub const STALE_CLICK_MAX_SEQ_LAG: u32 = 4;
+#[allow(dead_code)]
 pub const OCR_SNAP_MAX_DIST_PX: f64 = 22.0;
+#[allow(dead_code)]
 pub const LOCAL_REGION_HALF_W_PX: f64 = 60.0;
+#[allow(dead_code)]
 pub const LOCAL_REGION_HALF_H_PX: f64 = 40.0;
+#[allow(dead_code)]
 pub const LOCAL_REGION_CHANGED_THRESHOLD: f64 = 0.15;
 
 pub fn log_rust_brain_event(data_dir: &std::path::Path, msg: &str) {
@@ -69,6 +68,7 @@ fn append_rust_voice_log(data_dir: &std::path::Path, msg: &str) {
     }
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy)]
 pub struct FrameSnapshotMeta {
     pub seq: u32,
@@ -78,6 +78,7 @@ pub struct FrameSnapshotMeta {
     pub gray_grid: Option<[i16; GRID_W * GRID_H]>,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Default)]
 pub struct OcrAnchorCache {
     pub seq: u32,
@@ -87,16 +88,12 @@ pub struct OcrAnchorCache {
     pub markers: Vec<OcrMarker>,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct OcrRewriteOutcome {
     pub line: String,
     pub target_xy: Option<(f64, f64)>,
     pub note: Option<String>,
-}
-
-pub enum WsOutPacket {
-    Text(String),
-    Binary(Vec<u8>),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -144,7 +141,6 @@ pub struct CaptureConfigState {
 
 pub struct SessionBridge {
     pub supervisor: Arc<BrainSupervisor>,
-    pub http: reqwest::Client,
     pub snapshot: Mutex<IslandSnapshot>,
     pub capture_cfg: Mutex<CaptureConfigState>,
     pub latest_mapping: Mutex<Option<FrameMapping>>,
@@ -155,12 +151,9 @@ pub struct SessionBridge {
     pub task_busy_atomic: Arc<AtomicBool>,
     pub tts: Arc<TtsSpeaker>,
     pub stop_workers: Arc<AtomicBool>,
-    ws_tx: Mutex<Option<mpsc::UnboundedSender<WsOutPacket>>>,
     fresh_req_tx: Mutex<Option<std::sync::mpsc::Sender<String>>>,
     pending_confirms: Mutex<HashMap<String, oneshot::Sender<bool>>>,
     confirm_seq: AtomicU64,
-    session_t0: Mutex<Instant>,
-    pub desktop_input_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl SessionBridge {
@@ -170,12 +163,6 @@ impl SessionBridge {
         screen_w: i32,
         screen_h: i32,
     ) -> Self {
-        let http = reqwest::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(10))
-            .build()
-            .expect("failed to build loopback HTTP client");
-
         let saved = load_local_settings(&supervisor.data_dir);
         let tts_init = saved
             .get("tts_enabled")
@@ -218,10 +205,10 @@ impl SessionBridge {
         let jepa_label_init = jepa_probe.active_backend_label().to_string();
 
         let snap = IslandSnapshot {
-            connected: false,
-            session_id: String::new(),
-            phase: "connecting".into(),
-            status_label: "BOOTING".into(),
+            connected: true,
+            session_id: "yu_native_v1".into(),
+            phase: "idle".into(),
+            status_label: "LISTENING".into(),
             live_mic: true,
             tts_enabled: tts_init,
             interaction_mode: mode_init,
@@ -245,7 +232,6 @@ impl SessionBridge {
 
         Self {
             supervisor,
-            http,
             snapshot: Mutex::new(snap),
             capture_cfg: Mutex::new(CaptureConfigState {
                 mode: cap_mode_init,
@@ -261,21 +247,14 @@ impl SessionBridge {
             task_busy_atomic: Arc::new(AtomicBool::new(false)),
             tts: Arc::new(TtsSpeaker::new(tts_init)),
             stop_workers: Arc::new(AtomicBool::new(false)),
-            ws_tx: Mutex::new(None),
             fresh_req_tx: Mutex::new(None),
             pending_confirms: Mutex::new(HashMap::new()),
             confirm_seq: AtomicU64::new(1),
-            session_t0: Mutex::new(Instant::now()),
-            desktop_input_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
     pub fn current_snapshot(&self) -> IslandSnapshot {
         self.snapshot.lock().unwrap_or_else(|e| e.into_inner()).clone()
-    }
-
-    pub fn elapsed_session_secs(&self) -> f64 {
-        self.session_t0.lock().unwrap_or_else(|e| e.into_inner()).elapsed().as_secs_f64()
     }
 
     pub fn record_captured_frame(
@@ -302,57 +281,145 @@ impl SessionBridge {
         meta
     }
 
-    pub fn lookup_frame_meta(&self, frame_seq: Option<u32>) -> Option<FrameSnapshotMeta> {
-        let hist = self.frame_history.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(target_seq) = frame_seq {
-            if let Some(found) = hist.iter().rev().find(|m| m.seq == target_seq) {
-                return Some(*found);
+    pub fn native_brain_config_json(&self) -> Value {
+        let saved = load_local_settings(&self.supervisor.data_dir);
+        let base_url = saved
+            .get("url")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string)
+            .or_else(|| std::env::var("OPENAI_BASE_URL").ok())
+            .unwrap_or_else(|| "https://api.deepseek.com/v1".into());
+        let model = saved
+            .get("model")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string)
+            .or_else(|| std::env::var("SKYDIVE_MODEL").ok())
+            .unwrap_or_else(|| "deepseek-chat".into());
+        let has_key = saved
+            .get("token")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+            || std::env::var("OPENAI_API_KEY")
+                .ok()
+                .is_some_and(|s| !s.trim().is_empty());
+        let asr_mode = saved
+            .get("asr_mode")
+            .and_then(Value::as_str)
+            .unwrap_or("sensevoice")
+            .to_string();
+        let asr_lang = saved
+            .get("asr_language")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let cap_mode = self
+            .capture_cfg
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .mode
+            .clone();
+
+        json!({
+            "ok": true,
+            "engine": "pure_rust_v1",
+            "llm": {
+                "base_url": base_url,
+                "model": model,
+                "has_api_key": has_key,
+            },
+            "asr": {
+                "mode": asr_mode,
+                "language": asr_lang,
+                "aispeech_loaded": false,
+            },
+            "capture": {
+                "mode": cap_mode,
             }
-        }
-        hist.back().copied()
+        })
     }
 
-    pub fn latest_frame_meta(&self) -> Option<FrameSnapshotMeta> {
-        self.frame_history.lock().unwrap_or_else(|e| e.into_inner()).back().copied()
-    }
-
-    pub fn send_ws_json(&self, payload: Value) -> Result<(), String> {
-        let guard = self.ws_tx.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(tx) = guard.as_ref() {
-            tx.send(WsOutPacket::Text(payload.to_string()))
-                .map_err(|_| "Brain session WebSocket closed".to_string())
-        } else {
-            Err("Brain session not connected yet".to_string())
-        }
-    }
-
-    pub fn send_ws_binary(&self, bytes: Vec<u8>) -> Result<(), String> {
-        let guard = self.ws_tx.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(tx) = guard.as_ref() {
-            tx.send(WsOutPacket::Binary(bytes))
-                .map_err(|_| "Brain session WebSocket closed".to_string())
-        } else {
-            Err("Brain session not connected yet".to_string())
-        }
-    }
-
-    pub fn submit_text(&self, text: &str) -> Result<(), String> {
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return Ok(());
-        }
-        self.tts.stop();
+    pub fn record_task_started(&self, app: &AppHandle, task_id: &str, title: &str) {
         self.task_busy_atomic.store(true, Ordering::Relaxed);
         {
             let mut snap = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
             snap.phase = "working".into();
-            snap.status_label = "WORKING".into();
-            snap.active_task = trimmed.to_string();
+            snap.status_label = "RUST_AGENT".into();
+            snap.active_task = title.to_string();
+            snap.tasks.retain(|t| t.task_id != task_id);
+            snap.tasks.insert(
+                0,
+                TaskEntry {
+                    task_id: task_id.to_string(),
+                    title: title.chars().take(120).collect(),
+                    state: "active".into(),
+                    outcome: String::new(),
+                    note: String::new(),
+                },
+            );
+            snap.tasks.truncate(16);
         }
-        self.send_ws_json(json!({
-            "type": "input.text.append",
-            "data": { "text": trimmed }
-        }))
+        emit_snapshot(app, self);
+    }
+
+    pub fn record_task_finished(&self, app: &AppHandle, task_id: &str, ok: bool, note: &str) {
+        self.task_busy_atomic.store(false, Ordering::Relaxed);
+        {
+            let mut snap = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(t) = snap.tasks.iter_mut().find(|t| t.task_id == task_id) {
+                t.state = if ok { "done".into() } else { "failed".into() };
+                t.outcome = if ok { "completed".into() } else { "stopped".into() };
+                t.note = note.chars().take(140).collect();
+            }
+            snap.active_task.clear();
+            snap.phase = if snap.live_mic { "idle".into() } else { "paused".into() };
+            snap.status_label = if snap.live_mic { "LISTENING".into() } else { "PAUSED".into() };
+        }
+        emit_snapshot(app, self);
+    }
+
+    pub async fn request_high_risk_confirm(
+        &self,
+        app: &AppHandle,
+        title: &str,
+        detail: &str,
+        command: &str,
+        timeout_secs: u64,
+    ) -> bool {
+        let seq = self.confirm_seq.fetch_add(1, Ordering::Relaxed);
+        let confirm_id = format!("cfm_rust_{seq}");
+        let (tx, rx) = oneshot::channel::<bool>();
+        self.pending_confirms
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(confirm_id.clone(), tx);
+
+        let secs = timeout_secs.clamp(5, 60);
+        let _ = app.emit_to(
+            "island",
+            "island://confirm-request",
+            json!({
+                "confirm_id": confirm_id,
+                "title": title,
+                "detail": detail,
+                "command": command,
+                "timeout_secs": secs,
+            }),
+        );
+
+        let approved = tokio::time::timeout(Duration::from_secs(secs), rx)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(false);
+
+        self.pending_confirms
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&confirm_id);
+        let _ = app.emit_to("island", "island://confirm-clear", json!({}));
+        approved
     }
 
     pub fn set_live_mic(&self, enabled: bool) -> Result<(), String> {
@@ -371,8 +438,7 @@ impl SessionBridge {
                 snap.status_label = "LISTENING".into();
             }
         }
-        let etype = if enabled { "live.start" } else { "live.stop" };
-        self.send_ws_json(json!({ "type": etype, "data": {} }))
+        Ok(())
     }
 
     pub fn set_tts_enabled(&self, enabled: bool) {
@@ -405,13 +471,6 @@ impl SessionBridge {
             Value::String(normalized.to_string()),
         );
         let _ = save_local_settings(&self.supervisor.data_dir, &patch);
-        let _ = self.send_ws_json(json!({
-            "type": "client.state",
-            "data": {
-                "interaction_mode": normalized,
-                "drive_consent": normalized == "drive"
-            }
-        }));
         normalized.to_string()
     }
 
@@ -455,6 +514,12 @@ impl SessionBridge {
     }
 
     pub fn stop_active(&self) -> Result<(), String> {
+        let _ = crate::rust_brain::global_revision_controller().cancel_active_task();
+        if let Ok(mut sched) = crate::governance::global_priority_scheduler().lock() {
+            let st = format!("{:?}", current_input_state());
+            let _ = sched.trigger_p0_cancel("user_stop", "", "", &st);
+        }
+        let _ = release_all_inputs_and_verify();
         self.reject_all_pending_confirms();
         self.tts.stop();
         self.task_busy_atomic.store(false, Ordering::Relaxed);
@@ -464,69 +529,14 @@ impl SessionBridge {
             snap.phase = if snap.live_mic { "idle".into() } else { "paused".into() };
             snap.status_label = if snap.live_mic { "LISTENING".into() } else { "PAUSED".into() };
         }
-        self.send_ws_json(json!({
-            "type": "computer.input.nack",
-            "data": { "scope": "user_stop" }
-        }))
+        Ok(())
     }
 
-    pub async fn sync_saved_settings_to_brain(&self) {
-        let saved = load_local_settings(&self.supervisor.data_dir);
-        if saved.is_empty() {
-            return;
-        }
-        let mut llm = Map::new();
-        if let Some(v) = saved.get("url").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-            llm.insert("base_url".into(), Value::String(v.to_string()));
-        }
-        if let Some(v) = saved.get("model").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-            llm.insert("model".into(), Value::String(v.to_string()));
-        }
-        if let Some(v) = saved.get("token").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-            llm.insert("api_key".into(), Value::String(v.to_string()));
-        }
-
-        let mut asr = Map::new();
-        if let Some(v) = saved.get("asr_mode").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-            asr.insert("mode".into(), Value::String(v.to_string()));
-        }
-        if let Some(v) = saved.get("asr_language").and_then(Value::as_str) {
-            asr.insert("language".into(), Value::String(v.to_string()));
-        }
-        if let Some(v) = saved.get("asr_api_key").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-            asr.insert("api_key".into(), Value::String(v.to_string()));
-        }
-
-        let mut cap = Map::new();
-        if let Some(v) = saved.get("capture_mode").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-            cap.insert("mode".into(), Value::String(v.to_string()));
-        }
-
-        if llm.is_empty() && asr.is_empty() && cap.is_empty() {
-            return;
-        }
-        let body = json!({ "llm": llm, "asr": asr, "capture": cap });
-        let _ = self
-            .http
-            .post(self.supervisor.config_url())
-            .json(&body)
-            .send()
-            .await;
-    }
 }
 
 pub fn spawn_session_worker(app: AppHandle, bridge: Arc<SessionBridge>, dry_run: bool) {
     // 1. Start WASAPI 24kHz live microphone + CoreAudio speaker echo gate worker
     let spk_peak = spawn_speaker_peak_monitor(bridge.stop_workers.clone());
-    let loopback_active = Arc::new(AtomicBool::new(false));
-    let echo_offload = Arc::new(AtomicBool::new(false));
-    let (loop_tx, mut loop_rx) = mpsc::unbounded_channel::<MicChunk>();
-    spawn_wasapi_loopback_worker(
-        bridge.live_mic_atomic.clone(),
-        loopback_active.clone(),
-        bridge.stop_workers.clone(),
-        loop_tx,
-    );
     let (mic_tx, mut mic_rx) = mpsc::unbounded_channel::<MicChunk>();
     let app_lvl = app.clone();
     let lvl_cb = Arc::new(move |lvl: f32| {
@@ -536,7 +546,6 @@ pub fn spawn_session_worker(app: AppHandle, bridge: Arc<SessionBridge>, dry_run:
         bridge.live_mic_atomic.clone(),
         bridge.tts.busy.clone(),
         spk_peak,
-        echo_offload.clone(),
         bridge.stop_workers.clone(),
         mic_tx,
         lvl_cb,
@@ -636,15 +645,6 @@ pub fn spawn_session_worker(app: AppHandle, bridge: Arc<SessionBridge>, dry_run:
                             }
 
                             let settings = load_local_settings(&bridge_asr.supervisor.data_dir);
-                            let engine_mode = settings
-                                .get("execution_engine")
-                                .and_then(Value::as_str)
-                                .unwrap_or("rust_first");
-                            if engine_mode == "hybrid_legacy"
-                                || should_delegate_to_python_sidecar(&stable)
-                            {
-                                continue;
-                            }
                             let Some(llm_cfg) = DirectLlmConfig::from_settings(&settings) else {
                                 continue;
                             };
@@ -752,87 +752,44 @@ pub fn spawn_session_worker(app: AppHandle, bridge: Arc<SessionBridge>, dry_run:
                             }
 
                             let settings = load_local_settings(&bridge_asr.supervisor.data_dir);
-                            let engine_mode = settings
-                                .get("execution_engine")
-                                .and_then(Value::as_str)
-                                .unwrap_or("rust_first");
-                            let use_rust_first = engine_mode != "hybrid_legacy"
-                                && !should_delegate_to_python_sidecar(&clean);
-                            if use_rust_first {
-                                if let Some(llm_cfg) = DirectLlmConfig::from_settings(&settings) {
-                                    let app_run = app_asr.clone();
-                                    let br_run = bridge_asr.clone();
-                                    let clean_log = clean.clone();
-                                    append_rust_voice_log(
-                                        &bridge_asr.supervisor.data_dir,
-                                        &format!("DISPATCH_RUST url={} model={} text={clean_log:?}", llm_cfg.base_url, llm_cfg.model),
-                                    );
-                                    tauri::async_runtime::spawn(async move {
-                                        let t0 = Instant::now();
-                                        let res = run_standalone_rust_goal_with_prior(
-                                            app_run.clone(),
-                                            br_run.clone(),
-                                            llm_cfg,
-                                            clean.clone(),
-                                            prior,
-                                        )
-                                        .await;
-                                        match res {
-                                            Ok(()) => {
-                                                append_rust_voice_log(
-                                                    &br_run.supervisor.data_dir,
-                                                    &format!("RUST_DONE elapsed_ms={} text={clean_log:?}", t0.elapsed().as_millis()),
-                                                );
-                                            }
-                                            Err(err) => {
-                                                append_rust_voice_log(
-                                                    &br_run.supervisor.data_dir,
-                                                    &format!("RUST_ERR elapsed_ms={} err={err}", t0.elapsed().as_millis()),
-                                                );
-                                                if br_run.submit_text(&clean).is_err() {
-                                                    let _ = app_run.emit_to(
-                                                        "island",
-                                                        "island://bubble",
-                                                        json!({ "text": format!("Rust 引擎报错：{err}"), "kind": "error" }),
-                                                    );
-                                                }
-                                            }
-                                        }
-                                    });
-                                    continue;
-                                }
-                            }
+                            let llm_cfg_opt = DirectLlmConfig::from_settings(&settings);
+                            let app_run = app_asr.clone();
+                            let br_run = bridge_asr.clone();
+                            let clean_log = clean.clone();
                             append_rust_voice_log(
                                 &bridge_asr.supervisor.data_dir,
-                                &format!("DISPATCH_PYTHON text={clean:?}"),
+                                &format!("DISPATCH_PURE_RUST has_llm={} text={clean_log:?}", llm_cfg_opt.is_some()),
                             );
-                            if bridge_asr.submit_text(&clean).is_err() {
-                                if let Some(llm_cfg) = DirectLlmConfig::from_settings(&settings) {
-                                    let app_run = app_asr.clone();
-                                    let br_run = bridge_asr.clone();
-                                    tauri::async_runtime::spawn(async move {
-                                        if let Err(err) = run_standalone_rust_goal_with_prior(
-                                            app_run.clone(),
-                                            br_run.clone(),
-                                            llm_cfg,
-                                            clean,
-                                            prior,
-                                        )
-                                        .await
-                                        {
-                                            append_rust_voice_log(
-                                                &br_run.supervisor.data_dir,
-                                                &format!("RUST_FALLBACK_ERR err={err}"),
-                                            );
-                                            let _ = app_run.emit_to(
-                                                "island",
-                                                "island://bubble",
-                                                json!({ "text": format!("Rust 引擎报错：{err}"), "kind": "error" }),
-                                            );
-                                        }
-                                    });
+                            tauri::async_runtime::spawn(async move {
+                                let t0 = Instant::now();
+                                let res = crate::rust_brain::run_native_rust_goal_with_prior(
+                                    app_run.clone(),
+                                    br_run.clone(),
+                                    llm_cfg_opt,
+                                    clean.clone(),
+                                    prior,
+                                )
+                                .await;
+                                match res {
+                                    Ok(()) => {
+                                        append_rust_voice_log(
+                                            &br_run.supervisor.data_dir,
+                                            &format!("RUST_DONE elapsed_ms={} text={clean_log:?}", t0.elapsed().as_millis()),
+                                        );
+                                    }
+                                    Err(err) => {
+                                        append_rust_voice_log(
+                                            &br_run.supervisor.data_dir,
+                                            &format!("RUST_ERR elapsed_ms={} err={err}", t0.elapsed().as_millis()),
+                                        );
+                                        let _ = app_run.emit_to(
+                                            "island",
+                                            "island://bubble",
+                                            json!({ "text": err, "kind": "error" }),
+                                        );
+                                    }
                                 }
-                            }
+                            });
                         }
                     }
                 }
@@ -961,238 +918,34 @@ pub fn spawn_session_worker(app: AppHandle, bridge: Arc<SessionBridge>, dry_run:
             .expect("failed to spawn offline Rust voice thread");
     }
 
-    let bridge_loop = bridge.clone();
-    let loop_offload_flag = loopback_active.clone();
-    let echo_offload_loop = echo_offload.clone();
-    tauri::async_runtime::spawn(async move {
-        let loop_seq = AtomicU32::new(0);
-        while let Some(chunk) = loop_rx.recv().await {
-            let live = bridge_loop.live_mic_atomic.load(Ordering::Relaxed);
-            let conn = bridge_loop.current_snapshot().connected;
-            echo_offload_loop.store(
-                live && conn && loop_offload_flag.load(Ordering::Relaxed),
-                Ordering::Relaxed,
-            );
-            if !live || !conn {
-                continue;
-            }
-            let seq = loop_seq.fetch_add(1, Ordering::Relaxed) + 1;
-            let pkt = pack_media_packet(3, bridge_loop.elapsed_session_secs(), seq, &chunk.pcm24k);
-            let _ = bridge_loop.send_ws_binary(pkt);
-        }
-    });
-
     let bridge_mic = bridge.clone();
     tauri::async_runtime::spawn(async move {
-        let aud_seq = AtomicU32::new(0);
-        let mut last_cfg_check = Instant::now() - Duration::from_secs(10);
-        let mut rust_first_voice = false;
         while let Some(chunk) = mic_rx.recv().await {
             if !bridge_mic.live_mic_atomic.load(Ordering::Relaxed) {
-                echo_offload.store(false, Ordering::Relaxed);
                 continue;
             }
-            if last_cfg_check.elapsed() >= Duration::from_secs(2) {
-                last_cfg_check = Instant::now();
-                let settings = load_local_settings(&bridge_mic.supervisor.data_dir);
-                let engine_mode = settings
-                    .get("execution_engine")
-                    .and_then(Value::as_str)
-                    .unwrap_or("rust_first");
-                rust_first_voice = engine_mode != "hybrid_legacy"
-                    && DirectLlmConfig::from_settings(&settings).is_some()
-                    && crate::ort_engine::resolve_sensevoice_model_paths().is_some();
-            }
-            let conn = bridge_mic.current_snapshot().connected;
-            echo_offload.store(
-                conn && !rust_first_voice && loopback_active.load(Ordering::Relaxed),
-                Ordering::Relaxed,
-            );
-            if conn && !rust_first_voice {
-                let seq = aud_seq.fetch_add(1, Ordering::Relaxed) + 1;
-                let pkt = pack_media_packet(2, bridge_mic.elapsed_session_secs(), seq, &chunk.pcm24k);
-                let _ = bridge_mic.send_ws_binary(pkt);
-            } else {
-                let _ = offline_aud_tx.try_send(chunk.pcm24k);
-            }
+            let _ = offline_aud_tx.try_send(chunk.pcm24k);
         }
     });
 
-    // 2. Start dedicated DXGI Desktop Duplication (GDI fallback) screen stream worker
+    // 2. Start dedicated DXGI Desktop Duplication (GDI fallback) HUD perception worker
     let (fresh_tx, fresh_rx) = std::sync::mpsc::channel::<String>();
     *bridge.fresh_req_tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(fresh_tx);
     spawn_dxgi_stream_thread(app.clone(), bridge.clone(), fresh_rx);
 
-    // 2b. Idle Pure-Rust JEPA Auto-Evolve Daemon (trains SafeTensors v3 on every +100 new real trajectories)
+    // 3. Pure-Rust zero-Python native session initialization (<1ms startup, 0 external processes)
+    let _ = safe_initialize_input_state();
     {
-        let app_ev = app.clone();
-        let br_ev = bridge.clone();
-        thread::Builder::new()
-            .name("yu-jepa-evolve".into())
-            .spawn(move || {
-                // YU-PERF-3.1 Gate 1 freeze: formal JEPA training & model promotion remain frozen
-                // until Gate 4 acceptance passes (existing data & weights are preserved untouched).
-                if std::env::var("YU_JEPA_EVOLVE_ENABLED").as_deref() != Ok("1") {
-                    return;
-                }
-                let traj_dir = yu_jepa_train::npz::default_trajectories_dir();
-                let events_path = traj_dir.join("events.jsonl");
-                let count_lines = || -> usize {
-                    std::fs::read_to_string(&events_path)
-                        .map(|s| s.lines().filter(|l| !l.trim().is_empty()).count())
-                        .unwrap_or(0)
-                };
-                let mut last_trained_count = count_lines();
-                let home = std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into());
-                let out_path = std::path::PathBuf::from(home)
-                    .join(".yu-control")
-                    .join("models")
-                    .join("latent_predictor_v3.safetensors");
-
-                while !br_ev.stop_workers.load(Ordering::Relaxed) {
-                    for _ in 0..900 {
-                        if br_ev.stop_workers.load(Ordering::Relaxed) {
-                            return;
-                        }
-                        thread::sleep(Duration::from_secs(1));
-                    }
-                    if br_ev.task_busy_atomic.load(Ordering::Relaxed) {
-                        continue;
-                    }
-                    let cur_count = count_lines();
-                    if cur_count >= last_trained_count + 100 {
-                        let (real, _) = yu_jepa_train::npz::load_real_trajectories(
-                            &traj_dir, 384, 1920.0, 1080.0, true,
-                        );
-                        if real.len() >= 64 {
-                            let tcfg = yu_jepa_train::trainer::TrainConfig {
-                                epochs: 35,
-                                batch_size: 32,
-                                lr: 2.0e-3,
-                                lambda_sigreg: 0.05,
-                                seed: 20261229,
-                                ..Default::default()
-                            };
-                            if let Ok(rep) = yu_jepa_train::trainer::train_and_promote_chronological(
-                                &real, &out_path, &tcfg, false,
-                            ) {
-                                last_trained_count = cur_count;
-                                if rep.promoted {
-                                    let mut snap = br_ev
-                                        .snapshot
-                                        .lock()
-                                        .unwrap_or_else(|e| e.into_inner());
-                                    snap.hud_jepa_label = "JEPA v3 · PROMOTED".into();
-                                    drop(snap);
-                                    emit_snapshot(&app_ev, &br_ev);
-                                }
-                            }
-                        }
-                    }
-                }
-            })
-            .ok();
+        let mut snap = bridge.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        snap.connected = true;
+        snap.session_id = "yu_native_v1".into();
+        if dry_run {
+            snap.interaction_mode = "guide".into();
+        }
+        snap.phase = if snap.live_mic { "idle".into() } else { "paused".into() };
+        snap.status_label = if snap.live_mic { "LISTENING".into() } else { "PAUSED".into() };
     }
-
-    // 3. Main Brain supervisor & /v1/session WebSocket loop
-    tauri::async_runtime::spawn(async move {
-        if let Err(err) = bridge
-            .supervisor
-            .ensure_brain_running(&bridge.http, dry_run)
-            .await
-        {
-            {
-                let mut snap = bridge.snapshot.lock().unwrap_or_else(|e| e.into_inner());
-                snap.connected = false;
-                snap.phase = "offline".into();
-                snap.status_label = "OFFLINE".into();
-                snap.bubble_text = err;
-            }
-            emit_snapshot(&app, &bridge);
-        } else {
-            bridge.sync_saved_settings_to_brain().await;
-        }
-
-        let ws_url = bridge.supervisor.ws_url();
-        let mut task_ring: VecDeque<TaskEntry> = VecDeque::with_capacity(32);
-
-        loop {
-            match connect_async(&ws_url).await {
-                Ok((ws_stream, _)) => {
-                    // Never assume Clean on startup/reconnect: run explicit OS high-bit verification.
-                    let _ = safe_initialize_input_state();
-                    *bridge.session_t0.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
-                    let (mut write, mut read) = ws_stream.split();
-                    let (tx, mut rx) = mpsc::unbounded_channel::<WsOutPacket>();
-                    {
-                        *bridge.ws_tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx.clone());
-                    }
-
-                    let live_pref = bridge.live_mic_atomic.load(Ordering::Relaxed);
-                    let cur_mode = bridge.current_snapshot().interaction_mode;
-                    let eff_mode = if dry_run { "guide".to_string() } else { cur_mode };
-                    let hello = json!({
-                        "type": "session.create",
-                        "data": {
-                            "mode": if eff_mode == "drive" { "drive" } else { "dry-run" },
-                            "interaction_mode": eff_mode,
-                            "modes": ["drive", "dry-run"],
-                            "live": live_pref,
-                            "capabilities": ["virtual_cursor"]
-                        }
-                    });
-                    let _ = tx.send(WsOutPacket::Text(hello.to_string()));
-
-                    let writer = tokio::spawn(async move {
-                        while let Some(pkt) = rx.recv().await {
-                            let ws_msg = match pkt {
-                                WsOutPacket::Text(s) => Message::Text(s.into()),
-                                WsOutPacket::Binary(b) => Message::Binary(b.into()),
-                            };
-                            if write.send(ws_msg).await.is_err() {
-                                break;
-                            }
-                        }
-                    });
-
-                    while let Some(frame_res) = read.next().await {
-                        let Ok(msg) = frame_res else { break };
-                        let Message::Text(raw_txt) = msg else { continue };
-                        let Ok(parsed) = serde_json::from_str::<Value>(&raw_txt) else {
-                            continue;
-                        };
-                        let etype = parsed.get("type").and_then(Value::as_str).unwrap_or("");
-                        let data = parsed.get("data").cloned().unwrap_or_else(|| json!({}));
-
-                        handle_brain_event(&app, &bridge, &mut task_ring, etype, &data, &tx).await;
-                    }
-
-                    {
-                        let _ = crate::rust_brain::global_revision_controller().cancel_active_task();
-                        let _ = release_all_inputs_and_verify();
-                        *bridge.ws_tx.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                        bridge.task_busy_atomic.store(false, Ordering::Relaxed);
-                        let mut snap = bridge.snapshot.lock().unwrap_or_else(|e| e.into_inner());
-                        snap.connected = false;
-                        snap.phase = "offline".into();
-                        snap.status_label = "RECONNECTING".into();
-                        snap.active_task.clear();
-                    }
-                    writer.abort();
-                    emit_snapshot(&app, &bridge);
-                }
-                Err(_) => {
-                    let mut snap = bridge.snapshot.lock().unwrap_or_else(|e| e.into_inner());
-                    snap.connected = false;
-                    snap.phase = "offline".into();
-                    snap.status_label = "OFFLINE".into();
-                    drop(snap);
-                    emit_snapshot(&app, &bridge);
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(1400)).await;
-        }
-    });
+    emit_snapshot(&app, &bridge);
 }
 
 fn spawn_dxgi_stream_thread(
@@ -1201,123 +954,75 @@ fn spawn_dxgi_stream_thread(
     fresh_rx: std::sync::mpsc::Receiver<String>,
 ) {
     thread::Builder::new()
-        .name("yu-dxgi-stream".into())
+        .name("yu-dxgi-hud".into())
         .spawn(move || {
-            let mut dxgi_slot: Option<DxgiScreenCapturer> = None;
             let mut prev_grid: Option<[i16; GRID_W * GRID_H]> = None;
             let mut seq: u32 = 0;
-            let mut last_sent_at = Instant::now() - Duration::from_secs(10);
             let mut last_ocr_hwnd: isize = 0;
             let mut last_ocr_at = Instant::now() - Duration::from_secs(10);
             let mut last_backend_reported = String::new();
             let ocr_busy = Arc::new(AtomicBool::new(false));
 
             while !bridge.stop_workers.load(Ordering::Relaxed) {
-                let connected = bridge.snapshot.lock().unwrap_or_else(|e| e.into_inner()).connected;
-                if !connected {
-                    prev_grid = None;
-                    thread::sleep(Duration::from_millis(250));
-                    continue;
-                }
-
-                // Handle urgent post-action fresh_frame requests immediately
-                while let Ok(req_id) = fresh_rx.try_recv() {
+                while fresh_rx.try_recv().is_ok() {
                     let (mode, disp, edge, qual) = {
                         let c = bridge.capture_cfg.lock().unwrap_or_else(|e| e.into_inner());
                         (c.mode.clone(), c.display, c.max_edge, c.jpeg_quality)
                     };
-                    match capture_screen_with_fallback(&mut dxgi_slot, &mode, disp, edge, qual) {
-                        Ok(fr) => {
-                            seq = seq.wrapping_add(1).max(1);
-                            prev_grid = Some(fr.gray_grid);
-                            last_sent_at = Instant::now();
-                            let cap_meta = bridge.record_captured_frame(seq, fr.mapping, Some(fr.gray_grid));
-                            let bin = pack_media_packet(
-                                1,
-                                bridge.elapsed_session_secs(),
-                                seq,
-                                &fr.jpeg_bytes,
-                            );
-                            let _ = bridge.send_ws_binary(bin);
-                            if spawn_async_perception_refresh(
-                                &ocr_busy,
-                                &bridge,
-                                &app,
-                                fr.bgra_bytes,
-                                cap_meta,
-                            ) {
-                                last_ocr_hwnd = cap_meta.fg_hwnd;
-                                last_ocr_at = Instant::now();
-                            }
-                            let _ = bridge.send_ws_json(json!({
-                                "type": "media.frame.result",
-                                "data": { "request_id": req_id, "ok": true, "seq": seq }
-                            }));
-                        }
-                        Err(_) => {
-                            let _ = bridge.send_ws_json(json!({
-                                "type": "media.frame.result",
-                                "data": { "request_id": req_id, "ok": false }
-                            }));
+                    if let Ok(fr) = capture_screen_shared(&mode, disp, edge, qual) {
+                        seq = seq.wrapping_add(1).max(1);
+                        prev_grid = Some(fr.gray_grid);
+                        let cap_meta = bridge.record_captured_frame(seq, fr.mapping, Some(fr.gray_grid));
+                        if spawn_async_perception_refresh(
+                            &ocr_busy,
+                            &bridge,
+                            &app,
+                            fr.bgra_bytes.clone(),
+                            cap_meta,
+                        ) {
+                            last_ocr_hwnd = cap_meta.fg_hwnd;
+                            last_ocr_at = Instant::now();
                         }
                     }
                 }
 
                 let busy = bridge.task_busy_atomic.load(Ordering::Relaxed);
-                let interval = if busy {
-                    Duration::from_millis(140)
-                } else {
-                    Duration::from_millis(550)
+                let phase_hearing = {
+                    let s = bridge.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+                    s.phase == "hearing" || s.show_hud
                 };
+                if !busy && !phase_hearing {
+                    thread::sleep(Duration::from_millis(500));
+                    continue;
+                }
+
+                let cur_hwnd = foreground_window_hwnd();
+                if !busy && cur_hwnd == last_ocr_hwnd && last_ocr_at.elapsed() < Duration::from_secs(3) {
+                    thread::sleep(Duration::from_millis(450));
+                    continue;
+                }
 
                 let (mode, disp, edge, qual) = {
                     let c = bridge.capture_cfg.lock().unwrap_or_else(|e| e.into_inner());
                     (c.mode.clone(), c.display, c.max_edge, c.jpeg_quality)
                 };
-
-                if let Ok(fr) = capture_screen_with_fallback(&mut dxgi_slot, &mode, disp, edge, qual)
-                {
+                if let Ok(fr) = capture_screen_shared(&mode, disp, edge, qual) {
                     if fr.backend != last_backend_reported {
                         last_backend_reported = fr.backend.to_string();
                         bridge.snapshot.lock().unwrap_or_else(|e| e.into_inner()).capture_backend =
                             last_backend_reported.clone();
                         emit_snapshot(&app, &bridge);
                     }
-
-                    let (ratio, rect) = compute_grid_diff(
+                    let (ratio, _) = compute_grid_diff(
                         prev_grid.as_ref(),
                         &fr.gray_grid,
                         fr.mapping.frame_w,
                         fr.mapping.frame_h,
                     );
-                    let min_ratio = if busy { 0.012 } else { 0.028 };
-                    let heartbeat_due = last_sent_at.elapsed() >= Duration::from_millis(4500);
-
-                    if prev_grid.is_none() || ratio >= min_ratio || heartbeat_due {
+                    if prev_grid.is_none() || ratio >= 0.025 || cur_hwnd != last_ocr_hwnd {
                         seq = seq.wrapping_add(1).max(1);
                         prev_grid = Some(fr.gray_grid);
-                        last_sent_at = Instant::now();
                         let cap_meta = bridge.record_captured_frame(seq, fr.mapping, Some(fr.gray_grid));
-
-                        let bin = pack_media_packet(
-                            1,
-                            bridge.elapsed_session_secs(),
-                            seq,
-                            &fr.jpeg_bytes,
-                        );
-                        if bridge.send_ws_binary(bin).is_ok() {
-                            let _ = bridge.send_ws_json(json!({
-                                "type": "media.frame.meta",
-                                "data": {
-                                    "seq": seq,
-                                    "width": fr.mapping.frame_w,
-                                    "height": fr.mapping.frame_h,
-                                    "display": disp,
-                                    "change_ratio": (ratio * 10000.0).round() / 10000.0,
-                                    "change_rect": rect
-                                }
-                            }));
-                        }
                         if should_refresh_ocr_on_frame(
                             last_ocr_hwnd,
                             cap_meta.fg_hwnd,
@@ -1327,7 +1032,7 @@ fn spawn_dxgi_stream_thread(
                             &ocr_busy,
                             &bridge,
                             &app,
-                            fr.bgra_bytes,
+                            fr.bgra_bytes.clone(),
                             cap_meta,
                         ) {
                             last_ocr_hwnd = cap_meta.fg_hwnd;
@@ -1335,13 +1040,15 @@ fn spawn_dxgi_stream_thread(
                         }
                     }
                 }
-
-                thread::sleep(interval);
+                thread::sleep(if busy {
+                    Duration::from_millis(220)
+                } else {
+                    Duration::from_millis(650)
+                });
             }
         })
         .ok();
 }
-
 pub fn should_refresh_ocr_on_frame(
     last_ocr_hwnd: isize,
     cur_hwnd: isize,
@@ -1388,11 +1095,9 @@ fn spawn_async_perception_refresh(
             )
         });
         let uia_len = uia_anchors.len();
-        let uia_text = format_uia_context(&uia_anchors);
         crate::fast_engine::global_session_preparer()
             .store_snapshot(foreground_window_title(), uia_anchors);
         let ocr_len = markers.len();
-        let som_text = format_som_context(&markers);
         {
             *ocr_bridge.latest_ocr.lock().unwrap_or_else(|e| e.into_inner()) = OcrAnchorCache {
                 seq: ocr_seq,
@@ -1410,13 +1115,6 @@ fn spawn_async_perception_refresh(
             snap.hud_perc_ms = (perc_ms * 10.0).round() / 10.0;
         }
         emit_snapshot(&ocr_app, &ocr_bridge);
-        let _ = ocr_bridge.send_ws_json(json!({
-            "type": "client.state",
-            "data": {
-                "uia_markers": uia_text,
-                "ocr_markers": som_text
-            }
-        }));
         ocr_flag.store(false, Ordering::Release);
     });
     true
@@ -1427,6 +1125,7 @@ fn emit_snapshot(app: &AppHandle, bridge: &SessionBridge) {
     let _ = app.emit_to("island", "island://state", snap);
 }
 
+#[allow(dead_code)]
 fn map_label_to_phase(label: &str, live_mic: bool) -> (&'static str, String) {
     let low = label.trim().to_ascii_lowercase();
     if low.contains("hear") || low.contains("speak") {
@@ -1442,568 +1141,7 @@ fn map_label_to_phase(label: &str, live_mic: bool) -> (&'static str, String) {
     }
 }
 
-async fn handle_brain_event(
-    app: &AppHandle,
-    bridge: &Arc<SessionBridge>,
-    task_ring: &mut VecDeque<TaskEntry>,
-    etype: &str,
-    d: &Value,
-    tx: &mpsc::UnboundedSender<WsOutPacket>,
-) {
-    match etype {
-        "session.created" => {
-            bridge.task_busy_atomic.store(false, Ordering::Relaxed);
-            let mut snap = bridge.snapshot.lock().unwrap_or_else(|e| e.into_inner());
-            snap.connected = true;
-            snap.session_id = d
-                .get("session")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            snap.active_task.clear();
-            let (ph, lbl) = if snap.live_mic {
-                ("idle", "LISTENING".to_string())
-            } else {
-                ("paused", "PAUSED".to_string())
-            };
-            snap.phase = ph.into();
-            snap.status_label = lbl;
-            drop(snap);
-            emit_snapshot(app, bridge);
-        }
-        "live.state" => {
-            let on = d.get("on").and_then(Value::as_bool).unwrap_or(false);
-            bridge.live_mic_atomic.store(on, Ordering::Relaxed);
-            if !on {
-                bridge.tts.stop();
-            }
-            let mut snap = bridge.snapshot.lock().unwrap_or_else(|e| e.into_inner());
-            snap.live_mic = on;
-            if !on && (snap.phase == "idle" || snap.phase == "hearing") {
-                snap.phase = "paused".into();
-                snap.status_label = "PAUSED".into();
-            } else if on && snap.phase == "paused" {
-                snap.phase = "idle".into();
-                snap.status_label = "LISTENING".into();
-            }
-            drop(snap);
-            emit_snapshot(app, bridge);
-        }
-        "computer.label.updated" => {
-            let raw_lbl = d
-                .get("detail")
-                .and_then(Value::as_str)
-                .or_else(|| d.get("label").and_then(Value::as_str))
-                .unwrap_or("Listening");
-            let mut snap = bridge.snapshot.lock().unwrap_or_else(|e| e.into_inner());
-            let (ph, norm_lbl) = map_label_to_phase(raw_lbl, snap.live_mic);
-            bridge
-                .task_busy_atomic
-                .store(ph == "working" || ph == "thinking", Ordering::Relaxed);
-            snap.phase = ph.into();
-            snap.status_label = norm_lbl;
-            drop(snap);
-            emit_snapshot(app, bridge);
-        }
-        "live.activity" => {
-            let active = d.get("active").and_then(Value::as_bool).unwrap_or(false);
-            if active {
-                bridge.tts.stop();
-            }
-            let mut snap = bridge.snapshot.lock().unwrap_or_else(|e| e.into_inner());
-            if active {
-                snap.phase = "hearing".into();
-                snap.status_label = "HEARING".into();
-            } else if snap.phase == "hearing" {
-                snap.phase = if snap.live_mic { "idle".into() } else { "paused".into() };
-                snap.status_label = if snap.live_mic { "LISTENING".into() } else { "PAUSED".into() };
-            }
-            drop(snap);
-            emit_snapshot(app, bridge);
-        }
-        "live.transcript" => {
-            let txt = d.get("text").and_then(Value::as_str).unwrap_or("").trim();
-            let is_final = d.get("final").and_then(Value::as_bool).unwrap_or(false);
-            if !txt.is_empty() {
-                let mut snap = bridge.snapshot.lock().unwrap_or_else(|e| e.into_inner());
-                snap.transcript = txt.to_string();
-                snap.transcript_final = is_final;
-                if !is_final {
-                    snap.phase = "hearing".into();
-                    snap.status_label = "HEARING".into();
-                }
-                drop(snap);
-                emit_snapshot(app, bridge);
-            }
-        }
-        "say" => {
-            let txt = d.get("text").and_then(Value::as_str).unwrap_or("").trim();
-            if !txt.is_empty() {
-                {
-                    let mut snap = bridge.snapshot.lock().unwrap_or_else(|e| e.into_inner());
-                    snap.bubble_text = txt.to_string();
-                }
-                if !txt.starts_with("Opening ") {
-                    bridge.tts.speak(txt);
-                }
-                let _ = app.emit_to("island", "island://bubble", json!({ "text": txt, "kind": "reply" }));
-                emit_snapshot(app, bridge);
-            }
-        }
-        "error" => {
-            let msg = d.get("message").and_then(Value::as_str).unwrap_or("").trim();
-            if !msg.is_empty() {
-                {
-                    let mut snap = bridge.snapshot.lock().unwrap_or_else(|e| e.into_inner());
-                    snap.bubble_text = msg.to_string();
-                }
-                let _ = app.emit_to("island", "island://bubble", json!({ "text": msg, "kind": "error" }));
-                emit_snapshot(app, bridge);
-            }
-        }
-        "task.updated" | "task.outcome" => {
-            let tid = d
-                .get("task_id")
-                .and_then(|v| {
-                    v.as_str()
-                        .map(String::from)
-                        .or_else(|| v.as_i64().map(|n| n.to_string()))
-                })
-                .unwrap_or_default();
-            if !tid.is_empty() {
-                let title = d.get("title").and_then(Value::as_str).unwrap_or("").to_string();
-                let state = d.get("state").and_then(Value::as_str).unwrap_or("active").to_string();
-                let outcome = d.get("outcome").and_then(Value::as_str).unwrap_or("").to_string();
-                let note = d
-                    .get("notes")
-                    .and_then(Value::as_array)
-                    .and_then(|arr| arr.last())
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-
-                if let Some(existing) = task_ring.iter_mut().find(|t| t.task_id == tid) {
-                    if !title.is_empty() {
-                        existing.title = title;
-                    }
-                    existing.state = state.clone();
-                    if !outcome.is_empty() {
-                        existing.outcome = outcome;
-                    }
-                    if !note.is_empty() {
-                        existing.note = note;
-                    }
-                } else {
-                    if task_ring.len() >= 30 {
-                        task_ring.pop_back();
-                    }
-                    task_ring.push_front(TaskEntry {
-                        task_id: tid,
-                        title,
-                        state: state.clone(),
-                        outcome,
-                        note,
-                    });
-                }
-
-                let mut snap = bridge.snapshot.lock().unwrap_or_else(|e| e.into_inner());
-                snap.tasks = task_ring.iter().cloned().collect();
-                if let Some(active) = task_ring.iter().find(|t| t.state == "active") {
-                    bridge.task_busy_atomic.store(true, Ordering::Relaxed);
-                    snap.active_task = active.title.clone();
-                    snap.phase = "working".into();
-                    snap.status_label = "WORKING".into();
-                } else {
-                    bridge.task_busy_atomic.store(false, Ordering::Relaxed);
-                    snap.active_task.clear();
-                }
-                drop(snap);
-                emit_snapshot(app, bridge);
-            }
-        }
-        "ink.draw" => {
-            let _ = app.emit_to("overlay", "overlay://ink", d.clone());
-        }
-        "cursor.move" => {
-            let _ = app.emit_to("overlay", "overlay://cursor", d.clone());
-        }
-        "touch.ripple" => {
-            let _ = app.emit_to("overlay", "overlay://ripple", d.clone());
-        }
-        "media.frame.request" => {
-            let req_id = d
-                .get("request_id")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let sent = if let Some(ftx) = bridge.fresh_req_tx.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-                ftx.send(req_id.clone()).is_ok()
-            } else {
-                false
-            };
-            if !sent {
-                let _ = tx.send(WsOutPacket::Text(
-                    json!({
-                        "type": "media.frame.result",
-                        "data": { "request_id": req_id, "ok": false }
-                    })
-                    .to_string(),
-                ));
-            }
-        }
-        "computer.commands" => {
-            let batch_frame_seq = d
-                .get("frame_seq")
-                .and_then(Value::as_u64)
-                .map(|v| v as u32);
-            let cur_mode = bridge.current_snapshot().interaction_mode;
-            let force_dry = cur_mode != "drive";
-            let mut results = Vec::new();
-            if let Some(cmds) = d.get("cmds").and_then(Value::as_array) {
-                for item in cmds {
-                    let cid = item
-                        .get("cmd_id")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    let mut line = item
-                        .get("line")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    let is_dry = force_dry || item.get("mode").and_then(Value::as_str) == Some("dry-run");
-                    let item_frame_seq = item
-                        .get("frame_seq")
-                        .or_else(|| item.get("seq"))
-                        .and_then(Value::as_u64)
-                        .map(|v| v as u32)
-                        .or(batch_frame_seq);
-                    let frame_meta = bridge.lookup_frame_meta(item_frame_seq);
-                    let mapping = frame_meta
-                        .map(|m| m.mapping)
-                        .or_else(|| *bridge.latest_mapping.lock().unwrap_or_else(|e| e.into_inner()));
-
-                    let t0 = Instant::now();
-                    let mut blocked_reason: Option<String> = None;
-                    let cur_hwnd = foreground_window_hwnd();
-                    let latest_seq = bridge.latest_frame_seq.load(Ordering::Acquire);
-
-                    if !is_dry && is_stale_guarded_pointer_cmd(&line) {
-                        if let Err(stale_err) = check_stale_click(
-                            item_frame_seq,
-                            frame_meta,
-                            latest_seq,
-                            cur_hwnd,
-                            STALE_CLICK_MAX_AGE_MS,
-                            STALE_CLICK_MAX_SEQ_LAG,
-                        ) {
-                            blocked_reason = Some(stale_err);
-                        }
-                    }
-
-                    let mut target_xy = item.get("target").and_then(|tgt| {
-                        Some((tgt.get("x")?.as_f64()?, tgt.get("y")?.as_f64()?))
-                    }).or_else(|| {
-                        let mut parts = line.split_whitespace();
-                        let verb = parts.next()?.to_ascii_lowercase();
-                        if matches!(verb.as_str(), "click" | "double" | "double_click" | "right_click" | "move" | "hover" | "middle_click") {
-                            let x = parts.next()?.parse::<f64>().ok()?;
-                            let y = parts.next()?.parse::<f64>().ok()?;
-                            Some((x, y))
-                        } else {
-                            None
-                        }
-                    });
-
-                    let mut active_mapping = mapping;
-                    let mut rewrite_note: Option<String> = None;
-                    if blocked_reason.is_none() && !is_dry && is_stale_guarded_pointer_cmd(&line) {
-                        let latest_meta = bridge.latest_frame_meta();
-                        if let Err(region_err) = check_local_region_stale(
-                            frame_meta.as_ref(),
-                            latest_meta.as_ref(),
-                            target_xy,
-                        ) {
-                            blocked_reason = Some(region_err);
-                        }
-                    }
-
-                    if blocked_reason.is_none() {
-                        if let Some(map) = active_mapping {
-                            let ocr_cache = bridge.latest_ocr.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                            let first_try = rewrite_pointer_with_ocr(
-                                &line,
-                                target_xy,
-                                &ocr_cache,
-                                cur_hwnd,
-                                map,
-                                OCR_SNAP_MAX_DIST_PX,
-                            );
-                            match first_try {
-                                Ok(out) => {
-                                    line = out.line;
-                                    rewrite_note = out.note;
-                                    if out.target_xy.is_some() {
-                                        target_xy = out.target_xy;
-                                    }
-                                }
-                                Err(ocr_err) if line.trim().to_ascii_lowercase().starts_with("click_text ") => {
-                                    // Cache miss (e.g. context menu just opened): run one on-demand fresh capture + WinRT OCR
-                                    let (cap_mode, cap_disp, cap_edge, cap_qual) = {
-                                        let c = bridge.capture_cfg.lock().unwrap_or_else(|e| e.into_inner());
-                                        (c.mode.clone(), c.display, c.max_edge, c.jpeg_quality)
-                                    };
-                                    let fresh_ocr = tokio::task::spawn_blocking(move || {
-                                        let mut slot: Option<DxgiScreenCapturer> = None;
-                                        let fr = capture_screen_with_fallback(
-                                            &mut slot, &cap_mode, cap_disp, cap_edge, cap_qual,
-                                        )?;
-                                        let markers = if !fr.bgra_bytes.is_empty() {
-                                            extract_som_markers_from_bgra(
-                                                &fr.bgra_bytes,
-                                                fr.mapping.frame_w,
-                                                fr.mapping.frame_h,
-                                                48,
-                                            )
-                                        } else {
-                                            extract_som_markers_from_jpeg(&fr.jpeg_bytes, 48)
-                                        };
-                                        Ok::<(FrameMapping, [i16; GRID_W * GRID_H], Vec<OcrMarker>), String>((
-                                            fr.mapping,
-                                            fr.gray_grid,
-                                            markers,
-                                        ))
-                                    })
-                                    .await
-                                    .ok()
-                                    .and_then(Result::ok);
-
-                                    if let Some((fresh_map, fresh_grid, fresh_markers)) = fresh_ocr {
-                                        let next_seq = bridge.latest_frame_seq.load(Ordering::Acquire).wrapping_add(1).max(1);
-                                        let fresh_meta = bridge.record_captured_frame(next_seq, fresh_map, Some(fresh_grid));
-                                        let fresh_cache = OcrAnchorCache {
-                                            seq: fresh_meta.seq,
-                                            fg_hwnd: fresh_meta.fg_hwnd,
-                                            frame_w: fresh_map.frame_w,
-                                            frame_h: fresh_map.frame_h,
-                                            markers: fresh_markers,
-                                        };
-                                        *bridge.latest_ocr.lock().unwrap_or_else(|e| e.into_inner()) = fresh_cache.clone();
-                                        active_mapping = Some(fresh_map);
-                                        match rewrite_pointer_with_ocr(
-                                            &line,
-                                            target_xy,
-                                            &fresh_cache,
-                                            fresh_meta.fg_hwnd,
-                                            fresh_map,
-                                            OCR_SNAP_MAX_DIST_PX,
-                                        ) {
-                                            Ok(out) => {
-                                                line = out.line;
-                                                rewrite_note = out.note;
-                                                if out.target_xy.is_some() {
-                                                    target_xy = out.target_xy;
-                                                }
-                                            }
-                                            Err(retry_err) => {
-                                                blocked_reason = Some(retry_err);
-                                            }
-                                        }
-                                    } else {
-                                        blocked_reason = Some(ocr_err);
-                                    }
-                                }
-                                Err(ocr_err) => {
-                                    blocked_reason = Some(ocr_err);
-                                }
-                            }
-                        }
-                    }
-
-                    if blocked_reason.is_none() {
-                        if let (Some(map), Some((tx_px, ty_px))) = (active_mapping, target_xy) {
-                            let nx = (tx_px / (map.frame_w.max(1) as f64)).clamp(0.0, 1.0);
-                            let ny = (ty_px / (map.frame_h.max(1) as f64)).clamp(0.0, 1.0);
-                            let verb_head = line.split_whitespace().next().unwrap_or("move");
-                            let _ = app.emit_to(
-                                "overlay",
-                                "overlay://cursor",
-                                json!({ "nx": nx, "ny": ny, "verb": verb_head }),
-                            );
-                            if (is_dry || bridge.current_snapshot().confirm_high_risk)
-                                && matches!(verb_head, "click" | "double" | "double_click" | "right_click")
-                            {
-                                let _ = app.emit_to(
-                                    "overlay",
-                                    "overlay://preview-click",
-                                    json!({
-                                        "nx": nx,
-                                        "ny": ny,
-                                        "verb": verb_head,
-                                        "preview_ms": 250
-                                    }),
-                                );
-                            }
-                        }
-                    }
-                    if blocked_reason.is_none() && !is_dry && bridge.current_snapshot().confirm_high_risk {
-                        let fg_title = foreground_window_title();
-                        if let Some((risk_title, risk_detail)) = assess_command_risk(&line, &fg_title) {
-                            let seq = bridge.confirm_seq.fetch_add(1, Ordering::Relaxed);
-                            let confirm_id = format!("cfm_{seq}");
-                            let (c_tx, c_rx) = oneshot::channel::<bool>();
-                            bridge
-                                .pending_confirms
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .insert(confirm_id.clone(), c_tx);
-
-                            let _ = app.emit_to(
-                                "island",
-                                "island://confirm-request",
-                                json!({
-                                    "confirm_id": confirm_id,
-                                    "title": risk_title,
-                                    "detail": risk_detail,
-                                    "command": line,
-                                    "window_title": fg_title,
-                                    "timeout_secs": 15
-                                }),
-                            );
-
-                            let approved = match tokio::time::timeout(Duration::from_secs(15), c_rx).await {
-                                Ok(Ok(val)) => val,
-                                _ => {
-                                    bridge.pending_confirms.lock().unwrap_or_else(|e| e.into_inner()).remove(&confirm_id);
-                                    false
-                                }
-                            };
-                            let _ = app.emit_to(
-                                "island",
-                                "island://confirm-clear",
-                                json!({ "confirm_id": confirm_id }),
-                            );
-                            if !approved {
-                                blocked_reason = Some(format!(
-                                    "高危操作已取消（{risk_title}）：用户拒绝或确认超时"
-                                ));
-                            }
-                        }
-                    }
-
-                    let is_right_click_cmd = {
-                        let low = line.trim().to_ascii_lowercase();
-                        low.starts_with("right_click ")
-                            || (low.starts_with("click ") && low.split_whitespace().nth(3) == Some("right"))
-                    };
-                    let req_rev = item.get("revision").and_then(Value::as_u64);
-                    let req_gen = item
-                        .get("intent_generation")
-                        .or_else(|| item.get("generation"))
-                        .and_then(Value::as_u64);
-                    let req_takeover_epoch = item.get("takeover_epoch").and_then(Value::as_u64);
-                    if blocked_reason.is_none() && !is_dry {
-                        if let Err(gate_err) = validate_dispatch_gates(
-                            req_rev,
-                            req_gen,
-                            req_takeover_epoch,
-                            crate::rust_brain::global_revision_controller(),
-                            crate::win_input::current_takeover_epoch(),
-                            crate::win_input::needs_reobserve(),
-                            current_input_state(),
-                        ) {
-                            blocked_reason = Some(gate_err);
-                        }
-                    }
-
-                    let exec_res = if let Some(reason) = blocked_reason {
-                        Err(reason)
-                    } else {
-                        // Single DesktopInputLock RAII guard with double-check inside lock
-                        let _input_lease = bridge.desktop_input_lock.lock().await;
-                        if !is_dry {
-                            if let Err(gate_err) = validate_dispatch_gates(
-                                req_rev,
-                                req_gen,
-                                req_takeover_epoch,
-                                crate::rust_brain::global_revision_controller(),
-                                crate::win_input::current_takeover_epoch(),
-                                crate::win_input::needs_reobserve(),
-                                current_input_state(),
-                            ) {
-                                Err(format!("{gate_err} (inside lock)"))
-                            } else {
-                                tokio::task::spawn_blocking(move || {
-                                    let res = execute_wire_command(&line, active_mapping, false);
-                                    let _ = release_all_inputs_and_verify();
-                                    res
-                                })
-                                .await
-                                .unwrap_or_else(|e| Err(format!("join error: {e}")))
-                            }
-                        } else {
-                            tokio::task::spawn_blocking(move || execute_wire_command(&line, active_mapping, true))
-                                .await
-                                .unwrap_or_else(|e| Err(format!("join error: {e}")))
-                        }
-                    };
-                    let exec_ms = (t0.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
-
-                    match exec_res {
-                        Ok(()) => {
-                            if !is_dry && is_right_click_cmd {
-                                let b_refresh = bridge.clone();
-                                tokio::spawn(async move {
-                                    tokio::time::sleep(Duration::from_millis(140)).await;
-                                    if let Some(ftx) = b_refresh.fresh_req_tx.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-                                        let _ = ftx.send("auto_post_right_click".to_string());
-                                    }
-                                });
-                            }
-                            let mut entry = json!({
-                                "cmd_id": cid,
-                                "ok": true,
-                                "error": Value::Null,
-                                "exec_ms": exec_ms
-                            });
-                            if let Some(note) = rewrite_note {
-                                entry["note"] = Value::String(note);
-                            }
-                            results.push(entry);
-                        }
-                        Err(err_msg) => {
-                            if err_msg.contains("Windows UIPI") {
-                                let _ = app.emit_to(
-                                    "island",
-                                    "island://bubble",
-                                    json!({
-                                        "text": "目标窗口为管理员权限 (Windows UIPI 拦截)，可在设置面板点击「管理员重启」接管。",
-                                        "kind": "error"
-                                    }),
-                                );
-                            }
-                            results.push(json!({
-                                "cmd_id": cid,
-                                "ok": false,
-                                "error": err_msg,
-                                "exec_ms": exec_ms
-                            }));
-                        }
-                    }
-                }
-            }
-            let _ = tx.send(WsOutPacket::Text(
-                json!({
-                    "type": "computer.command.results",
-                    "data": { "results": results }
-                })
-                .to_string(),
-            ));
-        }
-        _ => {}
-    }
-}
-
+#[allow(dead_code)]
 pub fn validate_dispatch_gates(
     req_rev: Option<u64>,
     req_gen: Option<u64>,
@@ -2121,18 +1259,7 @@ fn is_explorer_window(title: &str, lower: &str) -> bool {
     title.contains("文件资源管理器") || lower.contains("explorer")
 }
 
-pub fn is_stale_guarded_pointer_cmd(line: &str) -> bool {
-    let verb = line
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    matches!(
-        verb.as_str(),
-        "click" | "double" | "double_click" | "right_click" | "drag" | "click_text"
-    )
-}
-
+#[allow(dead_code)]
 pub fn check_stale_click(
     frame_seq: Option<u32>,
     meta: Option<FrameSnapshotMeta>,
@@ -2182,6 +1309,7 @@ pub fn check_stale_click(
 /// Pre-click ±60×±40 local visual verification: if a newer frame arrived after the model's
 /// reference frame and the local area around `target_xy` changed by >= 15%, block the stale click
 /// (e.g. a WeChat context menu vanished or a list scrolled inside the same HWND).
+#[allow(dead_code)]
 pub fn check_local_region_stale(
     req_meta: Option<&FrameSnapshotMeta>,
     latest_meta: Option<&FrameSnapshotMeta>,
@@ -2214,6 +1342,7 @@ pub fn check_local_region_stale(
     Ok(())
 }
 
+#[allow(dead_code)]
 pub fn rewrite_pointer_with_ocr(
     line: &str,
     target_xy: Option<(f64, f64)>,

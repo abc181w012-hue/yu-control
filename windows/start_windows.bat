@@ -6,8 +6,6 @@ if exist "%ISLAND_EXE%" (
     start "" "%ISLAND_EXE%" %*
     exit /b 0
 )
-if exist ".venv\Scripts\pythonw.exe" (
-    start "" ".venv\Scripts\pythonw.exe" "windows\launch_miniskydive.py" %*
-) else (
-    python "windows\launch_miniskydive.py" %*
-)
+echo [yu-control] Release binary not found: %ISLAND_EXE%
+echo Build first with: cargo build --release --manifest-path windows\yu-island\Cargo.toml
+exit /b 1

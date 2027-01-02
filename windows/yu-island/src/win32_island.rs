@@ -439,10 +439,16 @@ pub fn spawn_hit_test_and_hotkey_workers(
             ];
             let mut last_esc_down = false;
             let mut last_esc_at: Option<Instant> = None;
+            let mut cached_scale = window_dpi_scale(island_hwnd);
+            let mut last_dpi_refresh = Instant::now();
+            let mut next_sleep_ms: u64 = 16;
 
             loop {
-                thread::sleep(Duration::from_millis(16));
+                thread::sleep(Duration::from_millis(next_sleep_ms));
                 unsafe {
+                    if win32_ffi::IsWindow(hwnd.0) == 0 {
+                        break;
+                    }
                     // Double-Esc physical emergency stop detector
                     let esc_down = ((GetAsyncKeyState(0x1B) as u16) & 0x8000) != 0;
                     if esc_down && !last_esc_down {
@@ -465,7 +471,11 @@ pub fn spawn_hit_test_and_hotkey_workers(
                     if GetCursorPos(&mut pt).is_err() || GetWindowRect(hwnd, &mut rc).is_err() {
                         continue;
                     }
-                    let scale = window_dpi_scale(island_hwnd);
+                    if last_dpi_refresh.elapsed() >= Duration::from_millis(500) {
+                        cached_scale = window_dpi_scale(island_hwnd);
+                        last_dpi_refresh = Instant::now();
+                    }
+                    let scale = cached_scale;
                     let win_w = (rc.right - rc.left).max(1);
                     let cap_w = ((hb.width_logical.load(Ordering::Relaxed) as f64) * scale).round() as i32;
                     let cap_h = ((hb.height_logical.load(Ordering::Relaxed) as f64) * scale).round() as i32;
@@ -547,39 +557,58 @@ pub fn spawn_hit_test_and_hotkey_workers(
                             on_user_takeover("鼠标点击");
                         }
                     }
-                    // Instant user takeover: physical keyboard press while AI is executing (excluding Alt+Space & media keys)
-                    let alt_down = ((GetAsyncKeyState(0x12) as u16) & 0x8000) != 0;
-                    let mut kbd_takeover_vk: Option<u16> = None;
-                    for &vk in TAKEOVER_KBD_VKS {
-                        let down = ((GetAsyncKeyState(vk) as u16) & 0x8000) != 0;
-                        let edge = down && !prev_kbd_down[vk as usize];
-                        prev_kbd_down[vk as usize] = down;
-                        if edge && !(vk == 0x20 && alt_down) {
-                            kbd_takeover_vk = Some(vk as u16);
-                        }
-                    }
-                    if let Some(vk) = kbd_takeover_vk {
-                        if crate::win_input::evaluate_physical_takeover(
-                            crate::win_input::TakeoverTouch::Key,
-                            vk,
-                            0,
-                            ai_busy_injecting,
-                            false,
-                            busy_now,
-                        )
-                        .is_some()
-                        {
-                            let _ = crate::win_input::trigger_human_takeover("键盘按键");
-                            let cooled = last_takeover_at
-                                .is_none_or(|t| t.elapsed() >= Duration::from_millis(800));
-                            if cooled {
-                                last_takeover_at = Some(Instant::now());
-                                on_user_takeover("键盘按键");
+                    // 仅在 AI 有活跃任务时轮询 60 个接管虚拟键，空闲态每秒节省 ~3750 次系统调用
+                    if busy_now {
+                        let alt_down = ((GetAsyncKeyState(0x12) as u16) & 0x8000) != 0;
+                        let mut kbd_takeover_vk: Option<u16> = None;
+                        for &vk in TAKEOVER_KBD_VKS {
+                            let down = ((GetAsyncKeyState(vk) as u16) & 0x8000) != 0;
+                            let edge = down && !prev_kbd_down[vk as usize];
+                            prev_kbd_down[vk as usize] = down;
+                            if edge && !(vk == 0x20 && alt_down) {
+                                kbd_takeover_vk = Some(vk as u16);
                             }
                         }
+                        if let Some(vk) = kbd_takeover_vk {
+                            if crate::win_input::evaluate_physical_takeover(
+                                crate::win_input::TakeoverTouch::Key,
+                                vk,
+                                0,
+                                ai_busy_injecting,
+                                false,
+                                busy_now,
+                            )
+                            .is_some()
+                            {
+                                let _ = crate::win_input::trigger_human_takeover("键盘按键");
+                                let cooled = last_takeover_at
+                                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(800));
+                                if cooled {
+                                    last_takeover_at = Some(Instant::now());
+                                    on_user_takeover("键盘按键");
+                                }
+                            }
+                        }
+                    } else {
+                        prev_kbd_down.fill(false);
                     }
                     mouse_down_prev = lbutton_down;
                     rbutton_down_prev = rbutton_down;
+
+                    let near_island = pt.x >= (box_left - 120)
+                        && pt.x <= (box_right + 120)
+                        && pt.y >= (box_top - 80)
+                        && pt.y <= (box_bottom + 120);
+                    next_sleep_ms = if busy_now
+                        || inside
+                        || near_island
+                        || hb.pinned_open.load(Ordering::Relaxed)
+                        || last_esc_at.is_some_and(|t| t.elapsed() < Duration::from_millis(450))
+                    {
+                        16
+                    } else {
+                        48
+                    };
                 }
             }
         })

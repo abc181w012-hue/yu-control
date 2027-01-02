@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -14,7 +14,7 @@ use crate::cad_draw_engine::{
     parse_svg_to_strokes, render_svg_preview_jpg, save_svg_artifact, validate_svg_quality,
     write_blueprint_to_dxf,
 };
-use crate::dxgi_capture::{capture_screen_with_fallback, DxgiScreenCapturer};
+use crate::dxgi_capture::capture_screen_shared;
 use crate::fast_engine::{
     discover_local_reflex_endpoint, global_session_preparer, shared_llm_http_client,
     should_use_text_only_planning, try_local_reflex_action,
@@ -23,18 +23,22 @@ use crate::llm_client::{
     direct_specialist_completion, discover_local_specialist_config, stream_text_only_actions,
     stream_vision_actions, DirectLlmConfig, SpecialistKind,
 };
-use crate::macro_engine::{default_macros_path, record_macro_success};
+use crate::macro_engine::{
+    default_macros_path, match_local_macro, record_macro_failure, record_macro_success,
+};
 use crate::memory_store::{default_memory_path, search_memory};
 use crate::office_engine::generate_office_artifact;
 use crate::ort_engine::{RustDinov2Verifier, RustLatentPredictor};
 use crate::session_bridge::{assess_command_risk, SessionBridge};
 use crate::task_cache::{default_task_cache_path, global_task_cache, resolve_cached_anchor};
-use crate::win32_island::{foreground_window_hwnd, foreground_window_title};
-use crate::win_input::{execute_wire_command, release_all_modifiers};
+use crate::win32_island::{
+    foreground_window_hwnd, foreground_window_title, virtual_screen_physical_bounds,
+};
+use crate::win_input::{execute_wire_command, release_all_modifiers, FrameMapping};
 use crate::win_uia::{
     capture_foreground_uia_anchors_cached, capture_window_identity,
     format_uia_context_with_diff, has_meaningful_uia_change, invalidate_uia_cache,
-    verify_window_identity,
+    verify_window_identity, UiaElementAnchor,
 };
 use crate::winrt_ocr::{
     extract_som_markers_from_bgra, extract_som_markers_from_jpeg, format_som_context,
@@ -272,8 +276,8 @@ pub fn authorize_retry_attempt(
     Ok(())
 }
 
-/// Route heavy production / specialist / MCP / deep codebase tasks to Python Sidecar,
-/// while keeping everyday desktop control on the fast pure-Rust engine.
+/// Classify heavy production / specialist / MCP / deep codebase tasks vs everyday desktop control.
+#[allow(dead_code)]
 pub fn should_delegate_to_python_sidecar(goal: &str) -> bool {
     let trimmed = goal.trim();
     if trimmed.is_empty() {
@@ -696,6 +700,26 @@ pub fn classify_courtesy_utterance(text: &str) -> UtteranceCourtesyClass {
     UtteranceCourtesyClass::NormalCommand(trimmed.to_string())
 }
 
+fn contains_ascii_word(hay_lower: &str, word: &str) -> bool {
+    let bytes = hay_lower.as_bytes();
+    let wbytes = word.as_bytes();
+    if wbytes.is_empty() || bytes.len() < wbytes.len() {
+        return false;
+    }
+    let mut start = 0usize;
+    while let Some(rel) = hay_lower[start..].find(word) {
+        let idx = start + rel;
+        let end = idx + wbytes.len();
+        let prev_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric();
+        let next_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if prev_ok && next_ok {
+            return true;
+        }
+        start = idx + 1;
+    }
+    false
+}
+
 /// Only reversible / non-destructive preparation verbs may fire during partial speech.
 /// Explicitly blocks send, delete, pay, overwrite, and submit/commit/publish intents.
 pub fn is_safe_partial_wire_cmd(line: &str) -> bool {
@@ -704,19 +728,27 @@ pub fn is_safe_partial_wire_cmd(line: &str) -> bool {
         return false;
     }
     let low = trimmed.to_ascii_lowercase();
-    const FORBIDDEN_PARTIAL_KEYWORDS: &[&str] = &[
-        "send", "发送", "delete", "del ", "删除", "remove", "rm ", "pay", "checkout", "支付",
-        "付款", "overwrite", "replace", "覆盖", "submit", "commit", "push", "publish", "提交",
-        "发布", "alt+f4", "ctrl+w", "enter", "return",
-    ];
-    if FORBIDDEN_PARTIAL_KEYWORDS.iter().any(|kw| low.contains(kw)) {
-        return false;
-    }
     let verb = low.split_whitespace().next().unwrap_or("");
-    matches!(
+    if !matches!(
         verb,
         "open_app" | "open_url" | "scroll" | "move" | "focus" | "draw" | "highlight" | "clear"
-    )
+    ) {
+        return false;
+    }
+    const FORBIDDEN_EN_WORDS: &[&str] = &[
+        "send", "delete", "del", "remove", "rm", "pay", "checkout", "overwrite", "replace",
+        "submit", "commit", "push", "publish",
+    ];
+    if FORBIDDEN_EN_WORDS
+        .iter()
+        .any(|w| contains_ascii_word(&low, w))
+    {
+        return false;
+    }
+    const FORBIDDEN_ZH_SUBSTRS: &[&str] = &[
+        "发送", "删除", "支付", "付款", "覆盖", "提交", "发布",
+    ];
+    !FORBIDDEN_ZH_SUBSTRS.iter().any(|kw| trimmed.contains(kw))
 }
 
 /// Allowlisted typed local operations for zero-model Fast Path (never builds shell strings).
@@ -825,6 +857,323 @@ pub fn route_typed_local_fast_path(
     }
 }
 
+static SHARED_DINOV2_VERIFIER: OnceLock<Mutex<RustDinov2Verifier>> = OnceLock::new();
+static SHARED_LATENT_PREDICTOR: OnceLock<Mutex<RustLatentPredictor>> = OnceLock::new();
+
+fn shared_dinov2_verifier() -> &'static Mutex<RustDinov2Verifier> {
+    SHARED_DINOV2_VERIFIER.get_or_init(|| Mutex::new(RustDinov2Verifier::new(None, 60, 0.06)))
+}
+
+fn shared_latent_predictor() -> &'static Mutex<RustLatentPredictor> {
+    SHARED_LATENT_PREDICTOR.get_or_init(|| Mutex::new(RustLatentPredictor::new(None, 0.03)))
+}
+
+pub fn unload_shared_onnx_caches() {
+    if let Ok(mut v) = shared_dinov2_verifier().lock() {
+        v.unload();
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DirectUiaIntent {
+    Click {
+        raw_target: String,
+        core_target: String,
+        role_hint: Option<&'static str>,
+    },
+    DoubleClick {
+        raw_target: String,
+        core_target: String,
+    },
+    RightClick {
+        raw_target: String,
+        core_target: String,
+    },
+    TypeInto {
+        raw_target: String,
+        core_target: String,
+        text: String,
+    },
+}
+
+fn clean_uia_phrase(raw: &str) -> String {
+    raw.trim()
+        .trim_matches(|c: char| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '"' | '\'' | '“' | '”' | '‘' | '’' | '「' | '」' | '『' | '』' | '。' | '！'
+                        | '!' | '.' | '，' | ','
+                )
+        })
+        .trim()
+        .to_string()
+}
+
+fn split_target_and_role_hint(raw: &str) -> Option<(String, String, Option<&'static str>)> {
+    let cleaned = clean_uia_phrase(raw);
+    if cleaned.is_empty() {
+        return None;
+    }
+    let suffixes: &[(&str, &'static str, Option<&str>)] = &[
+        ("按钮", "Button", None),
+        (" button", "Button", None),
+        ("输入框", "Edit", None),
+        ("文本框", "Edit", None),
+        ("编辑框", "Edit", None),
+        ("搜索框", "Edit", Some("框")),
+        ("查找框", "Edit", Some("框")),
+        ("密码框", "Edit", Some("框")),
+        ("地址栏", "Edit", Some("栏")),
+        ("选项卡", "TabItem", None),
+        ("标签页", "TabItem", None),
+        ("菜单项", "MenuItem", None),
+        ("菜单", "MenuItem", None),
+        ("复选框", "CheckBox", None),
+        ("勾选框", "CheckBox", None),
+        ("超链接", "Hyperlink", None),
+        ("链接", "Hyperlink", None),
+    ];
+    let low = cleaned.to_lowercase();
+    for &(sfx, role, trim_tail_opt) in suffixes {
+        if let Some(tail) = trim_tail_opt {
+            if low.ends_with(sfx) && cleaned.len() > tail.len() {
+                let stem = clean_uia_phrase(&cleaned[..cleaned.len() - tail.len()]);
+                if !stem.is_empty() {
+                    return Some((cleaned, stem, Some(role)));
+                }
+            }
+        } else if low.ends_with(sfx) && cleaned.len() > sfx.len() {
+            let stem = clean_uia_phrase(&cleaned[..cleaned.len() - sfx.len()]);
+            if !stem.is_empty() {
+                return Some((cleaned, stem, Some(role)));
+            }
+        }
+    }
+    Some((cleaned.clone(), cleaned, None))
+}
+
+fn strip_win32_mnemonic(name: &str) -> String {
+    let trimmed = name.trim();
+    for open in ["(&", "（&"] {
+        if let Some(idx) = trimmed.rfind(open) {
+            if trimmed.ends_with(')') || trimmed.ends_with('）') {
+                return trimmed[..idx].trim().to_string();
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+pub fn parse_direct_uia_intent(goal: &str) -> Option<DirectUiaIntent> {
+    let body = match classify_courtesy_utterance(goal) {
+        UtteranceCourtesyClass::PureCourtesy => return None,
+        UtteranceCourtesyClass::CommandWithCourtesyPrefix(cmd) => cmd,
+        UtteranceCourtesyClass::NormalCommand(cmd) => cmd,
+    };
+    let s = body.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let low = s.to_lowercase();
+    const COMPOUND_MARKERS: &[&str] = &[
+        "然后", "接着", "并且", "同时", "再点", "再输", "再打", "再按", "如果", "否则", "总结",
+        "分析", "为什么", "怎么", "什么", "哪里", "翻译", "画一", "画个", "生成", "制作", "写一",
+        " then ", " and ",
+    ];
+    if COMPOUND_MARKERS.iter().any(|m| low.contains(m)) {
+        return None;
+    }
+
+    // 识别“在 <目标> [里/中/内] 输入 <内容>”
+    for pfx in ["在", "向", "往"] {
+        if let Some(rest) = s.strip_prefix(pfx) {
+            for sep in ["里输入", "中输入", "内输入", "输入"] {
+                if let Some(pos) = rest.find(sep) {
+                    let target_part = &rest[..pos];
+                    let text_part = clean_uia_phrase(&rest[pos + sep.len()..]);
+                    if !text_part.is_empty() {
+                        if let Some((raw_t, core_t, _)) = split_target_and_role_hint(target_part) {
+                            return Some(DirectUiaIntent::TypeInto {
+                                raw_target: raw_t,
+                                core_target: core_t,
+                                text: text_part,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for pfx in ["双击一下", "双击"] {
+        if let Some(rest) = s.strip_prefix(pfx) {
+            let (raw_t, core_t, _) = split_target_and_role_hint(rest)?;
+            return Some(DirectUiaIntent::DoubleClick {
+                raw_target: raw_t,
+                core_target: core_t,
+            });
+        }
+    }
+    for pfx in ["double click ", "double-click "] {
+        if low.starts_with(pfx) {
+            let (raw_t, core_t, _) = split_target_and_role_hint(&s[pfx.len()..])?;
+            return Some(DirectUiaIntent::DoubleClick {
+                raw_target: raw_t,
+                core_target: core_t,
+            });
+        }
+    }
+
+    for pfx in ["右键点击", "右键单击", "右键"] {
+        if let Some(rest) = s.strip_prefix(pfx) {
+            let (raw_t, core_t, _) = split_target_and_role_hint(rest)?;
+            return Some(DirectUiaIntent::RightClick {
+                raw_target: raw_t,
+                core_target: core_t,
+            });
+        }
+    }
+    for pfx in ["right click ", "right-click "] {
+        if low.starts_with(pfx) {
+            let (raw_t, core_t, _) = split_target_and_role_hint(&s[pfx.len()..])?;
+            return Some(DirectUiaIntent::RightClick {
+                raw_target: raw_t,
+                core_target: core_t,
+            });
+        }
+    }
+
+    for pfx in ["点击一下", "点一下", "点击", "点开", "单击", "按一下", "切换到"] {
+        if let Some(rest) = s.strip_prefix(pfx) {
+            let (raw_t, core_t, role_hint) = split_target_and_role_hint(rest)?;
+            return Some(DirectUiaIntent::Click {
+                raw_target: raw_t,
+                core_target: core_t,
+                role_hint,
+            });
+        }
+    }
+    if low.starts_with("click ") {
+        let (raw_t, core_t, role_hint) = split_target_and_role_hint(&s[6..])?;
+        return Some(DirectUiaIntent::Click {
+            raw_target: raw_t,
+            core_target: core_t,
+            role_hint,
+        });
+    }
+
+    None
+}
+
+pub fn resolve_unambiguous_uia_direct_wires(
+    intent: &DirectUiaIntent,
+    anchors: &[UiaElementAnchor],
+) -> Option<(Vec<String>, UiaElementAnchor)> {
+    if anchors.is_empty() {
+        return None;
+    }
+    let (raw_t, core_t, role_pref, is_type) = match intent {
+        DirectUiaIntent::Click {
+            raw_target,
+            core_target,
+            role_hint,
+        } => (raw_target.as_str(), core_target.as_str(), *role_hint, false),
+        DirectUiaIntent::DoubleClick {
+            raw_target,
+            core_target,
+        } => (raw_target.as_str(), core_target.as_str(), None, false),
+        DirectUiaIntent::RightClick {
+            raw_target,
+            core_target,
+        } => (raw_target.as_str(), core_target.as_str(), None, false),
+        DirectUiaIntent::TypeInto {
+            raw_target,
+            core_target,
+            ..
+        } => (raw_target.as_str(), core_target.as_str(), Some("Edit"), true),
+    };
+
+    let raw_low = raw_t.to_lowercase();
+    let core_low = core_t.to_lowercase();
+    let core_chars = core_low.chars().count();
+    if core_chars == 0 {
+        return None;
+    }
+
+    let mut scored: Vec<(u32, usize)> = Vec::new();
+    for (idx, a) in anchors.iter().enumerate() {
+        let name_clean = clean_uia_phrase(&a.name).to_lowercase();
+        let name_no_mnem = strip_win32_mnemonic(&name_clean);
+        if name_clean.is_empty() {
+            if is_type && a.role == "Edit" && matches!(core_low.as_str(), "输入框" | "文本框" | "编辑框") {
+                scored.push((92, idx));
+            }
+            continue;
+        }
+        if is_type && !matches!(a.role, "Edit" | "ComboBox") && name_clean != raw_low && name_no_mnem != core_low {
+            continue;
+        }
+        let role_bonus = if role_pref == Some(a.role) || (is_type && matches!(a.role, "Edit" | "ComboBox")) {
+            5
+        } else {
+            0
+        };
+        let name_chars = name_no_mnem.chars().count();
+        let base_score = if name_clean == raw_low
+            || name_clean == core_low
+            || name_no_mnem == raw_low
+            || name_no_mnem == core_low
+        {
+            100
+        } else if core_chars >= 2
+            && name_chars <= core_chars * 3 + 4
+            && (name_no_mnem.starts_with(&core_low) || name_no_mnem.ends_with(&core_low))
+        {
+            88
+        } else {
+            0
+        };
+        if base_score > 0 {
+            scored.push((base_score + role_bonus, idx));
+        }
+    }
+
+    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    let &(best_score, best_idx) = scored.first()?;
+    if best_score < 88 {
+        return None;
+    }
+    let best_anchor = &anchors[best_idx];
+    // 唯一性消歧：若最高分档存在另一个空间分离 (>24px) 的候选控件，放弃直达交由视觉大模型消歧
+    for &(sc, idx) in scored.iter().skip(1) {
+        if sc + 3 >= best_score {
+            let other = &anchors[idx];
+            if (other.cx - best_anchor.cx).abs() + (other.cy - best_anchor.cy).abs() > 24 {
+                return None;
+            }
+        }
+    }
+
+    let wires = match intent {
+        DirectUiaIntent::Click { .. } => vec![format!("click {} {}", best_anchor.cx, best_anchor.cy)],
+        DirectUiaIntent::DoubleClick { .. } => {
+            vec![format!("double_click {} {}", best_anchor.cx, best_anchor.cy)]
+        }
+        DirectUiaIntent::RightClick { .. } => {
+            vec![format!("right_click {} {}", best_anchor.cx, best_anchor.cy)]
+        }
+        DirectUiaIntent::TypeInto { text, .. } => {
+            let quoted = serde_json::to_string(text).unwrap_or_else(|_| format!("\"{text}\""));
+            vec![
+                format!("click {} {}", best_anchor.cx, best_anchor.cy),
+                format!("type {quoted}"),
+            ]
+        }
+    };
+    Some((wires, best_anchor.clone()))
+}
+
 pub async fn run_standalone_rust_partial_goal(
     app: AppHandle,
     bridge: Arc<SessionBridge>,
@@ -855,8 +1204,7 @@ pub async fn run_standalone_rust_partial_goal(
         (c.mode.clone(), c.display, c.max_edge.min(800), c.jpeg_quality.min(45))
     };
     let frame = tokio::task::spawn_blocking(move || {
-        let mut slot: Option<DxgiScreenCapturer> = None;
-        capture_screen_with_fallback(&mut slot, &cap_mode, cap_disp, cap_edge, cap_qual)
+        capture_screen_shared(&cap_mode, cap_disp, cap_edge, cap_qual)
     })
     .await
     .map_err(|e| format!("Capture join error: {e}"))??;
@@ -940,19 +1288,19 @@ pub async fn run_standalone_rust_partial_goal(
     Ok(newly_executed)
 }
 
-pub async fn run_standalone_rust_goal(
+pub async fn run_native_rust_goal(
     app: AppHandle,
     bridge: Arc<SessionBridge>,
-    cfg: DirectLlmConfig,
+    cfg_opt: Option<DirectLlmConfig>,
     goal: String,
 ) -> Result<(), String> {
-    run_standalone_rust_goal_with_prior(app, bridge, cfg, goal, Vec::new()).await
+    run_native_rust_goal_with_prior(app, bridge, cfg_opt, goal, Vec::new()).await
 }
 
-pub async fn run_standalone_rust_goal_with_prior(
+pub async fn run_native_rust_goal_with_prior(
     app: AppHandle,
     bridge: Arc<SessionBridge>,
-    cfg: DirectLlmConfig,
+    cfg_opt: Option<DirectLlmConfig>,
     goal: String,
     prior_executed: Vec<String>,
 ) -> Result<(), String> {
@@ -973,11 +1321,13 @@ pub async fn run_standalone_rust_goal_with_prior(
         match local_op {
             TypedLocalOp::CancelActiveTask => {
                 let _ = ctrl.cancel_active_task();
+                let _ = bridge.stop_active();
                 let _ = app.emit_to(
                     "island",
                     "island://bubble",
-                    json!({ "text": "已停止当前任务", "kind": "reply" }),
+                    json!({ "text": "极速停止：已取消当前任务", "kind": "reply" }),
                 );
+                let _ = app.emit_to("island", "island://state", bridge.current_snapshot());
                 return Ok(());
             }
             TypedLocalOp::PauseActiveTask => {
@@ -985,8 +1335,9 @@ pub async fn run_standalone_rust_goal_with_prior(
                 let _ = app.emit_to(
                     "island",
                     "island://bubble",
-                    json!({ "text": "已暂停当前任务", "kind": "reply" }),
+                    json!({ "text": "极速暂停：当前任务已挂起", "kind": "reply" }),
                 );
+                let _ = app.emit_to("island", "island://state", bridge.current_snapshot());
                 return Ok(());
             }
             other => {
@@ -1019,11 +1370,17 @@ pub async fn run_standalone_rust_goal_with_prior(
                         .await
                         .unwrap_or_else(|e| Err(format!("fast path join error: {e}")));
                         if res.is_ok() {
+                            let label = if is_dry {
+                                format!("极速预览（指引模式）：{wire_cmd}")
+                            } else {
+                                format!("极速执行：{wire_cmd}")
+                            };
                             let _ = app.emit_to(
                                 "island",
                                 "island://bubble",
-                                json!({ "text": format!("极速执行：{wire_cmd}"), "kind": "reply" }),
+                                json!({ "text": label, "kind": "reply" }),
                             );
+                            let _ = app.emit_to("island", "island://state", bridge.current_snapshot());
                             return Ok(());
                         }
                     }
@@ -1031,6 +1388,223 @@ pub async fn run_standalone_rust_goal_with_prior(
             }
         }
     }
+
+    // 纯 Rust 本地 Macro 快路径（语音与文本共享，仅 drive 模式且无高危动作时毫秒级回放）
+    let snap_pre = bridge.current_snapshot();
+    if prior_executed.is_empty()
+        && snap_pre.interaction_mode == "drive"
+        && !crate::win_input::needs_reobserve()
+    {
+        let macros_path = default_macros_path();
+        if let Some(entry) = match_local_macro(&macros_path, &goal, 2) {
+            let fg_title = foreground_window_title();
+            let has_risk = snap_pre.confirm_high_risk
+                && entry
+                    .actions
+                    .iter()
+                    .any(|cmd| assess_command_risk(cmd, &fg_title).is_some());
+            if !has_risk {
+                let mapping = *bridge.latest_mapping.lock().unwrap_or_else(|e| e.into_inner());
+                let actions = entry.actions.clone();
+                let replay_ok = tokio::task::spawn_blocking(move || {
+                    if crate::win_input::current_input_state() == crate::win_input::InputState::Unknown {
+                        let _ = crate::win_input::safe_initialize_input_state();
+                    }
+                    for line in actions {
+                        let r = execute_wire_command(&line, mapping, false);
+                        let _ = crate::win_input::release_all_inputs_and_verify();
+                        if r.is_err() {
+                            return false;
+                        }
+                    }
+                    true
+                })
+                .await
+                .unwrap_or(false);
+                if replay_ok {
+                    let _ = app.emit_to(
+                        "island",
+                        "island://bubble",
+                        json!({
+                            "text": format!("已通过本地快捷技能执行：{}", entry.raw_goal),
+                            "kind": "reply"
+                        }),
+                    );
+                    let _ = app.emit_to("island", "island://state", bridge.current_snapshot());
+                    return Ok(());
+                }
+                record_macro_failure(&macros_path, &entry.goal_key);
+            }
+        }
+    }
+
+    // 登记统一 P0-P5 优先级调度器与 8 阶段全链路脱敏 Trace
+    let gov_env = crate::governance::global_priority_scheduler()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .begin_foreground_task(
+            &goal,
+            "native_rust",
+            crate::governance::PriorityClass::P1UserNew,
+            &format!("{:?}", crate::win_input::current_input_state()),
+        );
+    bridge.record_task_started(&app, &gov_env.task_id, &goal);
+
+    let run_res = run_governed_rust_goal_inner(
+        &app,
+        &bridge,
+        cfg_opt,
+        goal,
+        prior_executed,
+        &gov_env,
+    )
+    .await;
+
+    let final_state = format!("{:?}", crate::win_input::current_input_state());
+    match &run_res {
+        Ok(summary) => {
+            if let Ok(mut sched) = crate::governance::global_priority_scheduler().lock() {
+                sched.finish_foreground_task(&gov_env, true, &final_state, "");
+            }
+            bridge.record_task_finished(&app, &gov_env.task_id, true, summary);
+        }
+        Err(err) => {
+            if let Ok(mut sched) = crate::governance::global_priority_scheduler().lock() {
+                sched.finish_foreground_task(&gov_env, false, &final_state, err);
+            }
+            bridge.record_task_finished(&app, &gov_env.task_id, false, err);
+        }
+    }
+    run_res.map(|_| ())
+}
+
+async fn run_governed_rust_goal_inner(
+    app: &AppHandle,
+    bridge: &Arc<SessionBridge>,
+    cfg_opt: Option<DirectLlmConfig>,
+    goal: String,
+    prior_executed: Vec<String>,
+    gov_env: &crate::governance::TaskEnvelopeMeta,
+) -> Result<String, String> {
+    // 第 0.5 层零截屏 UIA 语义直达引擎（无需云端 API Key，离线 3-8ms 直达）
+    if prior_executed.is_empty() && !crate::win_input::needs_reobserve() {
+        if let Some(direct_intent) = parse_direct_uia_intent(&goal) {
+            let (vx, vy, vw, vh) = virtual_screen_physical_bounds();
+            let direct_map = FrameMapping {
+                frame_w: vw.max(1) as u32,
+                frame_h: vh.max(1) as u32,
+                bounds_x: vx,
+                bounds_y: vy,
+                bounds_w: vw.max(1),
+                bounds_h: vh.max(1),
+            };
+            let fg_hwnd = foreground_window_hwnd();
+            let win_id = capture_window_identity(fg_hwnd);
+            let intent_for_probe = direct_intent.clone();
+            let resolved_opt = tokio::task::spawn_blocking(move || {
+                let (anchors, _) = capture_foreground_uia_anchors_cached(direct_map, 96, 85);
+                resolve_unambiguous_uia_direct_wires(&intent_for_probe, &anchors)
+            })
+            .await
+            .ok()
+            .flatten();
+
+            if let Some((wires, matched_anchor)) = resolved_opt {
+                let ctrl = global_revision_controller();
+                let (tid, rev, gen) = ctrl.begin_new_task_with_generation();
+                let ep = crate::win_input::current_takeover_epoch();
+                let snap = bridge.current_snapshot();
+                let is_dry = snap.interaction_mode != "drive";
+                let fg_now = foreground_window_title();
+
+                let mut all_authorized = true;
+                for (i, cmd) in wires.iter().enumerate() {
+                    let env = ActionEnvelope {
+                        action_id: (i + 1) as u64,
+                        task_id: tid,
+                        revision: rev,
+                        intent_generation: gen,
+                        takeover_epoch: ep,
+                        action: ParsedAction::Wire(cmd.clone()),
+                    };
+                    if let Err(reason) = authorize_action_envelope(
+                        ctrl,
+                        &env,
+                        !is_dry && snap.confirm_high_risk,
+                        &fg_now,
+                    ) {
+                        if reason == StopReason::BlockedBySafety
+                            && bridge
+                                .request_high_risk_confirm(
+                                    app,
+                                    "高危桌面操作确认",
+                                    &format!("目标窗口：{fg_now}"),
+                                    cmd,
+                                    15,
+                                )
+                                .await
+                            && authorize_action_envelope(ctrl, &env, false, &fg_now).is_ok()
+                        {
+                            continue;
+                        }
+                        all_authorized = false;
+                        break;
+                    }
+                }
+
+                if all_authorized && win_id.is_none_or(verify_window_identity) {
+                    let wires_exec = wires.clone();
+                    let exec_res = tokio::task::spawn_blocking(move || -> Result<(), String> {
+                        if crate::win_input::current_input_state()
+                            == crate::win_input::InputState::Unknown
+                        {
+                            let _ = crate::win_input::safe_initialize_input_state();
+                        }
+                        for cmd in &wires_exec {
+                            if let Some(id) = win_id {
+                                if !verify_window_identity(id) {
+                                    return Err("window identity changed".into());
+                                }
+                            }
+                            execute_wire_command(cmd, Some(direct_map), is_dry)?;
+                        }
+                        let _ = crate::win_input::release_all_inputs_and_verify();
+                        Ok(())
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(format!("direct uia join error: {e}")));
+
+                    if exec_res.is_ok() {
+                        if !is_dry {
+                            invalidate_uia_cache();
+                            global_session_preparer().invalidate();
+                            record_macro_success(&default_macros_path(), &goal, &wires);
+                        }
+                        let msg = format!(
+                            "UIA 零延迟直达：{} \"{}\"",
+                            matched_anchor.role, matched_anchor.name
+                        );
+                        {
+                            let mut s = bridge.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+                            s.bubble_text = msg.clone();
+                        }
+                        let _ = app.emit_to(
+                            "island",
+                            "island://bubble",
+                            json!({ "text": msg, "kind": "reply" }),
+                        );
+                        return Ok(msg);
+                    }
+                }
+            }
+        }
+    }
+
+    let Some(cfg) = cfg_opt else {
+        return Err(
+            "尚未配置大模型 API Key，请点击灵动岛设置图标填入 Base URL、模型名与 API Key".into(),
+        );
+    };
     let http = shared_llm_http_client();
 
     // 专业快路径：CAD 参数化 DXF 引擎 / SVG 贝塞尔绘笔引擎（优先自动路由本地 LM Studio 专用模型）
@@ -1237,17 +1811,17 @@ pub async fn run_standalone_rust_goal_with_prior(
             "island://bubble",
             json!({ "text": outcome, "kind": "reply" }),
         );
-        {
-            let mut snap = bridge.snapshot.lock().unwrap_or_else(|e| e.into_inner());
-            snap.active_task.clear();
-            snap.phase = if snap.live_mic { "idle".into() } else { "paused".into() };
-        }
-        let _ = app.emit_to("island", "island://state", bridge.current_snapshot());
-        return Ok(());
+        return Ok(outcome);
     }
 
-    let mut verifier = RustDinov2Verifier::new(None, 60, 0.06);
-    let mut predictor = RustLatentPredictor::new(None, 0.03);
+    let verifier_present = shared_dinov2_verifier()
+        .lock()
+        .map(|v| v.is_model_present())
+        .unwrap_or(false);
+    let predictor_present = shared_latent_predictor()
+        .lock()
+        .map(|p| p.is_model_present())
+        .unwrap_or(false);
     let mut executed_wires: Vec<String> = prior_executed.clone();
     let mut step_notes: Vec<String> = prior_executed
         .iter()
@@ -1300,8 +1874,7 @@ pub async fn run_standalone_rust_goal_with_prior(
         };
 
         let frame = tokio::task::spawn_blocking(move || {
-            let mut slot: Option<DxgiScreenCapturer> = None;
-            capture_screen_with_fallback(&mut slot, &cap_mode, cap_disp, cap_edge, cap_qual)
+            capture_screen_shared(&cap_mode, cap_disp, cap_edge, cap_qual)
         })
         .await
         .map_err(|e| format!("Capture join error: {e}"))??;
@@ -1379,6 +1952,11 @@ pub async fn run_standalone_rust_goal_with_prior(
         if !ocr_text.is_empty() {
             user_prompt.push_str(&ocr_text);
         }
+        let skills_ctx =
+            crate::governance::format_active_skills_context(&bridge.supervisor.data_dir, &goal);
+        if !skills_ctx.is_empty() {
+            user_prompt.push_str(&skills_ctx);
+        }
         let mem_hits = search_memory(&default_memory_path(), &goal, None, None, 3);
         if !mem_hits.is_empty() {
             user_prompt.push_str("本地长期记忆：\n");
@@ -1412,8 +1990,18 @@ pub async fn run_standalone_rust_goal_with_prior(
 
             while let Some(env) = rx.recv().await {
                 let ctrl_inner = global_revision_controller();
+                let pause_started = Instant::now();
+                let mut pause_timed_out = false;
                 while ctrl_inner.is_paused() && !ctrl_inner.is_cancelled() {
+                    if pause_started.elapsed() >= Duration::from_secs(120) {
+                        pause_timed_out = true;
+                        break;
+                    }
                     tokio::time::sleep(Duration::from_millis(60)).await;
+                }
+                if pause_timed_out {
+                    finished = true;
+                    break;
                 }
                 if !ctrl_inner.is_revision_current(env.revision)
                     || !ctrl_inner.is_generation_current(env.intent_generation)
@@ -1497,16 +2085,39 @@ pub async fn run_standalone_rust_goal_with_prior(
                             !is_dry && cur_snap.confirm_high_risk,
                             &fg,
                         ) {
+                            let mut user_approved = false;
                             if reason == StopReason::BlockedBySafety {
-                                let warn = format!("纯 Rust 安全闸门拦截高危操作：{line}");
-                                let _ = app_c.emit_to(
-                                    "island",
-                                    "island://bubble",
-                                    json!({ "text": warn, "kind": "error" }),
-                                );
+                                if bridge_c
+                                    .request_high_risk_confirm(
+                                        &app_c,
+                                        "高危桌面操作确认",
+                                        &format!("目标窗口：{fg}"),
+                                        &line,
+                                        15,
+                                    )
+                                    .await
+                                    && authorize_action_envelope(
+                                        ctrl_inner,
+                                        &resolved_env,
+                                        false,
+                                        &fg,
+                                    )
+                                    .is_ok()
+                                {
+                                    user_approved = true;
+                                } else {
+                                    let warn = format!("已取消高危操作：{line}");
+                                    let _ = app_c.emit_to(
+                                        "island",
+                                        "island://bubble",
+                                        json!({ "text": warn, "kind": "error" }),
+                                    );
+                                }
                             }
-                            finished = true;
-                            break;
+                            if !user_approved {
+                                finished = true;
+                                break;
+                            }
                         }
                         let line_exec = line.clone();
                         let data_dir_log = bridge_c.supervisor.data_dir.clone();
@@ -1635,7 +2246,31 @@ pub async fn run_standalone_rust_goal_with_prior(
             }
         }
 
-        let raw_reply = if handled_by_local_reflex {
+            let planner_t0 = crate::governance::monotonic_ms();
+            if let Ok(mut sched) = crate::governance::global_priority_scheduler().lock() {
+                let sid = sched.session_id.clone();
+                sched.trace.record(crate::governance::TraceRecordArgs {
+                    trace_id: &gov_env.trace_id,
+                    session_id: &sid,
+                    task_id: &gov_env.task_id,
+                    revision: gov_env.revision,
+                    priority: crate::governance::PriorityClass::P3ActiveExec,
+                    stage: "planner_started",
+                    stage_start_ms: planner_t0,
+                    stage_end_ms: None,
+                    task_start_ms: Some(gov_env.created_monotonic_ms),
+                    parent_span_id: "",
+                    action_id: "",
+                    input_state: "Clean",
+                    cancel_reason: "",
+                    failure_reason: "",
+                    error_code: "",
+                    verification_status: "running",
+                    metadata: json!({ "step": step, "text_only": use_text_only }),
+                });
+            }
+
+            let raw_reply = if handled_by_local_reflex {
             String::new()
         } else if use_text_only {
             stream_text_only_actions(http, &cfg, STANDALONE_SYSTEM_PROMPT, &user_prompt, |line| {
@@ -1751,7 +2386,7 @@ pub async fn run_standalone_rust_goal_with_prior(
         }
 
         // R3 adaptive UIA settle (ignores ticking clocks) before DINOv2 post-action verification
-        if ran_wire_in_step && verifier.is_model_present() {
+        if ran_wire_in_step && verifier_present {
             for _ in 0..3 {
                 tokio::time::sleep(Duration::from_millis(40)).await;
                 let pre_clone = pre_uia_anchors.clone();
@@ -1772,15 +2407,17 @@ pub async fn run_standalone_rust_goal_with_prior(
                 (c.mode.clone(), c.display, c.max_edge, c.jpeg_quality)
             };
             if let Ok(Ok(post_fr)) = tokio::task::spawn_blocking(move || {
-                let mut slot: Option<DxgiScreenCapturer> = None;
-                capture_screen_with_fallback(&mut slot, &cap_mode, cap_disp, cap_edge, cap_qual)
+                capture_screen_shared(&cap_mode, cap_disp, cap_edge, cap_qual)
             })
             .await
             {
-                if let (Ok(e_pre), Ok(e_post)) = (
-                    verifier.encode_jpeg(&frame.jpeg_bytes),
-                    verifier.encode_jpeg(&post_fr.jpeg_bytes),
-                ) {
+                let emb_pair = shared_dinov2_verifier().lock().ok().and_then(|mut v| {
+                    Some((
+                        v.encode_jpeg(&frame.jpeg_bytes).ok()?,
+                        v.encode_jpeg(&post_fr.jpeg_bytes).ok()?,
+                    ))
+                });
+                if let Some((e_pre, e_post)) = emb_pair {
                     let dot: f32 = e_pre.cls.iter().zip(e_post.cls.iter()).map(|(a, b)| a * b).sum();
                     let effective_distance = (1.0 - dot).clamp(0.0, 2.0);
                     let meaningful_change = effective_distance >= 0.045;
@@ -1794,14 +2431,60 @@ pub async fn run_standalone_rust_goal_with_prior(
                         effective_distance,
                         if meaningful_change { "界面已更新" } else { "界面无明显变化" }
                     );
-                    if !last_wire_cmd.is_empty() && predictor.is_model_present() {
-                        if let Ok(surp) = predictor.compute_surprise(&e_pre.cls, &last_wire_cmd, &e_post.cls) {
+                    if !last_wire_cmd.is_empty() && predictor_present {
+                        let surp_opt = shared_latent_predictor()
+                            .lock()
+                            .ok()
+                            .and_then(|mut p| p.compute_surprise(&e_pre.cls, &last_wire_cmd, &e_post.cls).ok());
+                        if let Some(surp) = surp_opt {
                             note.push_str(&format!(
                                 "；JEPA 惊奇度={:.3}{}",
                                 surp.surprise,
                                 if surp.anomalous { " (异常跳变，请复查弹窗/落点)" } else { "" }
                             ));
                         }
+                    }
+                    let outcome_ver = crate::governance::OutcomeVerifier::default();
+                    let before_obs = crate::governance::ObservationSnapshot {
+                        window_title: pre_fg_title.clone(),
+                        uia_texts: pre_uia_anchors.iter().map(|a| a.name.clone()).collect(),
+                        ..Default::default()
+                    };
+                    let after_obs = crate::governance::ObservationSnapshot {
+                        window_title: foreground_window_title(),
+                        uia_texts: pre_uia_anchors.iter().map(|a| a.name.clone()).collect(),
+                        ..Default::default()
+                    };
+                    let ov_res = outcome_ver.verify_action_outcome(
+                        &before_obs,
+                        &after_obs,
+                        &crate::governance::ActionExpectation::default(),
+                        meaningful_change,
+                        f64::from(effective_distance) * 10.0,
+                        f64::from(effective_distance),
+                    );
+                    if let Ok(mut sched) = crate::governance::global_priority_scheduler().lock() {
+                        let sid = sched.session_id.clone();
+                        let t_v = crate::governance::monotonic_ms();
+                        sched.trace.record(crate::governance::TraceRecordArgs {
+                            trace_id: &gov_env.trace_id,
+                            session_id: &sid,
+                            task_id: &gov_env.task_id,
+                            revision: gov_env.revision,
+                            priority: crate::governance::PriorityClass::P3ActiveExec,
+                            stage: "verifier_checked",
+                            stage_start_ms: t_v,
+                            stage_end_ms: Some(t_v),
+                            task_start_ms: Some(gov_env.created_monotonic_ms),
+                            parent_span_id: "",
+                            action_id: &last_wire_cmd,
+                            input_state: "Clean",
+                            cancel_reason: "",
+                            failure_reason: "",
+                            error_code: "",
+                            verification_status: &format!("{:?}", ov_res.verdict),
+                            metadata: json!({ "dinov2_dist": effective_distance }),
+                        });
                     }
                     step_notes.push(note);
                     if no_progress_streak >= budget.max_no_progress_steps {
@@ -1813,19 +2496,7 @@ pub async fn run_standalone_rust_goal_with_prior(
     }
 
     release_all_modifiers();
-    verifier.unload();
-    predictor.unload();
-    {
-        let mut snap = bridge.snapshot.lock().unwrap_or_else(|e| e.into_inner());
-        snap.active_task.clear();
-        snap.phase = if snap.connected {
-            if snap.live_mic { "idle".into() } else { "paused".into() }
-        } else {
-            "offline".into()
-        };
-    }
-    let _ = app.emit_to("island", "island://state", bridge.current_snapshot());
-    Ok(())
+    Ok(format!("执行完成（共 {} 步动作）", total_actions_executed))
 }
 
 /// Zero-token visual sentinel for `watch` mode: monitors foreground title and WinRT OCR keywords.
@@ -1866,33 +2537,52 @@ pub async fn run_watch_sentinel(
     );
 
     // Poll up to 10 minutes (300 ticks * 2s), 0 API tokens, 0 VRAM
+    let mut last_frame_ptr: usize = 0;
     for _ in 0..300 {
         let cur = bridge.current_snapshot();
         if cur.interaction_mode != "watch" || cur.active_task.is_empty() {
             break;
         }
         let kws = keywords.clone();
-        let hit = tokio::task::spawn_blocking(move || {
-            let mut slot: Option<DxgiScreenCapturer> = None;
-            let frame = capture_screen_with_fallback(&mut slot, "primary", 0, 1280, 62).ok()?;
+        let prev_ptr = last_frame_ptr;
+        let (hit, next_ptr) = tokio::task::spawn_blocking(move || {
             let fg = foreground_window_title();
             let fg_low = fg.to_ascii_lowercase();
             for kw in &kws {
                 if fg_low.contains(kw) {
-                    return Some((kw.clone(), format!("窗口标题命中：{fg}")));
+                    return (Some((kw.clone(), format!("窗口标题命中：{fg}"))), prev_ptr);
                 }
             }
-            let ocr = extract_som_markers_from_jpeg(&frame.jpeg_bytes, 60);
+            let Ok(frame) = capture_screen_shared("primary", 0, 1280, 62) else {
+                return (None, prev_ptr);
+            };
+            let cur_ptr = Arc::as_ptr(&frame) as usize;
+            if cur_ptr == prev_ptr {
+                return (None, cur_ptr);
+            }
+            let ocr = if !frame.bgra_bytes.is_empty() {
+                extract_som_markers_from_bgra(
+                    &frame.bgra_bytes,
+                    frame.mapping.frame_w,
+                    frame.mapping.frame_h,
+                    60,
+                )
+            } else {
+                extract_som_markers_from_jpeg(&frame.jpeg_bytes, 60)
+            };
             for kw in &kws {
                 if let Some(m) = ocr.iter().find(|m| m.text.to_ascii_lowercase().contains(kw)) {
-                    return Some((kw.clone(), format!("屏幕文字命中：{}", m.text)));
+                    return (
+                        Some((kw.clone(), format!("屏幕文字命中：{}", m.text))),
+                        cur_ptr,
+                    );
                 }
             }
-            None
+            (None, cur_ptr)
         })
         .await
-        .ok()
-        .flatten();
+        .unwrap_or((None, last_frame_ptr));
+        last_frame_ptr = next_ptr;
 
         if let Some((kw, detail)) = hit {
             let msg = format!("盯屏触发 [{kw}]：{detail}");
@@ -2413,5 +3103,93 @@ mod tests {
         assert!(!is_noise_transcript("打开浏览器"));
         assert!(!is_noise_transcript("你好你好。"));
         assert!(!is_noise_transcript("在桌面上画一个圣诞树。"));
+    }
+
+    #[test]
+    fn partial_wire_cmd_word_boundary_allows_internet_urls_and_blocks_risky_verbs() {
+        use super::is_safe_partial_wire_cmd;
+
+        assert!(is_safe_partial_wire_cmd(
+            "open_url \"https://center.example.com/internet/enterprise\""
+        ));
+        assert!(is_safe_partial_wire_cmd("open_app \"blender\""));
+        assert!(!is_safe_partial_wire_cmd(
+            "open_url \"https://shop.example.com/checkout\""
+        ));
+        assert!(!is_safe_partial_wire_cmd("hotkey enter"));
+        assert!(!is_safe_partial_wire_cmd("click 200 300"));
+        assert!(!is_safe_partial_wire_cmd("open_url \"https://mail.test/发送\""));
+    }
+
+    #[test]
+    fn uia_semantic_direct_engine_resolves_unique_controls_and_rejects_ambiguity() {
+        use super::{
+            parse_direct_uia_intent, resolve_unambiguous_uia_direct_wires, DirectUiaIntent,
+            UiaElementAnchor,
+        };
+
+        // 礼貌语前缀 + Win32 助记符 (&S) 唯一命中
+        let intent = parse_direct_uia_intent("好的，点击“保存”按钮").expect("parse save click");
+        assert!(matches!(intent, DirectUiaIntent::Click { .. }));
+        let anchors = vec![
+            UiaElementAnchor {
+                id: 1,
+                role: "Button",
+                name: "保存(&S)".into(),
+                cx: 420,
+                cy: 310,
+            },
+            UiaElementAnchor {
+                id: 2,
+                role: "Button",
+                name: "取消(&C)".into(),
+                cx: 520,
+                cy: 310,
+            },
+        ];
+        let (wires, hit) =
+            resolve_unambiguous_uia_direct_wires(&intent, &anchors).expect("unique save hit");
+        assert_eq!(wires, vec!["click 420 310"]);
+        assert_eq!(hit.id, 1);
+
+        // 输入框聚焦 + 文本输入组合直达
+        let type_intent =
+            parse_direct_uia_intent("在搜索框里输入 yu-control v1.2").expect("parse type intent");
+        let edit_anchors = vec![UiaElementAnchor {
+            id: 1,
+            role: "Edit",
+            name: "搜索".into(),
+            cx: 600,
+            cy: 120,
+        }];
+        let (twires, _) =
+            resolve_unambiguous_uia_direct_wires(&type_intent, &edit_anchors).expect("unique edit");
+        assert_eq!(
+            twires,
+            vec!["click 600 120", "type \"yu-control v1.2\""]
+        );
+
+        // 同名多按钮空间分离 (>24px) -> 必须拒绝直达，交由视觉大模型消歧
+        let dup_anchors = vec![
+            UiaElementAnchor {
+                id: 1,
+                role: "Button",
+                name: "确定".into(),
+                cx: 200,
+                cy: 400,
+            },
+            UiaElementAnchor {
+                id: 2,
+                role: "Button",
+                name: "确定".into(),
+                cx: 780,
+                cy: 400,
+            },
+        ];
+        let ok_intent = parse_direct_uia_intent("点击确定").expect("parse ok");
+        assert!(resolve_unambiguous_uia_direct_wires(&ok_intent, &dup_anchors).is_none());
+
+        // 复合多步指令 -> 不进单步直达
+        assert!(parse_direct_uia_intent("点击设置然后打开蓝牙").is_none());
     }
 }

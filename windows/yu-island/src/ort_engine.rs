@@ -186,7 +186,9 @@ impl RustDinov2Verifier {
             self.session = Some(sess);
         }
         self.last_used = Some(Instant::now());
-        Ok(self.session.as_mut().unwrap())
+        self.session
+            .as_mut()
+            .ok_or_else(|| "DINOv2 session uninitialized".to_string())
     }
 
     pub fn encode_jpeg(&mut self, jpeg_bytes: &[u8]) -> Result<Dinov2Embedding, String> {
@@ -854,11 +856,6 @@ impl RustLatentPredictor {
                 }
             }
         }
-    }
-
-    pub fn unload(&mut self) {
-        self.session = None;
-        self.native_runtime = None;
     }
 
     /// Pre-action 1-step MPC imagination: predict expected latent shift before injecting input.

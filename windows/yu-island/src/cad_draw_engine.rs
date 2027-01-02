@@ -1035,7 +1035,7 @@ pub fn extract_cad_blueprint_from_text(raw: &str) -> Result<CadBlueprint, String
         .map_err(|e| format!("CAD blueprint schema error: {e}"))
 }
 
-// ---------- Pure-Rust SVG Style Normalizer, Quality Validator, Rasterizer & Brush ----------
+// 纯 Rust SVG 样式规范化、越界校验、栅格化预览与屏幕画笔输出
 
 #[derive(Debug, Clone)]
 pub struct SvgStrokes {
@@ -1186,16 +1186,18 @@ fn parse_path_d(d: &str) -> Vec<Vec<(f64, f64)>> {
 
     while i < tokens.len() {
         let tok = &tokens[i];
-        if tok.len() == 1 && tok.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
-            cmd = tok.chars().next().unwrap();
-            i += 1;
-            if matches!(cmd, 'Z' | 'z') {
-                if !cur_stroke.is_empty() {
-                    cur_stroke.push(start);
-                    cur = start;
-                    strokes.push(std::mem::take(&mut cur_stroke));
+        if tok.len() == 1 {
+            if let Some(ch) = tok.chars().next().filter(|c| c.is_ascii_alphabetic()) {
+                cmd = ch;
+                i += 1;
+                if matches!(cmd, 'Z' | 'z') {
+                    if !cur_stroke.is_empty() {
+                        cur_stroke.push(start);
+                        cur = start;
+                        strokes.push(std::mem::take(&mut cur_stroke));
+                    }
+                    continue;
                 }
-                continue;
             }
         }
         match cmd {

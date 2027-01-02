@@ -10,10 +10,11 @@ use windows::Win32::Security::{
     TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
 };
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+    CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
+    GetClipboardSequenceNumber, OpenClipboard, SetClipboardData,
 };
 use windows::Win32::System::Memory::{
-    GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
+    GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
 };
 use windows::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -1328,28 +1329,75 @@ fn open_clipboard_with_retry() -> Result<(), String> {
     Err("OpenClipboard busy".into())
 }
 
-fn read_clipboard_unicode_text() -> Option<Vec<u16>> {
+struct ClipboardFormatBlob {
+    format: u32,
+    bytes: Vec<u8>,
+}
+
+fn is_hglobal_safe_clipboard_format(fmt: u32) -> bool {
+    // 排除非 HGLOBAL 内存块的 GDI/句柄专有格式（CF_BITMAP=2, CF_METAFILEPICT=3, CF_PALETTE=9, CF_ENHMETAFILE=14, CF_DSP*=0x0080..=0x008E）；
+    // 截图工具复制图片时同时携带 CF_DIB(8)/CF_DIBV5(17)/PNG，恢复它们后系统会自动重新合成 CF_BITMAP。
+    !matches!(fmt, 0 | 2 | 3 | 9 | 14 | 0x0080..=0x008E)
+}
+
+fn snapshot_clipboard_blobs() -> Option<Vec<ClipboardFormatBlob>> {
     open_clipboard_with_retry().ok()?;
+    let mut blobs = Vec::new();
+    const MAX_BLOB_BYTES: usize = 16 * 1024 * 1024;
     unsafe {
-        let res = GetClipboardData(CF_UNICODETEXT).ok().and_then(|h| {
-            let ptr = GlobalLock(HGLOBAL(h.0)) as *const u16;
-            if ptr.is_null() {
-                return None;
+        let mut fmt = EnumClipboardFormats(0);
+        while fmt != 0 {
+            if is_hglobal_safe_clipboard_format(fmt) {
+                if let Ok(h) = GetClipboardData(fmt) {
+                    let hglob = HGLOBAL(h.0);
+                    let size = GlobalSize(hglob);
+                    if size > 0 && size <= MAX_BLOB_BYTES {
+                        let ptr = GlobalLock(hglob) as *const u8;
+                        if !ptr.is_null() {
+                            let bytes = std::slice::from_raw_parts(ptr, size).to_vec();
+                            let _ = GlobalUnlock(hglob);
+                            blobs.push(ClipboardFormatBlob { format: fmt, bytes });
+                        }
+                    }
+                }
             }
-            let mut len = 0usize;
-            while len < 1_048_576 && *ptr.add(len) != 0 {
-                len += 1;
-            }
-            let data = std::slice::from_raw_parts(ptr, len + 1).to_vec();
-            let _ = GlobalUnlock(HGLOBAL(h.0));
-            Some(data)
-        });
+            fmt = EnumClipboardFormats(fmt);
+        }
         let _ = CloseClipboard();
-        res
+    }
+    Some(blobs)
+}
+
+fn restore_clipboard_blobs(blobs: &[ClipboardFormatBlob]) {
+    if open_clipboard_with_retry().is_err() {
+        return;
+    }
+    unsafe {
+        if EmptyClipboard().is_ok() {
+            for blob in blobs {
+                if blob.bytes.is_empty() {
+                    continue;
+                }
+                let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, blob.bytes.len()) else {
+                    continue;
+                };
+                let ptr = GlobalLock(hmem) as *mut u8;
+                if ptr.is_null() {
+                    let _ = GlobalFree(Some(hmem));
+                    continue;
+                }
+                std::ptr::copy_nonoverlapping(blob.bytes.as_ptr(), ptr, blob.bytes.len());
+                let _ = GlobalUnlock(hmem);
+                if SetClipboardData(blob.format, Some(HANDLE(hmem.0))).is_err() {
+                    let _ = GlobalFree(Some(hmem));
+                }
+            }
+        }
+        let _ = CloseClipboard();
     }
 }
 
-fn write_clipboard_unicode_wide(wide_nul: &[u16]) -> Result<(), String> {
+fn write_clipboard_unicode_wide(wide_nul: &[u16]) -> Result<u32, String> {
     open_clipboard_with_retry()?;
     unsafe {
         if EmptyClipboard().is_err() {
@@ -1375,8 +1423,8 @@ fn write_clipboard_unicode_wide(wide_nul: &[u16]) -> Result<(), String> {
             return Err("SetClipboardData failed".into());
         }
         let _ = CloseClipboard();
+        Ok(GetClipboardSequenceNumber())
     }
-    Ok(())
 }
 
 fn send_ctrl_v_atomic() -> Result<(), String> {
@@ -1393,16 +1441,19 @@ fn send_ctrl_v_atomic() -> Result<(), String> {
 }
 
 fn paste_text_via_win32_clipboard(text: &str) -> Result<(), String> {
-    let saved = read_clipboard_unicode_text();
+    let saved = snapshot_clipboard_blobs();
     let normalized = text.replace("\r\n", "\n").replace('\n', "\r\n");
     let wide: Vec<u16> = normalized.encode_utf16().chain(std::iter::once(0)).collect();
-    write_clipboard_unicode_wide(&wide)?;
+    let injected_seq = write_clipboard_unicode_wide(&wide)?;
     thread::sleep(Duration::from_millis(12));
     let paste_res = send_ctrl_v_atomic();
-    // Wait briefly so target app (Chrome/WeChat/Notepad) finishes reading clipboard before restoring user's text
-    thread::sleep(Duration::from_millis(45));
-    if let Some(prev) = saved {
-        let _ = write_clipboard_unicode_wide(&prev);
+    // 留足 75ms 供 Electron/WebView2/微信等异步消费 WM_KEYDOWN(Ctrl+V)，且仅在序列号未变时恢复原快照
+    thread::sleep(Duration::from_millis(75));
+    if let Some(prev_blobs) = saved {
+        let cur_seq = unsafe { GetClipboardSequenceNumber() };
+        if cur_seq == injected_seq {
+            restore_clipboard_blobs(&prev_blobs);
+        }
     }
     paste_res
 }

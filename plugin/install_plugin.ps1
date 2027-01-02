@@ -6,14 +6,14 @@ param(
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 $BundleSrc = Join-Path $Root "plugin\skydive-computer-use"
-$McpBin = Join-Path $Root ".venv\Scripts\skydive-agent-mcp.exe"
+$McpBin = Join-Path $Root "windows\yu-island\target\release\yu-island.exe"
 
 if (!(Test-Path $McpBin)) {
-    $cmd = Get-Command skydive-agent-mcp -ErrorAction SilentlyContinue
+    $cmd = Get-Command yu-island -ErrorAction SilentlyContinue
     if ($cmd) {
         $McpBin = $cmd.Source
     } else {
-        Write-Error "[ERR] skydive-agent-mcp.exe not found. Run windows\install_windows.bat or launch MiniSkydive.exe first."
+        Write-Error "[ERR] yu-island.exe not found. Build first: cargo build --release --manifest-path windows\yu-island\Cargo.toml"
         exit 1
     }
 }
@@ -29,12 +29,13 @@ function Install-Antigravity {
   "mcpServers": {
     "skydive-computer-use": {
       "command": "$EscapedBin",
-      "args": []
+      "args": ["--mcp"]
     }
   }
 }
 "@
-    Set-Content -Path (Join-Path $Dst "mcp_config.json") -Value $Json -Encoding UTF8
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText((Join-Path $Dst "mcp_config.json"), $Json, $utf8NoBom)
     Write-Host "[OK] Installed Antigravity plugin -> $Dst" -ForegroundColor Green
 }
 

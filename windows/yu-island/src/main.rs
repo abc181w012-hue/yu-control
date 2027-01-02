@@ -10,6 +10,7 @@ mod dpapi_store;
 mod draft_stream;
 mod dxgi_capture;
 mod fast_engine;
+mod governance;
 mod image_vectorizer;
 mod llm_client;
 mod macro_engine;
@@ -42,21 +43,14 @@ use tauri::{
 use brain_supervisor::BrainSupervisor;
 use dpapi_store::{load_local_settings, save_local_settings};
 use llm_client::DirectLlmConfig;
-use macro_engine::{default_macros_path, match_local_macro, record_macro_failure};
-use rust_brain::{
-    authorize_action_envelope, classify_courtesy_utterance, global_revision_controller,
-    route_typed_local_fast_path, run_standalone_rust_goal, run_watch_sentinel,
-    should_delegate_to_python_sidecar, ActionEnvelope, TypedLocalOp, UtteranceCourtesyClass,
-};
-use session_bridge::{assess_command_risk, spawn_session_worker, IslandSnapshot, SessionBridge};
+use rust_brain::{run_native_rust_goal, run_watch_sentinel, unload_shared_onnx_caches};
+use session_bridge::{spawn_session_worker, IslandSnapshot, SessionBridge};
 use win32_island::{
-    acquire_single_instance, configure_floating_window, focus_island_window,
-    foreground_window_title, is_elevated_admin, primary_screen_physical_size,
-    relaunch_self_as_admin, restore_system_cursors_watchdog, set_window_capture_stealth,
-    spawn_hit_test_and_hotkey_workers, virtual_screen_physical_bounds, window_dpi_scale,
-    IslandHitBox, ISLAND_STAGE_HEIGHT, ISLAND_STAGE_WIDTH,
+    acquire_single_instance, configure_floating_window, focus_island_window, is_elevated_admin,
+    primary_screen_physical_size, relaunch_self_as_admin, restore_system_cursors_watchdog,
+    set_window_capture_stealth, spawn_hit_test_and_hotkey_workers, virtual_screen_physical_bounds,
+    window_dpi_scale, IslandHitBox, ISLAND_STAGE_HEIGHT, ISLAND_STAGE_WIDTH,
 };
-use win_input::execute_wire_command;
 
 struct AppContext {
     bridge: Arc<SessionBridge>,
@@ -107,208 +101,32 @@ async fn send_user_text(
         return Ok(());
     }
 
-    // 0. 盯屏模式：启动零成本 WinRT OCR 视觉哨兵（0 Token / 0 VRAM）
+    // 盯屏模式走零成本 WinRT OCR 视觉哨兵，其余统一交由纯 Rust 五级引擎（礼貌语/TypedLocalOp/Macro/UIA直达/专家与视觉）
     let snap = state.bridge.current_snapshot();
+    let app_bg = app.clone();
+    let bridge_bg = state.bridge.clone();
     if snap.interaction_mode == "watch" {
-        let app_bg = app.clone();
-        let bridge_bg = state.bridge.clone();
         tauri::async_runtime::spawn(async move {
             run_watch_sentinel(app_bg, bridge_bg, clean).await;
         });
         return Ok(());
     }
 
-    // 0.5 纯礼貌语不打断 + Typed Local Fast Path（Hybrid 与 Standalone 统一生效，零模型调用，仍走 Rust Safety Gate）
-    if matches!(
-        classify_courtesy_utterance(&clean),
-        UtteranceCourtesyClass::PureCourtesy
-    ) {
-        let _ = app.emit_to(
-            "island",
-            "island://bubble",
-            json!({ "text": "收到，继续保持当前状态", "kind": "reply" }),
-        );
-        return Ok(());
-    }
-    let cur_ep = win_input::current_takeover_epoch();
-    if let Some(local_op) = route_typed_local_fast_path(
-        &clean,
-        cur_ep,
-        cur_ep,
-        win_input::needs_reobserve(),
-    ) {
-        let ctrl = global_revision_controller();
-        match local_op {
-            TypedLocalOp::CancelActiveTask => {
-                let _ = ctrl.cancel_active_task();
-                let _ = state.bridge.stop_active();
-                let _ = app.emit_to(
-                    "island",
-                    "island://bubble",
-                    json!({ "text": "极速停止：已取消当前任务", "kind": "reply" }),
-                );
-                let _ = app.emit_to("island", "island://state", state.bridge.current_snapshot());
-                return Ok(());
-            }
-            TypedLocalOp::PauseActiveTask => {
-                ctrl.pause();
-                let _ = app.emit_to(
-                    "island",
-                    "island://bubble",
-                    json!({ "text": "极速暂停：当前任务已挂起", "kind": "reply" }),
-                );
-                let _ = app.emit_to("island", "island://state", state.bridge.current_snapshot());
-                return Ok(());
-            }
-            other => {
-                if let Some(wire_cmd) = other.to_wire_command() {
-                    let (tid, rev, gen) = ctrl.begin_new_task_with_generation();
-                    let is_dry = snap.interaction_mode != "drive";
-                    let fg = foreground_window_title();
-                    let env = ActionEnvelope {
-                        action_id: 1,
-                        task_id: tid,
-                        revision: rev,
-                        intent_generation: gen,
-                        takeover_epoch: cur_ep,
-                        action: action_parser::ParsedAction::Wire(wire_cmd.to_string()),
-                    };
-                    if authorize_action_envelope(ctrl, &env, !is_dry && snap.confirm_high_risk, &fg)
-                        .is_ok()
-                    {
-                        let mapping = *state.bridge.latest_mapping.lock().unwrap_or_else(|e| e.into_inner());
-                        let cmd_owned = wire_cmd.to_string();
-                        let res = tokio::task::spawn_blocking(move || {
-                            let _ = win_input::safe_initialize_input_state();
-                            let r = execute_wire_command(&cmd_owned, mapping, is_dry);
-                            let _ = win_input::release_all_inputs_and_verify();
-                            r
-                        })
-                        .await
-                        .unwrap_or_else(|e| Err(format!("fast path join error: {e}")));
-                        if res.is_ok() {
-                            let label = if is_dry {
-                                format!("极速预览（指引模式）：{wire_cmd}")
-                            } else {
-                                format!("极速执行：{wire_cmd}")
-                            };
-                            let _ = app.emit_to(
-                                "island",
-                                "island://bubble",
-                                json!({ "text": label, "kind": "reply" }),
-                            );
-                            let _ = app.emit_to("island", "island://state", state.bridge.current_snapshot());
-                            return Ok(());
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // 1. 纯 Rust 本地 Macro 快路径（仅 drive 模式且无高危动作时直接毫秒级回放）
-    if snap.interaction_mode == "drive" {
-        let macros_path = default_macros_path();
-        if let Some(entry) = match_local_macro(&macros_path, &clean, 2) {
-            let fg_title = foreground_window_title();
-            let has_risk = snap.confirm_high_risk
-                && entry
-                    .actions
-                    .iter()
-                    .any(|cmd| assess_command_risk(cmd, &fg_title).is_some());
-            if !has_risk {
-                let mapping = *state.bridge.latest_mapping.lock().unwrap_or_else(|e| e.into_inner());
-                let actions = entry.actions.clone();
-                let replay_ok = tokio::task::spawn_blocking(move || {
-                    if win_input::current_input_state() == win_input::InputState::Unknown {
-                        let _ = win_input::safe_initialize_input_state();
-                    }
-                    for line in actions {
-                        let r = execute_wire_command(&line, mapping, false);
-                        let _ = win_input::release_all_inputs_and_verify();
-                        if r.is_err() {
-                            return false;
-                        }
-                    }
-                    true
-                })
-                .await
-                .unwrap_or(false);
-
-                if replay_ok {
-                    let _ = app.emit_to(
-                        "island",
-                        "island://bubble",
-                        json!({
-                            "text": format!("已通过本地快捷技能执行：{}", entry.raw_goal),
-                            "kind": "reply"
-                        }),
-                    );
-                    let _ = app.emit_to("island", "island://state", state.bridge.current_snapshot());
-                    return Ok(());
-                }
-                record_macro_failure(&macros_path, &entry.goal_key);
-            }
-        }
-    }
-
-    // 2. 双脑智能路由：默认 rust_first（日常桌面指令走纯 Rust 快引擎，CAD/PPT/Office/代码/MCP 委派 Python Sidecar）；
-    //    若本地设置 execution_engine = "hybrid_legacy"，则保持原样先走 Python Brain WebSocket。
     let settings = load_local_settings(&state.bridge.supervisor.data_dir);
-    let execution_engine = settings
-        .get("execution_engine")
-        .and_then(Value::as_str)
-        .unwrap_or("rust_first");
-    let use_rust_first =
-        execution_engine != "hybrid_legacy" && !should_delegate_to_python_sidecar(&clean);
-
-    if use_rust_first {
-        if let Some(llm_cfg) = DirectLlmConfig::from_settings(&settings) {
-            let app_bg = app.clone();
-            let bridge_bg = state.bridge.clone();
-            tauri::async_runtime::spawn(async move {
-                if let Err(err) =
-                    run_standalone_rust_goal(app_bg.clone(), bridge_bg, llm_cfg, clean).await
-                {
-                    let _ = app_bg.emit_to(
-                        "island",
-                        "island://bubble",
-                        json!({ "text": err, "kind": "error" }),
-                    );
-                }
-            });
-            let _ = app.emit_to("island", "island://state", state.bridge.current_snapshot());
-            return Ok(());
+    let llm_cfg_opt = DirectLlmConfig::from_settings(&settings);
+    tauri::async_runtime::spawn(async move {
+        if let Err(err) = run_native_rust_goal(app_bg.clone(), bridge_bg, llm_cfg_opt, clean).await
+        {
+            let _ = app_bg.emit_to(
+                "island",
+                "island://bubble",
+                json!({ "text": err, "kind": "error" }),
+            );
         }
-    }
-
-    match state.bridge.submit_text(&clean) {
-        Ok(()) => {
-            let _ = app.emit_to("island", "island://state", state.bridge.current_snapshot());
-            Ok(())
-        }
-        Err(ws_err) => {
-            if let Some(llm_cfg) = DirectLlmConfig::from_settings(&settings) {
-                let app_bg = app.clone();
-                let bridge_bg = state.bridge.clone();
-                tauri::async_runtime::spawn(async move {
-                    if let Err(err) =
-                        run_standalone_rust_goal(app_bg.clone(), bridge_bg, llm_cfg, clean).await
-                    {
-                        let _ = app_bg.emit_to(
-                            "island",
-                            "island://bubble",
-                            json!({ "text": err, "kind": "error" }),
-                        );
-                    }
-                });
-                return Ok(());
-            }
-            Err(ws_err)
-        }
-    }
+    });
+    let _ = app.emit_to("island", "island://state", state.bridge.current_snapshot());
+    Ok(())
 }
-
 #[tauri::command]
 async fn probe_llm_endpoint(base_url: String, api_key: String, model: String) -> Result<Value, String> {
     let candidates = llm_client::build_protocol_probe_candidates(&base_url);
@@ -463,18 +281,8 @@ fn set_capture_stealth(
 
 #[tauri::command]
 async fn fetch_brain_config(state: tauri::State<'_, AppContext>) -> Result<Value, String> {
-    let resp = state
-        .bridge
-        .http
-        .get(state.bridge.supervisor.config_url())
-        .send()
-        .await
-        .map_err(|e| format!("Failed to reach Brain /v1/config: {e}"))?;
-    resp.json::<Value>()
-        .await
-        .map_err(|e| format!("Invalid /v1/config JSON: {e}"))
+    Ok(state.bridge.native_brain_config_json())
 }
-
 #[tauri::command]
 async fn save_brain_config(
     payload: Value,
@@ -508,35 +316,14 @@ async fn save_brain_config(
         }
     }
     let _ = save_local_settings(&state.bridge.supervisor.data_dir, &disk_patch);
-
-    let resp = state
-        .bridge
-        .http
-        .post(state.bridge.supervisor.config_url())
-        .json(&payload)
-        .send()
-        .await
-        .map_err(|e| format!("Failed to update Brain /v1/config: {e}"))?;
-    resp.json::<Value>()
-        .await
-        .map_err(|e| format!("Invalid /v1/config response: {e}"))
+    Ok(state.bridge.native_brain_config_json())
 }
 
 #[tauri::command]
 async fn unload_aispeech_vram(state: tauri::State<'_, AppContext>) -> Result<Value, String> {
-    let resp = state
-        .bridge
-        .http
-        .post(state.bridge.supervisor.config_url())
-        .json(&json!({ "asr": { "unload_aispeech": true } }))
-        .send()
-        .await
-        .map_err(|e| format!("Failed to request VRAM unload: {e}"))?;
-    resp.json::<Value>()
-        .await
-        .map_err(|e| format!("Invalid /v1/config response: {e}"))
+    unload_shared_onnx_caches();
+    Ok(state.bridge.native_brain_config_json())
 }
-
 #[tauri::command]
 fn restart_as_admin(app: AppHandle, state: tauri::State<'_, AppContext>) -> Result<(), String> {
     state.bridge.stop_workers.store(true, Ordering::Relaxed);
@@ -576,16 +363,9 @@ async fn quit_island(app: AppHandle, state: tauri::State<'_, AppContext>) -> Res
     state.bridge.stop_workers.store(true, Ordering::Relaxed);
     state.bridge.tts.stop();
     let _ = restore_system_cursors_watchdog();
-    let sid = state.bridge.current_snapshot().session_id;
-    state
-        .bridge
-        .supervisor
-        .shutdown_if_owned(&state.bridge.http, Some(&sid))
-        .await;
     app.exit(0);
     Ok(())
 }
-
 fn install_panic_logger() {
     std::panic::set_hook(Box::new(|info| {
         let _ = restore_system_cursors_watchdog();
@@ -831,13 +611,7 @@ fn setup_system_tray(
                 bridge.stop_workers.store(true, Ordering::Relaxed);
                 bridge.tts.stop();
                 let _ = restore_system_cursors_watchdog();
-                let b = bridge.clone();
-                let ah = app_handle.clone();
-                tauri::async_runtime::spawn(async move {
-                    let sid = b.current_snapshot().session_id;
-                    b.supervisor.shutdown_if_owned(&b.http, Some(&sid)).await;
-                    ah.exit(0);
-                });
+                app_handle.exit(0);
             }
             _ => {}
         });

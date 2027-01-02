@@ -1,5 +1,5 @@
 use std::io::Cursor;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use image::codecs::jpeg::JpegEncoder;
 use image::{ColorType, RgbImage};
@@ -14,8 +14,8 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{
-    IDXGIAdapter, IDXGIDevice, IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource,
-    DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
+    CreateDXGIFactory1, IDXGIAdapter, IDXGIDevice, IDXGIFactory1, IDXGIOutput1,
+    IDXGIOutputDuplication, IDXGIResource, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
 };
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
@@ -137,6 +137,8 @@ pub struct CapturedFrame {
     pub backend: &'static str,
 }
 
+#[allow(dead_code)]
+
 pub fn pack_media_packet(kind: u8, elapsed_s: f64, seq: u32, payload: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(13 + payload.len());
     out.push(kind);
@@ -187,6 +189,7 @@ pub fn compute_grid_diff(
 
 /// Compute fraction of changed cells (`|delta| >= 15`) inside a local box centered at `center`
 /// with half-size `half_extents` (in frame pixel coordinates), matching SayHand's ±60×±40 pre-click check.
+#[allow(dead_code)]
 pub fn compute_local_region_diff(
     prev: &[i16; GRID_W * GRID_H],
     curr: &[i16; GRID_W * GRID_H],
@@ -232,6 +235,7 @@ pub struct DxgiScreenCapturer {
     staging: Option<(u32, u32, i32, ID3D11Texture2D)>,
     bounds: (i32, i32, i32, i32),
     cached_bgra: Option<(u32, u32, Vec<u8>)>,
+    cached_encoded: Option<((u32, u8), Arc<CapturedFrame>)>,
 }
 
 impl DxgiScreenCapturer {
@@ -284,6 +288,7 @@ impl DxgiScreenCapturer {
                 staging: None,
                 bounds: (rc.left, rc.top, bw, bh),
                 cached_bgra: None,
+                cached_encoded: None,
             })
         }
     }
@@ -292,13 +297,20 @@ impl DxgiScreenCapturer {
         self.output_index
     }
 
-    pub fn grab_frame(&mut self, max_edge: u32, jpeg_quality: u8) -> Result<CapturedFrame, String> {
+    pub fn grab_frame_arc(
+        &mut self,
+        max_edge: u32,
+        jpeg_quality: u8,
+    ) -> Result<Arc<CapturedFrame>, String> {
+        let cache_key = (max_edge.clamp(320, 3840), jpeg_quality.clamp(30, 95));
         unsafe {
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
             let mut res_opt: Option<IDXGIResource> = None;
-            match self.dupl.AcquireNextFrame(35, &mut info, &mut res_opt) {
+            // 已经持有热缓存帧时，0ms 非阻塞探测新脏帧，静止桌面无需干等 35ms 超时
+            let wait_ms = if self.cached_encoded.is_some() { 0 } else { 20 };
+            match self.dupl.AcquireNextFrame(wait_ms, &mut info, &mut res_opt) {
                 Ok(()) => {
-                    let result = (|| -> Result<(u32, u32, Vec<u8>), String> {
+                    let result = (|| -> Result<CapturedFrame, String> {
                         let res = res_opt.take().ok_or_else(|| "DXGI resource empty".to_string())?;
                         let tex: ID3D11Texture2D = res
                             .cast()
@@ -345,7 +357,9 @@ impl DxgiScreenCapturer {
                             ));
                         }
 
-                        let staging_tex = &self.staging.as_ref().unwrap().3;
+                        let Some((_, _, _, ref staging_tex)) = self.staging else {
+                            return Err("staging texture uninitialized".to_string());
+                        };
                         self.context.CopyResource(staging_tex, &tex);
 
                         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
@@ -355,7 +369,7 @@ impl DxgiScreenCapturer {
 
                         let pitch = mapped.RowPitch as usize;
                         let src_base = mapped.pData as *const u8;
-                        let tight = if is_hdr_rgba16f {
+                        if is_hdr_rgba16f {
                             let hdr_row_bytes = (w as usize) * 8;
                             if pitch < hdr_row_bytes || src_base.is_null() {
                                 self.context.Unmap(staging_tex, 0);
@@ -371,7 +385,18 @@ impl DxgiScreenCapturer {
                                     .copy_from_slice(src_row);
                             }
                             self.context.Unmap(staging_tex, 0);
-                            convert_rgba16f_scrgb_to_bgra8(&raw_rgba16f)
+                            let bgra = convert_rgba16f_scrgb_to_bgra8(&raw_rgba16f);
+                            let encoded = encode_bgra_to_frame(
+                                &bgra,
+                                w,
+                                h,
+                                self.bounds,
+                                cache_key.0,
+                                cache_key.1,
+                                "dxgi",
+                            )?;
+                            self.cached_bgra = Some((w, h, bgra));
+                            Ok(encoded)
                         } else {
                             let row_bytes = (w as usize) * 4;
                             if pitch < row_bytes || src_base.is_null() {
@@ -380,49 +405,60 @@ impl DxgiScreenCapturer {
                                     "Invalid mapped RowPitch for BGRA8 staging texture".to_string()
                                 );
                             }
-                            let mut bgra_tight = vec![0u8; row_bytes * (h as usize)];
-                            for y in 0..(h as usize) {
-                                let src_row =
-                                    std::slice::from_raw_parts(src_base.add(y * pitch), row_bytes);
-                                bgra_tight[y * row_bytes..(y + 1) * row_bytes]
-                                    .copy_from_slice(src_row);
-                            }
+                            // 直接在 Mapped GPU 步进指针上单遍融合下采样，省去 4K 屏 33MB 中间缓冲分配与拷贝
+                            let encoded_res = encode_strided_bgra_to_frame(
+                                src_base,
+                                pitch,
+                                w,
+                                h,
+                                self.bounds,
+                                cache_key.0,
+                                cache_key.1,
+                                "dxgi",
+                            );
                             self.context.Unmap(staging_tex, 0);
-                            bgra_tight
-                        };
-                        Ok((w, h, tight))
+                            self.cached_bgra = None;
+                            encoded_res
+                        }
                     })();
 
                     let _ = self.dupl.ReleaseFrame();
-                    let (w, h, bgra) = result?;
-                    let encoded = encode_bgra_to_frame(
-                        &bgra,
-                        w,
-                        h,
-                        self.bounds,
-                        max_edge,
-                        jpeg_quality,
-                        "dxgi",
-                    )?;
-                    self.cached_bgra = Some((w, h, bgra));
+                    let encoded = Arc::new(result?);
+                    self.cached_encoded = Some((cache_key, encoded.clone()));
                     Ok(encoded)
                 }
                 Err(err) if err.code() == DXGI_ERROR_WAIT_TIMEOUT => {
+                    if let Some((k, ref arc_fr)) = self.cached_encoded {
+                        if k == cache_key {
+                            return Ok(arc_fr.clone());
+                        }
+                    }
                     if let Some((w, h, ref bgra)) = self.cached_bgra {
-                        encode_bgra_to_frame(bgra, w, h, self.bounds, max_edge, jpeg_quality, "dxgi")
+                        let encoded = Arc::new(encode_bgra_to_frame(
+                            bgra,
+                            w,
+                            h,
+                            self.bounds,
+                            cache_key.0,
+                            cache_key.1,
+                            "dxgi",
+                        )?);
+                        self.cached_encoded = Some((cache_key, encoded.clone()));
+                        Ok(encoded)
                     } else {
                         let (bx, by, bw, bh) = self.bounds;
                         let (w, h, bgra) = grab_gdi_bgra(bx, by, bw, bh)?;
-                        let encoded = encode_bgra_to_frame(
+                        let encoded = Arc::new(encode_bgra_to_frame(
                             &bgra,
                             w,
                             h,
                             self.bounds,
-                            max_edge,
-                            jpeg_quality,
+                            cache_key.0,
+                            cache_key.1,
                             "dxgi+gdi-seed",
-                        )?;
+                        )?);
                         self.cached_bgra = Some((w, h, bgra));
+                        self.cached_encoded = Some((cache_key, encoded.clone()));
                         Ok(encoded)
                     }
                 }
@@ -465,18 +501,64 @@ pub fn foreground_window_bounds() -> Option<(i32, i32, i32, i32)> {
     }
 }
 
-pub fn capture_screen_with_fallback(
+pub fn query_dxgi_output_bounds(output_index: u32) -> (i32, i32, i32, i32) {
+    unsafe {
+        if let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() {
+            if let Ok(adapter) = factory.EnumAdapters(0) {
+                if let Ok(output) = adapter.EnumOutputs(output_index) {
+                    if let Ok(desc) = output.GetDesc() {
+                        let rc = desc.DesktopCoordinates;
+                        let bw = (rc.right - rc.left).max(1);
+                        let bh = (rc.bottom - rc.top).max(1);
+                        return (rc.left, rc.top, bw, bh);
+                    }
+                }
+            }
+        }
+        (
+            0,
+            0,
+            GetSystemMetrics(SM_CXSCREEN).max(640),
+            GetSystemMetrics(SM_CYSCREEN).max(480),
+        )
+    }
+}
+
+static SHARED_DXGI_CAPTURER: OnceLock<Mutex<Option<DxgiScreenCapturer>>> = OnceLock::new();
+
+/// 全局热态共享抓屏入口：复用常驻 D3D11/DXGI 管线与静止帧 Arc<CapturedFrame> 快照，避免每步重建 D3D11 设备。
+pub fn capture_screen_shared(
+    capture_mode: &str,
+    capture_display: u32,
+    max_edge: u32,
+    jpeg_quality: u8,
+) -> Result<Arc<CapturedFrame>, String> {
+    let mutex = SHARED_DXGI_CAPTURER.get_or_init(|| Mutex::new(None));
+    let mut slot = mutex.lock().unwrap_or_else(|e| e.into_inner());
+    capture_screen_arc_with_fallback(&mut slot, capture_mode, capture_display, max_edge, jpeg_quality)
+}
+
+pub fn capture_screen_arc_with_fallback(
     dxgi_slot: &mut Option<DxgiScreenCapturer>,
     capture_mode: &str,
     capture_display: u32,
     max_edge: u32,
     jpeg_quality: u8,
-) -> Result<CapturedFrame, String> {
+) -> Result<Arc<CapturedFrame>, String> {
     let mode = capture_mode.trim().to_ascii_lowercase();
     if mode == "active_window" {
         if let Some((bx, by, bw, bh)) = foreground_window_bounds() {
             let (w, h, bgra) = grab_gdi_bgra(bx, by, bw, bh)?;
-            return encode_bgra_to_frame(&bgra, w, h, (bx, by, bw, bh), max_edge, jpeg_quality, "gdi-window");
+            return encode_bgra_to_frame(
+                &bgra,
+                w,
+                h,
+                (bx, by, bw, bh),
+                max_edge,
+                jpeg_quality,
+                "gdi-window",
+            )
+            .map(Arc::new);
         }
     }
 
@@ -488,21 +570,20 @@ pub fn capture_screen_with_fallback(
     if recreate {
         *dxgi_slot = DxgiScreenCapturer::new(out_idx).ok();
     }
+    let mut target_bounds: Option<(i32, i32, i32, i32)> = None;
     if let Some(cap) = dxgi_slot.as_mut() {
-        match cap.grab_frame(max_edge, jpeg_quality) {
+        target_bounds = Some(cap.bounds);
+        match cap.grab_frame_arc(max_edge, jpeg_quality) {
             Ok(frame) => {
-                // Guard against DXGI Desktop Duplication returning an all-black frame right after cold init
                 let is_black = frame.gray_grid.iter().all(|&v| v <= 2);
                 if !is_black {
                     return Ok(frame);
                 }
-                std::thread::sleep(std::time::Duration::from_millis(35));
-                if let Ok(frame2) = cap.grab_frame(max_edge, jpeg_quality) {
+                if let Ok(frame2) = cap.grab_frame_arc(max_edge, jpeg_quality) {
                     if !frame2.gray_grid.iter().all(|&v| v <= 2) {
                         return Ok(frame2);
                     }
                 }
-                // Still black after retry -> fall back to GDI for a guaranteed real desktop frame
             }
             Err(_) => {
                 *dxgi_slot = None;
@@ -510,14 +591,20 @@ pub fn capture_screen_with_fallback(
         }
     }
 
-    let (pw, ph) = unsafe {
-        (
-            GetSystemMetrics(SM_CXSCREEN).max(640),
-            GetSystemMetrics(SM_CYSCREEN).max(480),
-        )
-    };
-    let (w, h, bgra) = grab_gdi_bgra(0, 0, pw, ph)?;
-    encode_bgra_to_frame(&bgra, w, h, (0, 0, pw, ph), max_edge, jpeg_quality, "gdi")
+    let (bx, by, bw, bh) = target_bounds.unwrap_or_else(|| query_dxgi_output_bounds(out_idx));
+    let (w, h, bgra) = grab_gdi_bgra(bx, by, bw, bh)?;
+    encode_bgra_to_frame(&bgra, w, h, (bx, by, bw, bh), max_edge, jpeg_quality, "gdi").map(Arc::new)
+}
+
+pub fn capture_screen_with_fallback(
+    dxgi_slot: &mut Option<DxgiScreenCapturer>,
+    capture_mode: &str,
+    capture_display: u32,
+    max_edge: u32,
+    jpeg_quality: u8,
+) -> Result<CapturedFrame, String> {
+    capture_screen_arc_with_fallback(dxgi_slot, capture_mode, capture_display, max_edge, jpeg_quality)
+        .map(|arc_fr| (*arc_fr).clone())
 }
 
 fn grab_gdi_bgra(bx: i32, by: i32, bw: i32, bh: i32) -> Result<(u32, u32, Vec<u8>), String> {
@@ -607,8 +694,9 @@ pub fn align_to_patch_grid(w: u32, h: u32, max_edge: u32, factor: u32) -> (u32, 
     (snap(scaled_w), snap(scaled_h))
 }
 
-fn encode_bgra_to_frame(
-    bgra: &[u8],
+unsafe fn encode_strided_bgra_to_frame(
+    src_base: *const u8,
+    pitch: usize,
     src_w: u32,
     src_h: u32,
     bounds: (i32, i32, i32, i32),
@@ -618,27 +706,30 @@ fn encode_bgra_to_frame(
 ) -> Result<CapturedFrame, String> {
     let cap_edge = max_edge.clamp(320, 3840);
     let (dst_w, dst_h) = align_to_patch_grid(src_w, src_h, cap_edge, 28);
-
-    let mut rgb = vec![0u8; (dst_w as usize) * (dst_h as usize) * 3];
-    let mut bgra_scaled = vec![0u8; (dst_w as usize) * (dst_h as usize) * 4];
     let sw = src_w as usize;
     let sh = src_h as usize;
     let dw = dst_w as usize;
     let dh = dst_h as usize;
 
+    let mut rgb = vec![0u8; dw * dh * 3];
+    let mut bgra_scaled = vec![0u8; dw * dh * 4];
+    let mut x_map: Vec<usize> = Vec::with_capacity(dw);
+    for dx in 0..dw {
+        x_map.push(((dx * sw) / dw) * 4);
+    }
+
     for dy in 0..dh {
         let sy = (dy * sh) / dh;
-        let src_row_off = sy * sw * 4;
+        let src_row = src_base.add(sy * pitch);
         let dst_rgb_row = dy * dw * 3;
         let dst_bgra_row = dy * dw * 4;
-        for dx in 0..dw {
-            let sx = (dx * sw) / dw;
-            let si = src_row_off + sx * 4;
+        for (dx, &sx_off) in x_map.iter().enumerate() {
+            let p = src_row.add(sx_off);
+            let b = *p;
+            let g = *p.add(1);
+            let r = *p.add(2);
             let di_rgb = dst_rgb_row + dx * 3;
             let di_bgra = dst_bgra_row + dx * 4;
-            let b = bgra[si];
-            let g = bgra[si + 1];
-            let r = bgra[si + 2];
             rgb[di_rgb] = r;
             rgb[di_rgb + 1] = g;
             rgb[di_rgb + 2] = b;
@@ -649,6 +740,20 @@ fn encode_bgra_to_frame(
         }
     }
 
+    finish_encoded_frame(rgb, bgra_scaled, dst_w, dst_h, bounds, jpeg_quality, backend)
+}
+
+fn finish_encoded_frame(
+    rgb: Vec<u8>,
+    bgra_scaled: Vec<u8>,
+    dst_w: u32,
+    dst_h: u32,
+    bounds: (i32, i32, i32, i32),
+    jpeg_quality: u8,
+    backend: &'static str,
+) -> Result<CapturedFrame, String> {
+    let dw = dst_w as usize;
+    let dh = dst_h as usize;
     let mut grid = [0i16; GRID_W * GRID_H];
     for gy in 0..GRID_H {
         let dy = (gy * dh) / GRID_H;
@@ -685,6 +790,34 @@ fn encode_bgra_to_frame(
         gray_grid: grid,
         backend,
     })
+}
+
+fn encode_bgra_to_frame(
+    bgra: &[u8],
+    src_w: u32,
+    src_h: u32,
+    bounds: (i32, i32, i32, i32),
+    max_edge: u32,
+    jpeg_quality: u8,
+    backend: &'static str,
+) -> Result<CapturedFrame, String> {
+    let row_bytes = (src_w as usize).saturating_mul(4);
+    let needed = row_bytes.saturating_mul(src_h as usize);
+    if src_w == 0 || src_h == 0 || bgra.len() < needed {
+        return Err("BGRA buffer smaller than dimensions".into());
+    }
+    unsafe {
+        encode_strided_bgra_to_frame(
+            bgra.as_ptr(),
+            row_bytes,
+            src_w,
+            src_h,
+            bounds,
+            max_edge,
+            jpeg_quality,
+            backend,
+        )
+    }
 }
 
 pub type RoiRect = (u32, u32, u32, u32);

@@ -1,19 +1,23 @@
 use std::collections::{HashSet, VecDeque};
+use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Mutex, OnceLock};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use windows::Win32::Foundation::{CloseHandle, HWND, RECT};
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+    COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED,
 };
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, UIA_ButtonControlTypeId,
+    CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationCondition,
+    IUIAutomationElement, IUIAutomationTreeWalker, TreeScope_Children, UIA_ButtonControlTypeId,
     UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId, UIA_EditControlTypeId,
     UIA_HyperlinkControlTypeId, UIA_ListItemControlTypeId, UIA_MenuItemControlTypeId,
     UIA_RadioButtonControlTypeId, UIA_SplitButtonControlTypeId, UIA_TabItemControlTypeId,
-    UIA_TreeItemControlTypeId, UIA_CONTROLTYPE_ID,
+    UIA_TreeItemControlTypeId, UIA_CONTROLTYPE_ID, UIA_PROPERTY_ID,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
@@ -235,111 +239,217 @@ pub fn capture_foreground_uia_anchors(
     )
 }
 
-#[allow(dead_code)]
-pub fn capture_foreground_uia_anchors_with_budget(
+/// RAII COM 套间守卫：仅当 CoInitializeEx 返回 S_OK / S_FALSE（新增了本线程引用计数）时配对释放，
+/// 避免在已处于另一套间模式的池线程上误调 CoUninitialize 或泄漏引用计数。
+pub struct ComGuard {
+    should_uninit: bool,
+}
+
+impl ComGuard {
+    pub fn init_mta() -> Self {
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        Self {
+            should_uninit: hr.is_ok(),
+        }
+    }
+
+    pub fn init_sta() -> Self {
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        Self {
+            should_uninit: hr.is_ok(),
+        }
+    }
+}
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.should_uninit {
+            unsafe {
+                CoUninitialize();
+            }
+        }
+    }
+}
+
+struct UiaWorkerJob {
+    hwnd: isize,
+    mapping: FrameMapping,
+    budget: UiaTraversalBudget,
+    reply_tx: SyncSender<Vec<UiaElementAnchor>>,
+}
+
+static GLOBAL_UIA_WORKER_TX: OnceLock<SyncSender<UiaWorkerJob>> = OnceLock::new();
+
+fn global_uia_worker() -> Option<&'static SyncSender<UiaWorkerJob>> {
+    Some(GLOBAL_UIA_WORKER_TX.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel::<UiaWorkerJob>(8);
+        let _ = thread::Builder::new()
+            .name("yu-uia-cache-worker".into())
+            .spawn(move || unsafe {
+                let _com = ComGuard::init_mta();
+                let uia_opt: Option<IUIAutomation> =
+                    CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok();
+                let cache_bundle = uia_opt.as_ref().and_then(|uia| {
+                    let req = uia.CreateCacheRequest().ok()?;
+                    // 批量预缓存 BoundingRectangle(30001), ControlType(30003), Name(30005), IsEnabled(30010), IsOffscreen(30022)
+                    for pid in [30001i32, 30003, 30005, 30010, 30022] {
+                        let _ = req.AddProperty(UIA_PROPERTY_ID(pid));
+                    }
+                    if let Ok(ctrl_cond) = uia.ControlViewCondition() {
+                        let _ = req.SetTreeFilter(&ctrl_cond);
+                    }
+                    let true_cond = uia.CreateTrueCondition().ok()?;
+                    let walker = uia.ControlViewWalker().ok()?;
+                    Some((req, true_cond, walker))
+                });
+
+                while let Ok(job) = rx.recv() {
+                    let anchors = match (&uia_opt, &cache_bundle) {
+                        (Some(uia), Some((cache_req, true_cond, walker))) => {
+                            collect_uia_anchors_build_cache(
+                                uia,
+                                cache_req,
+                                true_cond,
+                                walker,
+                                job.hwnd,
+                                job.mapping,
+                                job.budget,
+                            )
+                        }
+                        _ => Vec::new(),
+                    };
+                    let _ = job.reply_tx.try_send(anchors);
+                }
+            });
+        tx
+    }))
+}
+
+unsafe fn collect_uia_anchors_build_cache(
+    uia: &IUIAutomation,
+    cache_req: &IUIAutomationCacheRequest,
+    true_cond: &IUIAutomationCondition,
+    walker: &IUIAutomationTreeWalker,
+    hwnd_raw: isize,
     mapping: FrameMapping,
     budget: UiaTraversalBudget,
 ) -> Vec<UiaElementAnchor> {
     let deadline = budget.deadline;
+    if Instant::now() >= deadline {
+        return Vec::new();
+    }
+    let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+    if hwnd.0.is_null() || IsWindow(hwnd.0) == 0 || IsHungAppWindow(hwnd.0) != 0 {
+        return Vec::new();
+    }
+
     let limit = budget
         .max_elements
         .clamp(1, UiaTraversalBudget::DEFAULT_MAX_ELEMENTS);
-    let max_visited = limit.saturating_mul(6).max(360);
-    let max_depth: u8 = if limit > 64 { 14 } else { 9 };
-    let max_siblings: usize = if limit > 64 { 120 } else { 40 };
+    let max_visited = limit.saturating_mul(10).max(520);
+    let max_depth: u8 = 18;
+    let max_siblings: usize = if limit > 64 { 120 } else { 60 };
 
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let hwnd = GetForegroundWindow();
-        if hwnd.0.is_null() {
-            return Vec::new();
+    let screen_rect = (
+        mapping.bounds_x,
+        mapping.bounds_y,
+        mapping.bounds_x.saturating_add(mapping.bounds_w.max(1)),
+        mapping.bounds_y.saturating_add(mapping.bounds_h.max(1)),
+    );
+    let mut win_rc = RECT::default();
+    let _ = GetWindowRect(hwnd, &mut win_rc);
+    let has_win_rect = win_rc.right > win_rc.left && win_rc.bottom > win_rc.top;
+    let viewport_rect = if has_win_rect {
+        match intersect_rect(
+            (win_rc.left, win_rc.top, win_rc.right, win_rc.bottom),
+            screen_rect,
+        ) {
+            Some(vp) => vp,
+            None => return Vec::new(),
         }
+    } else {
+        screen_rect
+    };
 
-        let screen_rect = (
-            mapping.bounds_x,
-            mapping.bounds_y,
-            mapping.bounds_x.saturating_add(mapping.bounds_w.max(1)),
-            mapping.bounds_y.saturating_add(mapping.bounds_h.max(1)),
-        );
-        let mut win_rc = RECT::default();
-        let _ = GetWindowRect(hwnd, &mut win_rc);
-        let has_win_rect = win_rc.right > win_rc.left && win_rc.bottom > win_rc.top;
-        let viewport_rect = if has_win_rect {
-            match intersect_rect(
-                (win_rc.left, win_rc.top, win_rc.right, win_rc.bottom),
-                screen_rect,
-            ) {
-                Some(vp) => vp,
-                None => return Vec::new(),
+    let Ok(root) = uia
+        .ElementFromHandleBuildCache(hwnd, cache_req)
+        .or_else(|_| uia.ElementFromHandle(hwnd))
+    else {
+        return Vec::new();
+    };
+
+    let mut queue: VecDeque<(IUIAutomationElement, u8)> = VecDeque::new();
+    queue.push_back((root, 0));
+    let mut visited: usize = 0;
+    let mut raw_items: Vec<(i32, i32, &'static str, String)> = Vec::new();
+
+    while let Some((elem, depth)) = queue.pop_front() {
+        if visited >= max_visited
+            || raw_items.len() >= limit.saturating_add(16)
+            || Instant::now() >= deadline
+        {
+            break;
+        }
+        visited += 1;
+
+        let mut prune_subtree = false;
+        if depth > 0 {
+            let offscreen = elem
+                .CachedIsOffscreen()
+                .or_else(|_| elem.CurrentIsOffscreen())
+                .map(|b| b.as_bool())
+                .unwrap_or(false);
+            let enabled = elem
+                .CachedIsEnabled()
+                .or_else(|_| elem.CurrentIsEnabled())
+                .map(|b| b.as_bool())
+                .unwrap_or(true);
+            let elem_rc = elem
+                .CachedBoundingRectangle()
+                .or_else(|_| elem.CurrentBoundingRectangle())
+                .ok();
+            // 视锥剪枝：深层容器具有非空包围盒但完全落在屏幕外时，跳过整棵不可见 DOM 子树
+            if depth >= 3 {
+                if let Some(rc) = elem_rc {
+                    if (rc.right > rc.left && rc.bottom > rc.top)
+                        && intersect_rect((rc.left, rc.top, rc.right, rc.bottom), screen_rect)
+                            .is_none()
+                    {
+                        prune_subtree = true;
+                    }
+                }
             }
-        } else {
-            screen_rect
-        };
-
-        let Ok(uia): Result<IUIAutomation, _> =
-            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
-        else {
-            return Vec::new();
-        };
-        let Ok(root) = uia.ElementFromHandle(hwnd) else {
-            return Vec::new();
-        };
-        let Ok(walker) = uia.ControlViewWalker() else {
-            return Vec::new();
-        };
-
-        let mut queue: VecDeque<(IUIAutomationElement, u8)> = VecDeque::new();
-        queue.push_back((root, 0));
-        let mut visited: usize = 0;
-        let mut raw_items: Vec<(i32, i32, &'static str, String)> = Vec::new();
-
-        while let Some((elem, depth)) = queue.pop_front() {
-            if visited >= max_visited
-                || raw_items.len() >= limit.saturating_mul(2)
-                || Instant::now() >= deadline
-            {
-                break;
-            }
-            visited += 1;
-
-            if depth > 0 {
-                let offscreen = elem
-                    .CurrentIsOffscreen()
-                    .map(|b| b.as_bool())
-                    .unwrap_or(false);
-                let enabled = elem
-                    .CurrentIsEnabled()
-                    .map(|b| b.as_bool())
-                    .unwrap_or(true);
-                if !offscreen && enabled {
-                    if let Ok(ct) = elem.CurrentControlType() {
-                        if let Some(role) = interactive_role(ct) {
-                            if let Ok(rc) = elem.CurrentBoundingRectangle() {
-                                let w = rc.right - rc.left;
-                                let h = rc.bottom - rc.top;
-                                let clip_bounds = if role == "MenuItem" {
-                                    screen_rect
-                                } else {
-                                    viewport_rect
-                                };
-                                if w >= 8 && h >= 8 {
-                                    if let Some(vis) = intersect_rect(
-                                        (rc.left, rc.top, rc.right, rc.bottom),
-                                        clip_bounds,
-                                    ) {
-                                        if (vis.2 - vis.0) >= 6 && (vis.3 - vis.1) >= 6 {
-                                            let cx_scr = (vis.0 + vis.2) as f64 * 0.5;
-                                            let cy_scr = (vis.1 + vis.3) as f64 * 0.5;
-                                            if let Some((fx, fy)) =
-                                                map_screen_point_to_frame(cx_scr, cy_scr, mapping)
-                                            {
-                                                let name = elem
-                                                    .CurrentName()
-                                                    .map(|b| b.to_string().trim().to_string())
-                                                    .unwrap_or_default();
-                                                if !name.is_empty() || role == "Edit" {
-                                                    raw_items.push((fy, fx, role, name));
-                                                }
+            if !offscreen && enabled && !prune_subtree {
+                if let Ok(ct) = elem
+                    .CachedControlType()
+                    .or_else(|_| elem.CurrentControlType())
+                {
+                    if let Some(role) = interactive_role(ct) {
+                        if let Some(rc) = elem_rc {
+                            let w = rc.right - rc.left;
+                            let h = rc.bottom - rc.top;
+                            let clip_bounds = if role == "MenuItem" {
+                                screen_rect
+                            } else {
+                                viewport_rect
+                            };
+                            if w >= 8 && h >= 8 {
+                                if let Some(vis) =
+                                    intersect_rect((rc.left, rc.top, rc.right, rc.bottom), clip_bounds)
+                                {
+                                    if (vis.2 - vis.0) >= 6 && (vis.3 - vis.1) >= 6 {
+                                        let cx_scr = (vis.0 + vis.2) as f64 * 0.5;
+                                        let cy_scr = (vis.1 + vis.3) as f64 * 0.5;
+                                        if let Some((fx, fy)) =
+                                            map_screen_point_to_frame(cx_scr, cy_scr, mapping)
+                                        {
+                                            let name = elem
+                                                .CachedName()
+                                                .or_else(|_| elem.CurrentName())
+                                                .map(|b| b.to_string().trim().to_string())
+                                                .unwrap_or_default();
+                                            if !name.is_empty() || role == "Edit" {
+                                                raw_items.push((fy, fx, role, name));
                                             }
                                         }
                                     }
@@ -349,13 +459,27 @@ pub fn capture_foreground_uia_anchors_with_budget(
                     }
                 }
             }
+        }
 
-            if depth < max_depth {
-                if let Ok(mut child) = walker.GetFirstChildElement(&elem) {
+        if !prune_subtree && depth < max_depth && Instant::now() < deadline {
+            let mut pushed_any = false;
+            if let Ok(children) = elem.FindAllBuildCache(TreeScope_Children, true_cond, cache_req) {
+                let count = children.Length().unwrap_or(0).max(0) as usize;
+                let take_n = count.min(max_siblings);
+                for idx in 0..take_n {
+                    if let Ok(child) = children.GetElement(idx as i32) {
+                        queue.push_back((child, depth + 1));
+                        pushed_any = true;
+                    }
+                }
+            }
+            // Chromium / Electron 顶层 HWND 跨子窗口宿主桥接时 FindAll(Children) 可能为空，回退 BuildCache Walker 穿透
+            if !pushed_any && depth <= 3 {
+                if let Ok(mut child) = walker.GetFirstChildElementBuildCache(&elem, cache_req) {
                     let mut siblings = 0usize;
                     while siblings < max_siblings && Instant::now() < deadline {
                         siblings += 1;
-                        let next_res = walker.GetNextSiblingElement(&child);
+                        let next_res = walker.GetNextSiblingElementBuildCache(&child, cache_req);
                         queue.push_back((child, depth + 1));
                         match next_res {
                             Ok(n) => child = n,
@@ -365,23 +489,52 @@ pub fn capture_foreground_uia_anchors_with_budget(
                 }
             }
         }
-
-        raw_items.sort_by_key(|it| (it.0 / 16, it.1));
-        raw_items
-            .into_iter()
-            .take(limit)
-            .enumerate()
-            .map(|(idx, (cy, cx, role, name))| UiaElementAnchor {
-                id: idx + 1,
-                role,
-                name,
-                cx,
-                cy,
-            })
-            .collect()
     }
+
+    raw_items.sort_by_key(|it| (it.0 / 16, it.1));
+    raw_items
+        .into_iter()
+        .take(limit)
+        .enumerate()
+        .map(|(idx, (cy, cx, role, name))| UiaElementAnchor {
+            id: idx + 1,
+            role,
+            name,
+            cx,
+            cy,
+        })
+        .collect()
 }
 
+pub fn capture_foreground_uia_anchors_with_budget(
+    mapping: FrameMapping,
+    budget: UiaTraversalBudget,
+) -> Vec<UiaElementAnchor> {
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.0.is_null() || unsafe { IsHungAppWindow(hwnd.0) } != 0 {
+        return Vec::new();
+    }
+    let wait_dur = budget
+        .deadline
+        .saturating_duration_since(Instant::now())
+        .max(Duration::from_millis(5));
+    let Some(worker_tx) = global_uia_worker() else {
+        return Vec::new();
+    };
+    let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+    let job = UiaWorkerJob {
+        hwnd: hwnd.0 as isize,
+        mapping,
+        budget,
+        reply_tx,
+    };
+    if worker_tx.try_send(job).is_err() {
+        return Vec::new();
+    }
+    reply_rx.recv_timeout(wait_dur).unwrap_or_default()
+}
+
+#[allow(dead_code)]
 pub fn format_uia_context(anchors: &[UiaElementAnchor]) -> String {
     if anchors.is_empty() {
         return String::new();
@@ -445,6 +598,7 @@ struct RawFileTime {
 #[link(name = "user32")]
 extern "system" {
     fn IsWindow(hwnd: *mut core::ffi::c_void) -> i32;
+    fn IsHungAppWindow(hwnd: *mut core::ffi::c_void) -> i32;
 }
 
 #[link(name = "kernel32")]

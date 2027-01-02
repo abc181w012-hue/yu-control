@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   rust-windows:
-    name: Rust Native Island (Windows x64)
+    name: Rust Native Island & JEPA Kernel (Windows x64)
     runs-on: windows-latest
     defaults:
       run:
@@ -19,7 +19,7 @@ jobs:
         shell: pwsh
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@v4
 
       - name: Setup Rust MSVC toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -53,28 +53,3 @@ jobs:
       - name: Verify Release build (yu-jepa-train)
         working-directory: windows/yu-jepa-train
         run: cargo build --release
-
-  python-brain:
-    name: Python Brain & Mini-JEPA Tests
-    runs-on: windows-latest
-    defaults:
-      run:
-        shell: pwsh
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Setup Python 3.11
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.11"
-          cache: pip
-
-      - name: Install package and test dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
-          pip install --no-deps silero-vad
-
-      - name: Run pytest suite
-        run: pytest -q
